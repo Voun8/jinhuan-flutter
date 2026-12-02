@@ -85,6 +85,7 @@ class SendRedPacketSheet extends ConsumerStatefulWidget {
   }) {
     return showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
@@ -690,6 +691,13 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(chatProvider.notifier).fetchRedPacketDetail(
+            groupId: widget.groupId,
+            messageId: widget.messageId,
+          );
+    });
   }
 
   @override
@@ -699,14 +707,38 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
     super.dispose();
   }
 
+  Future<void> _handleQuickRepeat(RedPacketInfo rp) async {
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _inlineError = null;
+    });
+    HapticFeedback.mediumImpact();
+
+    final animFuture = _flipController.forward(from: 0);
+    final result = await ref.read(chatProvider.notifier).quickRepeatRedPacket(
+          groupId: widget.groupId,
+          messageId: widget.messageId,
+        );
+    await animFuture;
+    if (!mounted) return;
+
+    setState(() {
+      _opening = false;
+      if (!result.success) {
+        _inlineError = result.message;
+      } else {
+        _justClaimedBanner = result.message;
+      }
+    });
+  }
+
   Future<void> _handleOpen(RedPacketInfo rp) async {
     if (_opening) return;
-    if (rp.mode == 'phrase' &&
-        rp.phrase != null &&
-        _phraseController.text.trim() != rp.phrase!.trim()) {
+    if (rp.mode == 'cipher' && _phraseController.text.trim().isEmpty) {
       HapticFeedback.heavyImpact();
       setState(() {
-        _inlineError = '口令不对哦，请输入「${rp.phrase}」';
+        _inlineError = '请先输入密语答案再拆包';
       });
       return;
     }
@@ -717,14 +749,16 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
     });
     HapticFeedback.mediumImpact();
 
-    await _flipController.forward(from: 0);
-    if (!mounted) return;
-
-    final result = ref.read(chatProvider.notifier).openRedPacket(
+    final animFuture = _flipController.forward(from: 0);
+    final result = await ref.read(chatProvider.notifier).openRedPacketAsync(
           groupId: widget.groupId,
           messageId: widget.messageId,
-          phraseAnswer: _phraseController.text.trim(),
+          phraseAnswer: _phraseController.text.trim().isEmpty
+              ? null
+              : _phraseController.text.trim(),
         );
+    await animFuture;
+    if (!mounted) return;
 
     setState(() {
       _opening = false;
@@ -915,6 +949,138 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
             child: Column(
               children: [
                 if (isPhrase) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: JinhuanColors.redPacketShadow.withValues(alpha: 0.45),
+                        width: 1.4,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          '复读口令',
+                          style: TextStyle(
+                            color: JinhuanColors.redPacketInk.withValues(alpha: 0.55),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          (rp.phrase != null && rp.phrase!.isNotEmpty)
+                              ? '「${rp.phrase!}」'
+                              : '正在读取口令...',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: JinhuanColors.redPacketInk,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: GestureDetector(
+                      onTap: _opening ? null : () => _handleQuickRepeat(rp),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [
+                              JinhuanColors.redPacketCoinTop,
+                              JinhuanColors.redPacketGold,
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: JinhuanColors.redPacketShadow,
+                            width: 2,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: JinhuanColors.redPacketShadow,
+                              offset: Offset(1.5, 2.5),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (_opening) ...[
+                              const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Color(0xFF9A3412),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                '正在一键复读并拆包...',
+                                style: TextStyle(
+                                  color: Color(0xFF9A3412),
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ] else ...[
+                              const Icon(
+                                Icons.repeat_rounded,
+                                size: 18,
+                                color: Color(0xFF9A3412),
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                '一键复读并拆开',
+                                style: TextStyle(
+                                  color: Color(0xFF9A3412),
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ] else if (rp.mode == 'cipher' || rp.mode == 'image') ...[
+                  if (rp.clue != null && rp.clue!.isNotEmpty) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: JinhuanColors.redPacketGold.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '线索：${rp.clue!}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: JinhuanColors.redPacketCoinInk,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
                     controller: _phraseController,
                     textAlign: TextAlign.center,
@@ -931,7 +1097,7 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                     decoration: InputDecoration(
                       filled: true,
                       fillColor: Colors.white,
-                      hintText: '输入口令拆开红包',
+                      hintText: '输入谜底拆开红包',
                       hintStyle: TextStyle(
                         color: JinhuanColors.redPacketInk.withValues(alpha: 0.4),
                       ),
@@ -951,33 +1117,6 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                       ),
                     ),
                   ),
-                  if (rp.phrase != null && rp.phrase!.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    GestureDetector(
-                      onTap: () {
-                        _phraseController.text = rp.phrase!;
-                        setState(() => _inlineError = null);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: JinhuanColors.redPacketGold.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '提示口令：「${rp.phrase}」（轻触填入）',
-                          style: const TextStyle(
-                            color: JinhuanColors.redPacketCoinInk,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 16),
                 ],
                 if (_inlineError != null) ...[
@@ -1507,6 +1646,7 @@ class RedPacketBagSheet extends ConsumerWidget {
   }) {
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
@@ -1737,7 +1877,7 @@ class _BagSectionLabel extends StatelessWidget {
   }
 }
 
-class _BagPacketRow extends StatelessWidget {
+class _BagPacketRow extends ConsumerStatefulWidget {
   const _BagPacketRow({
     required this.group,
     required this.message,
@@ -1749,8 +1889,35 @@ class _BagPacketRow extends StatelessWidget {
   final bool showGroupTag;
 
   @override
+  ConsumerState<_BagPacketRow> createState() => _BagPacketRowState();
+}
+
+class _BagPacketRowState extends ConsumerState<_BagPacketRow> {
+  bool _repeating = false;
+
+  Future<void> _quickRepeat() async {
+    if (_repeating) return;
+    setState(() => _repeating = true);
+    HapticFeedback.mediumImpact();
+    final res = await ref.read(chatProvider.notifier).quickRepeatRedPacket(
+          groupId: widget.group.id,
+          messageId: widget.message.id,
+        );
+    if (!mounted) return;
+    setState(() => _repeating = false);
+    JinhuanToast.show(
+      context,
+      res.message,
+      type: res.success ? JinhuanToastType.success : JinhuanToastType.error,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
+    final group = widget.group;
+    final message = widget.message;
+    final showGroupTag = widget.showGroupTag;
     final rp = message.redPacket!;
 
     return Column(
@@ -1807,8 +1974,13 @@ class _BagPacketRow extends StatelessWidget {
           kind: ChatFormatters.redPacketKind(rp),
           status: ChatFormatters.redPacketStatus(rp),
           subtitle: ChatFormatters.redPacketSubtitle(rp),
-          amountLabel: '${ChatFormatters.formatCoins(rp.totalAmount)} D币',
+          amountLabel: rp.totalAmount > 0
+              ? '${ChatFormatters.formatCoins(rp.totalAmount)} D币'
+              : null,
           remainingText: ChatFormatters.redPacketRemainingText(rp),
+          isQuickRepeating: _repeating,
+          onQuickRepeat:
+              rp.mode == 'phrase' && rp.isOpenable ? _quickRepeat : null,
           onTap: () => RedPacketOpenDialog.show(
             context,
             groupId: group.id,

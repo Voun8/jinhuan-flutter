@@ -1,26 +1,43 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum ConnectionMode { demo, live }
+/// Resolves relative media paths returned by 52dmeme.com (e.g. `/img/m/...`)
+/// into full HTTPS URLs.
+String? resolveJinhuanMediaUrl(String? raw, {String? baseUrl}) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  final origin = (baseUrl ?? AppPreferencesState.defaultMainServerUrl)
+      .replaceAll(RegExp(r'/+$'), '');
+  if (trimmed.startsWith('/')) {
+    return '$origin$trimmed';
+  }
+  return '$origin/$trimmed';
+}
+
+enum ConnectionMode { live }
 
 class AppPreferencesState {
   const AppPreferencesState({
-    this.connectionMode = ConnectionMode.demo,
+    this.connectionMode = ConnectionMode.live,
     this.mainServerUrl = defaultMainServerUrl,
     this.guessServerUrl = defaultGuessServerUrl,
     this.sessionCookie,
     this.guessSessionCookie,
-    this.equippedSkinId = 'pine',
-    this.customTitle = '摸鱼圣体',
-    this.fancyNameEnabled = true,
-    this.userBio = '摸鱼片刻，尽欢就好。',
-    this.equippedAccessories = const ['badge_moyu_lv4', 'frame_pine_leaf'],
+    this.equippedSkinId = 'default',
+    this.customTitle = '',
+    this.fancyNameEnabled = false,
+    this.userBio = '',
+    this.equippedAccessories = const [],
     this.loaded = false,
   });
 
   static const String defaultMainServerUrl = 'https://52dmeme.com';
   static const String localMainServerUrl = 'http://127.0.0.1:8787';
-  static const String defaultGuessServerUrl = 'http://127.0.0.1:8799';
+  static const String defaultGuessServerUrl = 'https://52dmeme.com';
 
   final ConnectionMode connectionMode;
   final String mainServerUrl;
@@ -34,8 +51,8 @@ class AppPreferencesState {
   final List<String> equippedAccessories;
   final bool loaded;
 
-  bool get isDemoMode => connectionMode == ConnectionMode.demo;
-  bool get isLiveMode => connectionMode == ConnectionMode.live;
+  bool get isDemoMode => false;
+  bool get isLiveMode => true;
 
   AppPreferencesState copyWith({
     ConnectionMode? connectionMode,
@@ -73,9 +90,6 @@ class AppPreferencesState {
 }
 
 class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
-  static const _kConnectionMode = 'jh_connection_mode';
-  static const _kMainServerUrl = 'jh_main_server_url';
-  static const _kGuessServerUrl = 'jh_guess_server_url';
   static const _kSessionCookie = 'jh_session_cookie';
   static const _kGuessSessionCookie = 'jh_guess_session_cookie';
   static const _kEquippedSkinId = 'jh_equipped_skin_id';
@@ -94,56 +108,24 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
-      final modeStr = prefs.getString(_kConnectionMode);
-      final mode = modeStr == 'live'
-          ? ConnectionMode.live
-          : ConnectionMode.demo;
       state = state.copyWith(
-        connectionMode: mode,
-        mainServerUrl:
-            prefs.getString(_kMainServerUrl) ??
-            AppPreferencesState.defaultMainServerUrl,
-        guessServerUrl:
-            prefs.getString(_kGuessServerUrl) ??
-            AppPreferencesState.defaultGuessServerUrl,
+        connectionMode: ConnectionMode.live,
+        mainServerUrl: AppPreferencesState.defaultMainServerUrl,
+        guessServerUrl: AppPreferencesState.defaultGuessServerUrl,
         sessionCookie: prefs.getString(_kSessionCookie),
         guessSessionCookie: prefs.getString(_kGuessSessionCookie),
-        equippedSkinId: prefs.getString(_kEquippedSkinId) ?? 'pine',
-        customTitle: prefs.getString(_kCustomTitle) ?? '摸鱼圣体',
-        fancyNameEnabled: prefs.getBool(_kFancyNameEnabled) ?? true,
-        userBio: prefs.getString(_kUserBio) ?? '摸鱼片刻，尽欢就好。',
+        equippedSkinId: prefs.getString(_kEquippedSkinId) ?? 'default',
+        customTitle: prefs.getString(_kCustomTitle) ?? '',
+        fancyNameEnabled: prefs.getBool(_kFancyNameEnabled) ?? false,
+        userBio: prefs.getString(_kUserBio) ?? '',
         equippedAccessories:
-            prefs.getStringList(_kEquippedAccessories) ??
-            const ['badge_moyu_lv4', 'frame_pine_leaf'],
+            prefs.getStringList(_kEquippedAccessories) ?? const [],
         loaded: true,
       );
     } catch (_) {
       if (!ref.mounted) return;
       state = state.copyWith(loaded: true);
     }
-  }
-
-  Future<void> setConnectionMode(ConnectionMode mode) async {
-    state = state.copyWith(connectionMode: mode);
-    final prefs = await _safePrefs();
-    await prefs?.setString(
-      _kConnectionMode,
-      mode == ConnectionMode.live ? 'live' : 'demo',
-    );
-  }
-
-  Future<void> setMainServerUrl(String url) async {
-    final normalized = _normalizeUrl(url);
-    state = state.copyWith(mainServerUrl: normalized);
-    final prefs = await _safePrefs();
-    await prefs?.setString(_kMainServerUrl, normalized);
-  }
-
-  Future<void> setGuessServerUrl(String url) async {
-    final normalized = _normalizeUrl(url);
-    state = state.copyWith(guessServerUrl: normalized);
-    final prefs = await _safePrefs();
-    await prefs?.setString(_kGuessServerUrl, normalized);
   }
 
   Future<void> setSessionCookie(String? cookie) async {
@@ -221,20 +203,6 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     } catch (_) {
       return null;
     }
-  }
-
-  String _normalizeUrl(String raw) {
-    var trimmed = raw.trim();
-    while (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    if (trimmed.isEmpty) {
-      return AppPreferencesState.defaultMainServerUrl;
-    }
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      trimmed = 'https://$trimmed';
-    }
-    return trimmed;
   }
 }
 

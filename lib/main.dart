@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/jinhuan_theme.dart';
 import 'core/theme/theme_provider.dart';
-import 'core/widgets/boss_key_overlay.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,9 +25,6 @@ class JinhuanApp extends ConsumerWidget {
       darkTheme: JinhuanTheme.deepForest,
       themeMode: themeMode,
       routerConfig: router,
-      builder: (context, child) {
-        return BossKeyOverlay(child: child ?? const SizedBox.shrink());
-      },
     );
   }
 }

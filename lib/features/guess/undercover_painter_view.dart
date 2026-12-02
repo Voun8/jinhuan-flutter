@@ -214,8 +214,11 @@ class _UndercoverPainterViewState extends ConsumerState<UndercoverPainterView>
     final ordinaryCount =
         _playerCount - effectiveSpies - (effectiveBlank ? 1 : 0);
 
+    final bottomClearance =
+        math.max(MediaQuery.paddingOf(context).bottom, 74.0) + 28.0;
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+      padding: EdgeInsets.fromLTRB(14, 12, 14, bottomClearance),
       children: [
         // Hero Banner
         Container(
@@ -497,9 +500,12 @@ class _UndercoverPainterViewState extends ConsumerState<UndercoverPainterView>
     if (cur == null) return const SizedBox.shrink();
     final seatColor = _parseHexColor(cur.colorHex);
 
+    final bottomClearance =
+        math.max(MediaQuery.paddingOf(context).bottom, 74.0) + 20.0;
+
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.fromLTRB(20, 20, 20, bottomClearance),
         child: JinhuanSurfaceCard(
           padding: const EdgeInsets.all(24),
           borderRadius: 22,
@@ -588,11 +594,14 @@ class _UndercoverPainterViewState extends ConsumerState<UndercoverPainterView>
     final canDraw = game.isMyTurn;
     final showWord = _holdingPeek || game.wordRevealed;
 
+    final bottomClearance =
+        math.max(MediaQuery.paddingOf(context).bottom, 74.0) + 28.0;
+
     return ListView(
       physics: _isSketching
           ? const NeverScrollableScrollPhysics()
           : const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+      padding: EdgeInsets.fromLTRB(14, 10, 14, bottomClearance),
       children: [
         // Secret Word Hold-to-Peek Card
         _SecretWordPeekCard(
@@ -977,8 +986,11 @@ class _UndercoverPainterViewState extends ConsumerState<UndercoverPainterView>
       liveTallies[targetId] = (liveTallies[targetId] ?? 0) + 1;
     }
 
+    final bottomClearance =
+        math.max(MediaQuery.paddingOf(context).bottom, 74.0) + 28.0;
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+      padding: EdgeInsets.fromLTRB(14, 12, 14, bottomClearance),
       children: [
         // Round Rule Banner (Rounds 1–3 info vs Round >=4 elimination / runoff)
         Container(
@@ -1277,8 +1289,11 @@ class _UndercoverPainterViewState extends ConsumerState<UndercoverPainterView>
         ),
     };
 
+    final bottomClearance =
+        math.max(MediaQuery.paddingOf(context).bottom, 74.0) + 28.0;
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+      padding: EdgeInsets.fromLTRB(14, 12, 14, bottomClearance),
       children: [
         // Victory Hero Card
         Container(
@@ -1707,13 +1722,12 @@ class _TurnCountdownPill extends StatelessWidget {
         ? (seconds / totalSeconds).clamp(0.0, 1.0)
         : 0.0;
 
-    return Container(
+    return LiquidGlassCapsule(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-      decoration: BoxDecoration(
-        color: low ? p.errSoft : p.surface,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: fg.withValues(alpha: 0.45)),
-      ),
+      blurSigma: 20,
+      tintColor: fg,
+      tintOpacity: low ? (p.isDark ? 0.30 : 0.18) : (p.isDark ? 0.18 : 0.10),
+      elevation: 0.5,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

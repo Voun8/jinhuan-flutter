@@ -181,6 +181,7 @@ Future<void> showReactionPickerSheet(
 
   await showModalBottomSheet<void>(
     context: context,
+      useRootNavigator: true,
     backgroundColor: p.surface,
     builder: (sheetCtx) {
       final sp = sheetCtx.jinhuan;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -102,6 +103,7 @@ class _OrdinaryGuessViewState extends ConsumerState<OrdinaryGuessView> {
   void _openNewRoundSheet(GuessRoomState room) {
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (ctx) => _NewRoundBottomSheet(
         onQuickNext: () {
@@ -139,6 +141,7 @@ class _OrdinaryGuessViewState extends ConsumerState<OrdinaryGuessView> {
   void _openSidebarChatSheet() {
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => const _GuessSidebarChatSheet(),
     );
@@ -171,133 +174,140 @@ class _OrdinaryGuessViewState extends ConsumerState<OrdinaryGuessView> {
     final feedItems = _buildFeedItems(room);
     final totalQuestions =
         room.facts.length + room.negatives.length + _extraQuestionReplies.length;
+    final bottomSafe = MediaQuery.paddingOf(context).bottom;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final inputDockBottom =
+        keyboardOpen ? 10.0 : math.max(bottomSafe, 74.0) + 10.0;
 
-    return Column(
+    return Stack(
       children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            children: [
-              _RoundHeroCard(
-                room: room,
-                onNewRound: () => _openNewRoundSheet(room),
-                onRevealLetter: () {
-                  ref.read(ordinaryGuessProvider.notifier).revealNextLetter();
-                },
-                onRevealAll: () {
-                  ref
-                      .read(ordinaryGuessProvider.notifier)
-                      .revealAndCloseRound();
-                },
-              ),
-              if (!room.isOpen && room.revealedAnswer != null) ...[
-                const SizedBox(height: 12),
-                _WinCelebrationCard(
-                  room: room,
-                  onNextRound: () {
-                    ref.read(ordinaryGuessProvider.notifier).startNewRound();
-                    JinhuanToast.show(
-                      context,
-                      '下一题已就绪，开始猜词吧！',
-                      type: JinhuanToastType.success,
-                    );
-                  },
-                ),
-              ],
+        ListView(
+          padding: EdgeInsets.fromLTRB(14, 12, 14, inputDockBottom + 126),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          children: [
+            _RoundHeroCard(
+              room: room,
+              onNewRound: () => _openNewRoundSheet(room),
+              onRevealLetter: () {
+                ref.read(ordinaryGuessProvider.notifier).revealNextLetter();
+              },
+              onRevealAll: () {
+                ref
+                    .read(ordinaryGuessProvider.notifier)
+                    .revealAndCloseRound();
+              },
+            ),
+            if (!room.isOpen && room.revealedAnswer != null) ...[
               const SizedBox(height: 12),
-              _HintsPanel(
+              _WinCelebrationCard(
                 room: room,
-                expanded: _hintsExpanded,
-                onToggleExpanded: () =>
-                    setState(() => _hintsExpanded = !_hintsExpanded),
-                onUnlockNext: () {
-                  final hint =
-                      ref.read(ordinaryGuessProvider.notifier).requestHint();
-                  if (hint == null) {
-                    JinhuanToast.show(
-                      context,
-                      '本局预设线索已全部公开啦',
-                      type: JinhuanToastType.info,
-                    );
-                  } else {
-                    JinhuanToast.show(
-                      context,
-                      '新线索已解锁：$hint',
-                      type: JinhuanToastType.success,
-                    );
-                  }
-                },
-              ),
-              const SizedBox(height: 10),
-              _PredictionPanel(
-                room: room,
-                myUserId: me.id,
-                expanded: _predictionExpanded,
-                selectedTargetId: _selectedBetTargetId,
-                selectedStake: _selectedBetStake,
-                onToggleExpanded: () =>
-                    setState(() => _predictionExpanded = !_predictionExpanded),
-                onSelectTarget: (id) =>
-                    setState(() => _selectedBetTargetId = id),
-                onSelectStake: (stake) =>
-                    setState(() => _selectedBetStake = stake),
-                onPlaceBet: (targetId, stake) {
-                  final msg = ref
-                      .read(ordinaryGuessProvider.notifier)
-                      .placePrediction(
-                        targetId: targetId,
-                        stakeCoins: stake,
-                      );
-                  final ok = msg.startsWith('已下注');
+                onNextRound: () {
+                  ref.read(ordinaryGuessProvider.notifier).startNewRound();
                   JinhuanToast.show(
                     context,
-                    msg,
-                    type: ok
-                        ? JinhuanToastType.success
-                        : JinhuanToastType.warning,
+                    '下一题已就绪，开始猜词吧！',
+                    type: JinhuanToastType.success,
                   );
                 },
               ),
-              const SizedBox(height: 14),
-              _FeedFilterStrip(
-                filter: _feedFilter,
-                allCount: room.attempts.length + totalQuestions,
-                guessCount: room.attempts.length,
-                yesCount: room.facts.length,
-                noCount: room.negatives.length,
-                onChanged: (next) => setState(() => _feedFilter = next),
-              ),
-              const SizedBox(height: 10),
-              if (feedItems.isEmpty)
-                const JinhuanEmptyState(
-                  compact: true,
-                  icon: LucideIcons.search,
-                  title: '还没有猜词记录',
-                  subtitle: '在下方输入词语测测相关度，或切换到「问是非」套取线索吧！',
-                )
-              else
-                ...feedItems.map(
-                  (attempt) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _GuessAttemptCard(
-                      attempt: attempt,
-                      isMine: attempt.userId == me.id,
-                    ),
+            ],
+            const SizedBox(height: 12),
+            _HintsPanel(
+              room: room,
+              expanded: _hintsExpanded,
+              onToggleExpanded: () =>
+                  setState(() => _hintsExpanded = !_hintsExpanded),
+              onUnlockNext: () {
+                final hint =
+                    ref.read(ordinaryGuessProvider.notifier).requestHint();
+                if (hint == null) {
+                  JinhuanToast.show(
+                    context,
+                    '本局预设线索已全部公开啦',
+                    type: JinhuanToastType.info,
+                  );
+                } else {
+                  JinhuanToast.show(
+                    context,
+                    '新线索已解锁：$hint',
+                    type: JinhuanToastType.success,
+                  );
+                }
+              },
+            ),
+            const SizedBox(height: 10),
+            _PredictionPanel(
+              room: room,
+              myUserId: me.id,
+              expanded: _predictionExpanded,
+              selectedTargetId: _selectedBetTargetId,
+              selectedStake: _selectedBetStake,
+              onToggleExpanded: () =>
+                  setState(() => _predictionExpanded = !_predictionExpanded),
+              onSelectTarget: (id) =>
+                  setState(() => _selectedBetTargetId = id),
+              onSelectStake: (stake) =>
+                  setState(() => _selectedBetStake = stake),
+              onPlaceBet: (targetId, stake) {
+                final msg = ref
+                    .read(ordinaryGuessProvider.notifier)
+                    .placePrediction(
+                      targetId: targetId,
+                      stakeCoins: stake,
+                    );
+                final ok = msg.startsWith('已下注');
+                JinhuanToast.show(
+                  context,
+                  msg,
+                  type: ok
+                      ? JinhuanToastType.success
+                      : JinhuanToastType.warning,
+                );
+              },
+            ),
+            const SizedBox(height: 14),
+            _FeedFilterStrip(
+              filter: _feedFilter,
+              allCount: room.attempts.length + totalQuestions,
+              guessCount: room.attempts.length,
+              yesCount: room.facts.length,
+              noCount: room.negatives.length,
+              onChanged: (next) => setState(() => _feedFilter = next),
+            ),
+            const SizedBox(height: 10),
+            if (feedItems.isEmpty)
+              const JinhuanEmptyState(
+                compact: true,
+                icon: LucideIcons.search,
+                title: '还没有猜词记录',
+                subtitle: '在下方输入词语测测相关度，或切换到「问是非」套取线索吧！',
+              )
+            else
+              ...feedItems.map(
+                (attempt) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _GuessAttemptCard(
+                    attempt: attempt,
+                    isMine: attempt.userId == me.id,
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
-        _BottomInputBar(
-          controller: _inputController,
-          focusNode: _inputFocus,
-          isOpen: room.isOpen,
-          isQuestionMode: _isQuestionMode,
-          sidebarCount: room.sidebarMessages.length,
-          onToggleMode: (isQ) => setState(() => _isQuestionMode = isQ),
-          onSubmit: _handleSubmit,
-          onOpenSidebarChat: _openSidebarChatSheet,
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: inputDockBottom,
+          child: _BottomInputBar(
+            controller: _inputController,
+            focusNode: _inputFocus,
+            isOpen: room.isOpen,
+            isQuestionMode: _isQuestionMode,
+            sidebarCount: room.sidebarMessages.length,
+            onToggleMode: (isQ) => setState(() => _isQuestionMode = isQ),
+            onSubmit: _handleSubmit,
+            onOpenSidebarChat: _openSidebarChatSheet,
+          ),
         ),
       ],
     );
@@ -1591,104 +1601,94 @@ class _BottomInputBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final bottomInset = MediaQuery.of(context).padding.bottom;
 
-    return JinhuanGlassBar(
-      showTopBorder: true,
-      padding: EdgeInsets.fromLTRB(12, 8, 12, bottomInset > 0 ? bottomInset : 10),
+    return LiquidGlassSurface(
+      borderRadius: BorderRadius.circular(22),
+      blurSigma: 26,
+      elevation: 1.15,
+      padding: const EdgeInsets.fromLTRB(11, 9, 11, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              // Dual-mode toggle: 猜词 vs 问是非 (Yes/No)
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: p.surface2,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: p.line),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _InputModeToggleChip(
+              // Dual-mode Liquid Glass toggle: 猜词 vs 问是非 (Yes/No)
+              SizedBox(
+                width: 158,
+                child: LiquidGlassSegmentedControl<bool>(
+                  height: 34,
+                  compact: true,
+                  enableBlur: false,
+                  selected: isQuestionMode,
+                  onChanged: onToggleMode,
+                  segments: const [
+                    LiquidGlassSegment<bool>(
+                      value: false,
                       label: '猜词',
                       icon: LucideIcons.sparkles,
-                      selected: !isQuestionMode,
-                      onTap: () => onToggleMode(false),
                     ),
-                    _InputModeToggleChip(
+                    LiquidGlassSegment<bool>(
+                      value: true,
                       label: '问是非',
                       icon: LucideIcons.circleHelp,
-                      selected: isQuestionMode,
-                      onTap: () => onToggleMode(true),
                     ),
                   ],
                 ),
               ),
               const Spacer(),
-              // Guess Sidebar Chat sheet trigger
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: onOpenSidebarChat,
-                  borderRadius: BorderRadius.circular(999),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
+              // Guess Sidebar Chat Liquid Glass capsule trigger
+              LiquidGlassCapsule(
+                isInteractive: true,
+                enableBlur: false,
+                tintColor: p.primary,
+                tintOpacity: p.isDark ? 0.24 : 0.14,
+                elevation: 0.35,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                onTap: onOpenSidebarChat,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      LucideIcons.messageCircle,
+                      size: 13.5,
+                      color: p.primary,
                     ),
-                    decoration: BoxDecoration(
-                      color: p.primarySoft,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: p.primary.withValues(alpha: 0.32),
+                    const SizedBox(width: 5),
+                    Text(
+                      '猜词闲聊',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: p.primary,
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          LucideIcons.messageCircle,
-                          size: 14,
+                    if (sidebarCount > 0) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5.5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
                           color: p.primary,
+                          borderRadius: BorderRadius.circular(999),
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '猜词闲聊',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: p.primary,
+                        child: Text(
+                          '$sidebarCount',
+                          style: JinhuanTheme.tabular(
+                            TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: p.primaryInk,
+                            ),
                           ),
                         ),
-                        if (sidebarCount > 0) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5.5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: p.primary,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '$sidebarCount',
-                              style: JinhuanTheme.tabular(
-                                TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: p.primaryInk,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],
@@ -1733,56 +1733,6 @@ class _BottomInputBar extends StatelessWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _InputModeToggleChip extends StatelessWidget {
-  const _InputModeToggleChip({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.jinhuan;
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 170),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? p.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 13,
-              color: selected ? p.primaryInk : p.text2,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: selected ? p.primaryInk : p.text2,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

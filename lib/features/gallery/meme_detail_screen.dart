@@ -247,17 +247,21 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
           ],
         ),
         actions: [
-          IconButton(
+          LiquidGlassIconButton(
+            size: 36,
+            iconSize: 17.5,
             tooltip: post.isFavorited ? '已收藏到文件夹' : '收藏到文件夹',
             onPressed: () => FoldersSheet.showForPost(context, post.id),
-            icon: Icon(
-              post.isFavorited
-                  ? LucideIcons.bookmarkCheck
-                  : LucideIcons.bookmark,
-              color: post.isFavorited ? p.primary : p.text,
-            ),
+            icon: post.isFavorited
+                ? LucideIcons.bookmarkCheck
+                : LucideIcons.bookmark,
+            iconColor: post.isFavorited ? p.primary : p.text,
+            tintColor: post.isFavorited ? p.primary : null,
           ),
-          IconButton(
+          const SizedBox(width: 6),
+          LiquidGlassIconButton(
+            size: 36,
+            iconSize: 17.5,
             tooltip: '复制梗图编号',
             onPressed: () {
               Clipboard.setData(
@@ -269,9 +273,9 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                 type: JinhuanToastType.info,
               );
             },
-            icon: const Icon(LucideIcons.share2, size: 20),
+            icon: LucideIcons.share2,
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 12),
         ],
       ),
       body: Column(

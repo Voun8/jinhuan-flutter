@@ -7,7 +7,7 @@ import '../theme/jinhuan_theme.dart';
 enum RedPacketKind {
   lucky('拼手气', '手气'),
   normal('普通', '普通'),
-  phrase('口令', '口令'),
+  phrase('复读', '复读'),
   cipher('密语', '密语'),
   guess('猜词', '猜词');
 
@@ -63,6 +63,8 @@ class RedPacketCard extends StatefulWidget {
     this.amountLabel,
     this.remainingText,
     this.onTap,
+    this.onQuickRepeat,
+    this.isQuickRepeating = false,
     this.width = 248,
   });
 
@@ -80,6 +82,10 @@ class RedPacketCard extends StatefulWidget {
   /// Optional footer count (e.g. "剩 3/5 份").
   final String? remainingText;
   final VoidCallback? onTap;
+
+  /// Optional 1-tap quick repeat handler for repeat/phrase red packets (`mode == 'phrase'`).
+  final VoidCallback? onQuickRepeat;
+  final bool isQuickRepeating;
   final double? width;
 
   @override
@@ -91,7 +97,7 @@ class _RedPacketCardState extends State<RedPacketCard> {
 
   String get _defaultSubtitle => switch (widget.status) {
         RedPacketStatus.active => switch (widget.kind) {
-            RedPacketKind.phrase => '发送口令即可拆开',
+            RedPacketKind.phrase => '点「一键复读」即可发送并拆开',
             RedPacketKind.cipher => '解开密语领奖励',
             RedPacketKind.guess => '参与猜词赢 D币',
             _ => '点击拆开拼手气',
@@ -267,6 +273,80 @@ class _RedPacketCardState extends State<RedPacketCard> {
                   ),
                 ],
               ),
+              // 1-Tap Quick Repeat bar for Repeat Red Packets (复读红包)
+              if (widget.kind == RedPacketKind.phrase &&
+                  widget.onQuickRepeat != null &&
+                  !opened)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.isQuickRepeating ? null : widget.onQuickRepeat,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 140),
+                      opacity: widget.isQuickRepeating ? 0.65 : 1,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: JinhuanColors.redPacketSeal,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: JinhuanColors.redPacketShadow,
+                            width: 1.5,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: JinhuanColors.redPacketShadow,
+                              offset: Offset(1, 1.5),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (widget.isQuickRepeating) ...[
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Color(0xFF9A3412),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                '正在复读并拆包...',
+                                style: TextStyle(
+                                  color: Color(0xFF9A3412),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ] else ...[
+                              const Icon(
+                                Icons.repeat_rounded,
+                                size: 15,
+                                color: Color(0xFF9A3412),
+                              ),
+                              const SizedBox(width: 5),
+                              const Text(
+                                '一键复读',
+                                style: TextStyle(
+                                  color: Color(0xFF9A3412),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               // Warm golden parchment footer strip
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),

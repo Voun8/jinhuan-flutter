@@ -2,7 +2,8 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../mock_data/demo_seed.dart';
+import '../../core/network/guess_api_client.dart';
+import '../../core/network/jinhuan_api_client.dart';
 import '../models/guess_model.dart';
 import 'session_repository.dart';
 
@@ -19,7 +20,6 @@ class GuessScoringEngine {
     return raw.trim().toLowerCase().replaceAll(_stripPattern, '');
   }
 
-  /// Wordle-style per-character feedback (`correct` green, `present` amber, `none`).
   static List<GuessCharMatch> computeCharacterMatches(
     String guess,
     String target,
@@ -50,7 +50,6 @@ class GuessScoringEngine {
     return matches;
   }
 
-  /// Deterministic literal question checker (0 AI cost, per `substring.ts`).
   static ({GuessVerdict verdict, String reply})? checkLiteralQuestion(
     String question,
     String primaryAnswer,
@@ -59,7 +58,6 @@ class GuessScoringEngine {
     final normAns = normalizeAnswer(primaryAnswer);
     final chars = normAns.runes.map(String.fromCharCode).toList();
 
-    // substring("X") or substring('X')
     final subMatch = RegExp(
       r'''substring\(\s*["'](.+?)["']\s*\)''',
       caseSensitive: false,
@@ -73,7 +71,6 @@ class GuessScoringEngine {
       );
     }
 
-    // Length check: "答案有三个字吗" / "有3个字吗"
     final lenMatch = RegExp(r'有\s*([一二三四五六七八九十\d]+)\s*个?字').firstMatch(q);
     if (lenMatch != null) {
       final askedLen = _parseZhNumber(lenMatch.group(1)!);
@@ -86,7 +83,6 @@ class GuessScoringEngine {
       }
     }
 
-    // Position check: "第一个字是长吗" / "最后一个字是鹿吗"
     final posMatch = RegExp(
       r'第\s*([一二三四五六七八\d]+)\s*个?字\s*(不是|是)\s*[「"“]?([^\s「」"”吗？?])[」"”]?',
     ).firstMatch(q);
@@ -102,10 +98,7 @@ class GuessScoringEngine {
           reply: hit ? '是。· 字位核验，不消耗 AI' : '不是。· 字位核验，不消耗 AI',
         );
       }
-      return (
-        verdict: GuessVerdict.unknown,
-        reply: '超出字数范围，无法判断。',
-      );
+      return (verdict: GuessVerdict.unknown, reply: '超出字数范围，无法判断。');
     }
 
     final lastMatch = RegExp(
@@ -122,7 +115,6 @@ class GuessScoringEngine {
       );
     }
 
-    // Substring containment: "有鹿字吗" / "包含「长」吗"
     final hasMatch = RegExp(
       r'(?:包含|含有|有)\s*[「"“]?([^\s「」"”字吗？?]{1,3})[」"”]?\s*字?吗',
     ).firstMatch(q);
@@ -141,737 +133,327 @@ class GuessScoringEngine {
     return null;
   }
 
-  /// Offline semantic similarity scorer (0..99; 100 reserved strictly for exact win).
   static int scoreSimilarity(String guess, GuessWordEntry entry) {
     final normGuess = normalizeAnswer(guess);
     if (normGuess.isEmpty) return 0;
 
-    // 1. Direct lookup in curated semantic score table
     for (final kv in entry.semanticScores.entries) {
       final normKey = normalizeAnswer(kv.key);
-      if (normKey == normGuess) {
-        return kv.value.clamp(1, 99);
-      }
+      if (normKey == normGuess) return kv.value.clamp(1, 99);
       if (normGuess.contains(normKey) || normKey.contains(normGuess)) {
         return (kv.value - 6).clamp(10, 94);
       }
     }
 
-    // 2. Character overlap bonus with primary answer
-    final targetChars = normalizeAnswer(entry.primaryAnswer).runes.toSet();
-    final guessChars = normGuess.runes.toSet();
+    final targetChars = normalizeAnswer(entry.primaryAnswer)
+        .runes
+        .map(String.fromCharCode)
+        .toSet();
+    final guessChars = normGuess.runes.map(String.fromCharCode).toSet();
     final overlap = targetChars.intersection(guessChars).length;
     if (overlap > 0) {
       final ratio = overlap / max(targetChars.length, guessChars.length);
-      return (45 + (ratio * 46).round()).clamp(48, 93);
+      return (45 + ratio * 44).round().clamp(45, 92);
     }
 
-    // 3. Category/attribute keyword resonance
-    for (final attr in entry.attributes.entries) {
-      if (attr.value && normGuess.contains(attr.key)) {
-        return 42;
-      }
-    }
-
-    // 4. Deterministic low-similarity score based on hash (5..28%)
-    var hash = 0;
-    for (final r in normGuess.runes) {
-      hash = (hash * 31 + r) & 0x7fffffff;
-    }
-    return 6 + (hash % 23);
+    final hash = normGuess.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xff);
+    return (10 + (hash % 32)).clamp(8, 42);
   }
 
-  static ({GuessVerdict verdict, String reply}) evaluateYesNo(
-    String question,
-    GuessWordEntry entry,
-  ) {
-    final literal = checkLiteralQuestion(question, entry.primaryAnswer);
-    if (literal != null) return literal;
-
-    final q = question.trim();
-    if (q.contains('是什么') || q.contains('哪一个') || q.contains('叫什么')) {
-      return (
-        verdict: GuessVerdict.notQuestion,
-        reply: '这不是可回答是非的问题，请换成明确的是非提问。',
-      );
-    }
-
-    for (final attr in entry.attributes.entries) {
-      if (q.contains(attr.key)) {
-        final ans = attr.value;
-        return (
-          verdict: ans ? GuessVerdict.yes : GuessVerdict.no,
-          reply: ans ? '是。' : '不是。',
-        );
-      }
-    }
-
-    if (q.contains(entry.category.substring(0, 2))) {
-      return (verdict: GuessVerdict.yes, reply: '是。');
-    }
-
-    return (
-      verdict: GuessVerdict.unknown,
-      reply: '无法判断，请补充更明确的是非条件。',
-    );
-  }
-
-  static int? _parseZhNumber(String s) {
-    final parsed = int.tryParse(s);
-    if (parsed != null) return parsed;
+  static int? _parseZhNumber(String raw) {
+    final digits = int.tryParse(raw);
+    if (digits != null) return digits;
     const map = {
-      '一': 1,
-      '二': 2,
-      '两': 2,
-      '三': 3,
-      '四': 4,
-      '五': 5,
-      '六': 6,
-      '七': 7,
-      '八': 8,
-      '九': 9,
-      '十': 10,
+      '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+      '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
     };
-    return map[s];
+    return map[raw];
   }
 }
 
-// ============================================================================
-// Ordinary Guess Riverpod Notifier
-// ============================================================================
-
+/// Live Ordinary Guess room state backed directly by `https://52dmeme.com`.
 class OrdinaryGuessNotifier extends Notifier<GuessRoomState> {
-  final Random _rng = Random();
-  int _wordIndex = 0;
-  int _msgSeq = 100;
-  final Map<String, GuessWordEntry> _customWords = {};
+  bool? _lastLoggedIn;
+  int _nonceCounter = 0;
 
   @override
   GuessRoomState build() {
-    return _createSeededRound(DemoSeed.guessWordBank.first, seededHistory: true);
+    final isLoggedIn = ref.watch(sessionProvider.select((s) => s.isLoggedIn));
+    if (_lastLoggedIn != isLoggedIn) {
+      _lastLoggedIn = isLoggedIn;
+      if (isLoggedIn) {
+        Future<void>.microtask(refreshLiveRoom);
+      }
+    }
+    return GuessRoomState(
+      roundId: 'live',
+      messageId: 0,
+      state: 'open',
+      responseMode: GuessResponseMode.similarity,
+      answerLength: 0,
+      maskedLetters: const [],
+      rewardCoins: 0,
+      winnerSlots: 1,
+      claimedSlots: 0,
+      hiddenWinners: 0,
+      ownerName: '',
+      createdAt: DateTime.now(),
+      endsAt: DateTime.now(),
+      onlineCount: 0,
+      participantCount: 0,
+      myTotalWins: 0,
+      currentWordId: '',
+      latestBanner: isLoggedIn ? '正在连接 52dmeme.com 猜词房...' : '登录尽欢账号后参与实时猜词',
+    );
   }
 
-  GuessWordEntry get _currentWord {
-    return _customWords[state.currentWordId] ??
-        DemoSeed.guessWordBank.firstWhere(
-          (w) => w.id == state.currentWordId,
-          orElse: () => DemoSeed.guessWordBank.first,
-        );
+  String _nextNonce() {
+    _nonceCounter += 1;
+    return 'jh_${DateTime.now().millisecondsSinceEpoch}_$_nonceCounter';
   }
 
-  GuessRoomState _createSeededRound(
-    GuessWordEntry entry, {
-    bool seededHistory = false,
-    GuessResponseMode responseMode = GuessResponseMode.similarity,
-    int rewardCoins = 2000,
-    int minutes = 20,
-    int winnerSlots = 3,
-    String ownerName = '欢欢AI',
-  }) {
-    final now = DateTime.now();
-    final chars = entry.primaryAnswer.runes.map(String.fromCharCode).toList();
-    final initialHints = entry.hints.isNotEmpty
-        ? [
-            GuessHint(
-              ordinal: 1,
-              text: entry.hints.first,
-              source: 'ai',
-              unlockedAt: now.subtract(const Duration(minutes: 4)),
-            ),
-          ]
+  Future<void> refreshLiveRoom({int groupId = 1}) async {
+    if (!ref.read(sessionProvider).isLoggedIn) {
+      state = state.copyWith(latestBanner: '请先登录尽欢账号以同步实时猜词房');
+      return;
+    }
+    try {
+      final api = ref.read(guessApiClientProvider);
+      final room = await api.getGuessRoom(groupId: groupId);
+      Map<String, dynamic> sidebar = const {};
+      try {
+        sidebar = await api.getSidebarMessages();
+      } catch (_) {}
+      if (!ref.mounted) return;
+      _applyServerOverview(room, sidebar);
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        latestBanner: e is JinhuanApiException ? e.message : '当前主群暂无进行中的猜词题目',
+      );
+    }
+  }
+
+  void _applyServerOverview(
+    Map<String, dynamic> room,
+    Map<String, dynamic> sidebar,
+  ) {
+    final active = room['active'] is Map<String, dynamic>
+        ? room['active'] as Map<String, dynamic>
+        : (room['room'] is Map<String, dynamic>
+            ? room['room'] as Map<String, dynamic>
+            : room);
+
+    final messageId = (active['message_id'] ?? active['id'] ?? 0) is num
+        ? ((active['message_id'] ?? active['id']) as num).toInt()
+        : 0;
+
+    final rawSidebar = sidebar['items'] is List
+        ? sidebar['items'] as List
+        : (sidebar['messages'] is List ? sidebar['messages'] as List : const []);
+    final sidebarMsgs = rawSidebar
+        .whereType<Map<String, dynamic>>()
+        .map(GuessSidebarMsg.fromJson)
+        .toList();
+
+    if (messageId <= 0) {
+      state = state.copyWith(
+        messageId: 0,
+        answerLength: 0,
+        maskedLetters: const [],
+        attempts: const [],
+        hints: const [],
+        sidebarMessages: sidebarMsgs,
+        latestBanner: '当前主群暂无进行中的猜词题目，点击右上角可随时刷新',
+      );
+      return;
+    }
+
+    final length = (active['length'] ?? active['word_length'] ?? 0) is num
+        ? ((active['length'] ?? active['word_length']) as num).toInt()
+        : 0;
+    final rawMask = active['masked_letters'];
+    final masked = rawMask is List
+        ? rawMask.map((e) => e?.toString()).toList()
+        : List<String?>.filled(length, null);
+
+    final rawAttempts = active['entries'] is List
+        ? active['entries'] as List
+        : (active['attempts'] is List ? active['attempts'] as List : const []);
+    final attempts = rawAttempts
+        .whereType<Map<String, dynamic>>()
+        .map(GuessAttempt.fromJson)
+        .toList();
+
+    final rawHints = active['hints'];
+    final hints = rawHints is List
+        ? rawHints.asMap().entries.map((e) {
+            final item = e.value;
+            final text = item is Map<String, dynamic>
+                ? (item['text'] ?? '').toString()
+                : item.toString();
+            return GuessHint(
+              ordinal: e.key + 1,
+              text: text,
+              source: 'owner',
+              unlockedAt: DateTime.now(),
+            );
+          }).toList()
         : const <GuessHint>[];
 
-    final attempts = <GuessAttempt>[];
-    final facts = <GuessAttempt>[];
-    final negatives = <GuessAttempt>[];
-    final players = <GuessPlayerRank>[];
-    final sidebar = <GuessSidebarMsg>[];
-
-    if (seededHistory) {
-      attempts.addAll([
-        GuessAttempt(
-          id: 'seed_a1',
-          userId: DemoSeed.nightCat.id,
-          userName: DemoSeed.nightCat.name,
-          text: '梅花鹿',
-          score: 85,
-          verdict: GuessVerdict.similarity,
-          aiReply: '相关度 85% · 非常接近！',
-          charMatches: GuessScoringEngine.computeCharacterMatches(
-            '梅花鹿',
-            entry.primaryAnswer,
-          ),
-          reviewStatus: 'verified',
-          createdAt: now.subtract(const Duration(minutes: 3)),
-        ),
-        GuessAttempt(
-          id: 'seed_a2',
-          userId: DemoSeed.painterFish.id,
-          userName: DemoSeed.painterFish.name,
-          text: '斑马',
-          score: 78,
-          verdict: GuessVerdict.similarity,
-          aiReply: '相关度 78% · 同属非洲草原动物',
-          charMatches: GuessScoringEngine.computeCharacterMatches(
-            '斑马',
-            entry.primaryAnswer,
-          ),
-          reviewStatus: 'verified',
-          createdAt: now.subtract(const Duration(minutes: 5)),
-        ),
-        GuessAttempt(
-          id: 'seed_a3',
-          userId: DemoSeed.moyuMaster.id,
-          userName: DemoSeed.moyuMaster.name,
-          text: '大象',
-          score: 64,
-          verdict: GuessVerdict.similarity,
-          aiReply: '相关度 64%',
-          charMatches: GuessScoringEngine.computeCharacterMatches(
-            '大象',
-            entry.primaryAnswer,
-          ),
-          createdAt: now.subtract(const Duration(minutes: 6)),
-        ),
-      ]);
-      facts.add(
-        GuessAttempt(
-          id: 'seed_f1',
-          userId: DemoSeed.moyuMaster.id,
-          userName: DemoSeed.moyuMaster.name,
-          text: '是生活在草原上的动物吗？',
-          isQuestion: true,
-          verdict: GuessVerdict.yes,
-          aiReply: '是。',
-          createdAt: now.subtract(const Duration(minutes: 7)),
-        ),
-      );
-      negatives.add(
-        GuessAttempt(
-          id: 'seed_n1',
-          userId: DemoSeed.valleyTycoon.id,
-          userName: DemoSeed.valleyTycoon.name,
-          text: '答案会飞吗？',
-          isQuestion: true,
-          verdict: GuessVerdict.no,
-          aiReply: '不是。',
-          createdAt: now.subtract(const Duration(minutes: 6)),
-        ),
-      );
-      players.addAll([
-        GuessPlayerRank(
-          userId: DemoSeed.nightCat.id,
-          name: DemoSeed.nightCat.name,
-          bestScore: 85,
-          title: '灵感猎手',
-          badge: '✥',
-          level: 3,
-        ),
-        GuessPlayerRank(
-          userId: DemoSeed.painterFish.id,
-          name: DemoSeed.painterFish.name,
-          bestScore: 78,
-          title: '识词达人',
-          badge: '✦',
-          level: 2,
-        ),
-        GuessPlayerRank(
-          userId: DemoSeed.moyuMaster.id,
-          name: DemoSeed.moyuMaster.name,
-          bestScore: 64,
-          title: '猜词新星',
-          badge: '✧',
-          level: 1,
-        ),
-      ]);
-      sidebar.addAll([
-        GuessSidebarMsg(
-          id: 1,
-          userId: DemoSeed.aiHuanhuan.id,
-          userName: '系统',
-          body: '新的一轮「普通猜词」已开启！总奖池 $rewardCoins D币，本局触发随机幸运福袋 🎁',
-          createdAt: now.subtract(const Duration(minutes: 8)),
-          isSystem: true,
-        ),
-        GuessSidebarMsg(
-          id: 2,
-          userId: DemoSeed.nightCat.id,
-          userName: DemoSeed.nightCat.name,
-          body: '梅花鹿直接 85% 还中了一个绿字「鹿」，答案呼之欲出了！',
-          createdAt: now.subtract(const Duration(minutes: 2)),
-        ),
-      ]);
-    }
-
-    return GuessRoomState(
-      roundId: 'round_${now.millisecondsSinceEpoch}',
-      messageId: 52000 + _wordIndex,
-      state: 'open',
-      responseMode: responseMode,
-      answerLength: chars.length,
-      maskedLetters: List<String?>.filled(chars.length, null),
-      revealedCount: 0,
-      rewardCoins: rewardCoins,
-      winnerSlots: winnerSlots,
-      claimedSlots: 0,
-      hiddenWinners: winnerSlots > 1 ? 1 : 0,
-      guessCount: attempts.length,
-      questionCount: facts.length + negatives.length,
-      aiCount: attempts.length + facts.length + negatives.length,
-      ownerName: ownerName,
-      createdAt: now.subtract(Duration(minutes: seededHistory ? 8 : 0)),
-      endsAt: now.add(Duration(minutes: minutes)),
-      hints: initialHints,
-      nextHintAt: 5,
-      attempts: attempts,
-      facts: facts,
-      negatives: negatives,
-      players: players,
-      sidebarMessages: sidebar,
-      prediction: GuessPrediction(
-        enabled: true,
-        totalPool: seededHistory ? 900 : 0,
-        betCount: seededHistory ? 3 : 0,
-        stakesByTarget: seededHistory
-            ? {
-                DemoSeed.nightCat.id: 400,
-                DemoSeed.painterFish.id: 300,
-                DemoSeed.moyuMaster.id: 200,
-              }
-            : const {},
-      ),
-      luckybag: GuessLuckybag(
-        active: true,
-        totalCoins: 666,
-        participantCount: seededHistory ? 4 : 1,
-        capacity: 666,
-      ),
-      onlineCount: 42 + _rng.nextInt(15),
-      participantCount: seededHistory ? 6 : 1,
-      myTotalWins: seededHistory ? 3 : state.myTotalWins,
-      currentWordId: entry.id,
-      latestBanner: seededHistory
-          ? '最新回答：深夜代码猫「梅花鹿」→ 相关度 85%'
-          : '新一局已开始，快来猜词或问是非！',
-    );
-  }
-
-  /// Submit either a guess (`isQuestion == false`) or Yes/No question (`isQuestion == true`).
-  GuessAttempt submitInput(String rawText, {required bool isQuestion}) {
-    final text = rawText.trim();
-    final me = ref.read(sessionProvider).currentUser;
-    final entry = _currentWord;
-    final now = DateTime.now();
-
-    if (!state.isOpen || text.isEmpty) {
-      return GuessAttempt(
-        id: 'noop_${now.millisecondsSinceEpoch}',
-        userId: me.id,
-        userName: me.displayName,
-        text: text,
-        isQuestion: isQuestion,
-        aiReply: '本局已结束，点击「发起新一局」继续玩！',
-        createdAt: now,
-      );
-    }
-
-    if (isQuestion) {
-      final res = GuessScoringEngine.evaluateYesNo(text, entry);
-      final attempt = GuessAttempt(
-        id: 'q_${now.millisecondsSinceEpoch}',
-        userId: me.id,
-        userName: me.displayName,
-        userAvatar: me.avatar,
-        text: text,
-        isQuestion: true,
-        verdict: res.verdict,
-        aiReply: res.reply,
-        createdAt: now,
-      );
-      final nextFacts = res.verdict == GuessVerdict.yes
-          ? [attempt, ...state.facts]
-          : state.facts;
-      final nextNegs = res.verdict == GuessVerdict.no
-          ? [attempt, ...state.negatives]
-          : state.negatives;
-
-      final lucky = state.luckybag.active && !state.luckybag.joined
-          ? state.luckybag.copyWith(
-              joined: true,
-              participantCount: state.luckybag.participantCount + 1,
-            )
-          : state.luckybag;
-
-      state = state.copyWith(
-        questionCount: state.questionCount + 1,
-        aiCount: state.aiCount + (res.reply.contains('不消耗 AI') ? 0 : 1),
-        facts: nextFacts,
-        negatives: nextNegs,
-        luckybag: lucky,
-        latestBanner: '最新问答：${me.displayName}「$text」→ ${res.reply}',
-      );
-      _maybeAutoUnlockHint();
-      return attempt;
-    }
-
-    // Guess mode: check exact win first!
-    final normGuess = GuessScoringEngine.normalizeAnswer(text);
-    final isWin = entry.answers.any(
-      (ans) => GuessScoringEngine.normalizeAnswer(ans) == normGuess,
-    );
-    final charMatches = GuessScoringEngine.computeCharacterMatches(
-      text,
-      entry.primaryAnswer,
-    );
-
-    if (isWin) {
-      final rank = state.claimedSlots + 1;
-      final rewardShare = rank == 1
-          ? (state.rewardCoins * 0.6).round()
-          : (state.rewardCoins * 0.25).round();
-      final winAttempt = GuessAttempt(
-        id: 'win_${now.millisecondsSinceEpoch}',
-        userId: me.id,
-        userName: me.displayName,
-        userAvatar: me.avatar,
-        text: text,
-        score: 100,
-        verdict: GuessVerdict.win,
-        aiReply: '🎉 恭喜第 $rank 位猜中！获得 $rewardShare D币',
-        charMatches: charMatches,
-        reviewStatus: 'verified',
-        createdAt: now,
-      );
-
-      ref.read(sessionProvider.notifier).adjustCoins(rewardShare);
-
-      // Settle luckybag bonus if joined/active
-      var nextLucky = state.luckybag;
-      var luckyBonus = 0;
-      if (nextLucky.active && !nextLucky.settled) {
-        luckyBonus = 88 + _rng.nextInt(160);
-        ref.read(sessionProvider.notifier).adjustCoins(luckyBonus);
-        nextLucky = nextLucky.copyWith(
-          joined: true,
-          settled: true,
-          myPayout: luckyBonus,
-        );
-      }
-
-      // Settle prediction bet if user bet on winner
-      final pred = state.prediction;
-      if (pred.myTargetId != null && pred.myStake > 0) {
-        if (pred.myTargetId == me.id) {
-          final payout = (pred.myStake * pred.oddsFor(me.id)).round();
-          ref.read(sessionProvider.notifier).adjustCoins(payout);
-        }
-      }
-
-      final updatedPlayers = _upsertPlayerRank(
-        state.players,
-        userId: me.id,
-        name: me.displayName,
-        score: 100,
-        winnerRank: rank,
-      );
-      final sysMsg = GuessSidebarMsg(
-        id: ++_msgSeq,
-        userId: DemoSeed.aiHuanhuan.id,
-        userName: '系统',
-        body:
-            '🎉 ${me.displayName} 第 $rank 位猜中答案「${entry.primaryAnswer}」！奖励 $rewardShare D币${luckyBonus > 0 ? ' + 福袋 $luckyBonus D币' : ''}',
-        createdAt: now,
-        isSystem: true,
-        systemWinnerRank: rank,
-        systemRewardCoins: rewardShare,
-      );
-
-      final allLetters =
-          entry.primaryAnswer.runes.map(String.fromCharCode).toList();
-      state = state.copyWith(
-        state: 'closed',
-        claimedSlots: rank,
-        guessCount: state.guessCount + 1,
-        maskedLetters: allLetters,
-        revealedCount: allLetters.length,
-        revealedAnswer: entry.primaryAnswer,
-        explanation: entry.explanation,
-        attempts: [winAttempt, ...state.attempts],
-        players: updatedPlayers,
-        sidebarMessages: [...state.sidebarMessages, sysMsg],
-        prediction: pred.copyWith(closed: true),
-        luckybag: nextLucky,
-        myTotalWins: state.myTotalWins + 1,
-        latestBanner: '🎉 恭喜猜中「${entry.primaryAnswer}」！+$rewardShare D币',
-      );
-      return winAttempt;
-    }
-
-    // Non-winning guess -> compute similarity + Wordle matches
-    final score = state.responseMode == GuessResponseMode.yesno
-        ? 0
-        : GuessScoringEngine.scoreSimilarity(text, entry);
-    final reply = state.responseMode == GuessResponseMode.yesno
-        ? '还没猜中，可以继续提问或猜答案。'
-        : (score >= 80
-              ? '相关度 $score% · 滚烫！答案就在眼前！'
-              : score >= 55
-              ? '相关度 $score% · 方向很对'
-              : '相关度 $score%');
-
-    final attempt = GuessAttempt(
-      id: 'g_${now.millisecondsSinceEpoch}',
-      userId: me.id,
-      userName: me.displayName,
-      userAvatar: me.avatar,
-      text: text,
-      score: score,
-      verdict: GuessVerdict.similarity,
-      aiReply: reply,
-      charMatches: charMatches,
-      createdAt: now,
-    );
-
-    final nextAttempts = [...state.attempts, attempt]
-      ..sort((a, b) => b.score.compareTo(a.score));
-
-    final updatedPlayers = _upsertPlayerRank(
-      state.players,
-      userId: me.id,
-      name: me.displayName,
-      score: score,
-    );
-
-    final lucky = state.luckybag.active && !state.luckybag.joined
-        ? state.luckybag.copyWith(
-            joined: true,
-            participantCount: state.luckybag.participantCount + 1,
+    final endsAtSec = (active['ends_at'] as num?)?.toInt();
+    final endsAt = endsAtSec != null
+        ? DateTime.fromMillisecondsSinceEpoch(
+            endsAtSec > 1000000000000 ? endsAtSec : endsAtSec * 1000,
           )
-        : state.luckybag;
+        : DateTime.now().add(const Duration(minutes: 15));
 
     state = state.copyWith(
-      guessCount: state.guessCount + 1,
-      aiCount: state.aiCount + 1,
-      attempts: nextAttempts,
-      players: updatedPlayers,
-      luckybag: lucky,
-      latestBanner: '最新回答：${me.displayName}「$text」→ $reply',
-    );
-    _maybeAutoUnlockHint();
-    return attempt;
-  }
-
-  /// Unlock the next staged hint from the current word entry.
-  String? requestHint() {
-    final entry = _currentWord;
-    if (state.hints.length >= entry.hints.length) {
-      return null;
-    }
-    final nextIdx = state.hints.length;
-    final hint = GuessHint(
-      ordinal: nextIdx + 1,
-      text: entry.hints[nextIdx],
-      source: 'ai',
-      unlockedAt: DateTime.now(),
-    );
-    state = state.copyWith(
-      hints: [...state.hints, hint],
-      nextHintAt: state.guessCount + state.questionCount + 5,
-      latestBanner: '💡 新线索 #${hint.ordinal} 已公开：${hint.text}',
-    );
-    return hint.text;
-  }
-
-  void appendManualHint(String text) {
-    final clean = text.trim();
-    if (clean.isEmpty) return;
-    final hint = GuessHint(
-      ordinal: state.hints.length + 1,
-      text: clean,
-      source: 'owner',
-      unlockedAt: DateTime.now(),
-    );
-    state = state.copyWith(
-      hints: [...state.hints, hint],
-      latestBanner: '📌 题主追加线索：${hint.text}',
+      roundId: 'msg_$messageId',
+      messageId: messageId,
+      state: (active['status'] ?? 'open').toString(),
+      responseMode: active['mode'] == 'yesno'
+          ? GuessResponseMode.yesno
+          : GuessResponseMode.similarity,
+      rewardCoins: (active['reward_pool'] ?? active['reward'] ?? 0) is num
+          ? ((active['reward_pool'] ?? active['reward']) as num).toInt()
+          : 0,
+      answerLength: length,
+      maskedLetters: masked,
+      ownerName: (active['creator_name'] ?? active['owner_name'] ?? '题主').toString(),
+      revealedAnswer: active['answer']?.toString(),
+      attempts: attempts,
+      facts: attempts.where((a) => a.verdict == GuessVerdict.yes).toList(),
+      negatives: attempts.where((a) => a.verdict == GuessVerdict.no).toList(),
+      hints: hints,
+      sidebarMessages: sidebarMsgs,
+      endsAt: endsAt,
+      latestBanner: active['status_text']?.toString() ?? '已同步 52dmeme.com 实时猜词房',
     );
   }
 
-  /// Reveal one random hidden letter (halfway letter-reveal mechanic).
-  void revealNextLetter() {
-    if (!state.isOpen) return;
-    final chars =
-        _currentWord.primaryAnswer.runes.map(String.fromCharCode).toList();
-    final hiddenIndices = <int>[];
-    for (var i = 0; i < state.maskedLetters.length; i++) {
-      if (state.maskedLetters[i] == null) hiddenIndices.add(i);
-    }
-    // Spec invariant: always retain at least 1 hidden character until round ends.
-    if (hiddenIndices.length <= 1) return;
-
-    final pick = hiddenIndices[_rng.nextInt(hiddenIndices.length)];
-    final updated = [...state.maskedLetters];
-    updated[pick] = chars[pick];
-    state = state.copyWith(
-      maskedLetters: updated,
-      revealedCount: state.revealedCount + 1,
-      latestBanner: '🔤 半程揭字已触发：公开第 ${pick + 1} 个字「${chars[pick]}」',
-    );
-  }
-
-  /// Place a prediction bet (`押TA`) on who will win 1st place.
-  String placePrediction({required int targetId, required int stakeCoins}) {
-    if (!state.isOpen || state.prediction.closed) {
-      return '本局竞猜已封盘';
-    }
-    if (state.prediction.myTargetId != null) {
-      return '每局仅可下注一次哦';
-    }
-    if (stakeCoins < 100 || stakeCoins > 100000) {
-      return '下注金额须在 100 – 100,000 D币之间';
-    }
-    final me = ref.read(sessionProvider).currentUser;
-    if (me.coins < stakeCoins) {
-      return 'D币余额不足';
-    }
-
-    ref.read(sessionProvider.notifier).adjustCoins(-stakeCoins);
-    final nextStakes = Map<int, int>.from(state.prediction.stakesByTarget);
-    nextStakes[targetId] = (nextStakes[targetId] ?? 0) + stakeCoins;
-
-    state = state.copyWith(
-      prediction: state.prediction.copyWith(
-        totalPool: state.prediction.totalPool + stakeCoins,
-        betCount: state.prediction.betCount + 1,
-        myTargetId: targetId,
-        myStake: stakeCoins,
-        stakesByTarget: nextStakes,
-      ),
-    );
-    return '已下注 $stakeCoins D币，静候揭晓！';
-  }
-
-  void sendSidebarMessage(String body) {
-    final clean = body.trim();
-    if (clean.isEmpty) return;
-    final me = ref.read(sessionProvider).currentUser;
-    final msg = GuessSidebarMsg(
-      id: ++_msgSeq,
-      userId: me.id,
-      userName: me.displayName,
-      userAvatar: me.avatar,
-      body: clean,
+  GuessAttempt submitInput(String rawInput, {bool isQuestion = false}) {
+    final text = rawInput.trim();
+    submitGuess(text, asYesNoQuestion: isQuestion);
+    final user = ref.read(sessionProvider).currentUser;
+    return GuessAttempt(
+      id: 'pending_${DateTime.now().microsecondsSinceEpoch}',
+      userId: user.id,
+      userName: user.displayName,
+      userAvatar: user.avatar,
+      text: text,
+      isQuestion: isQuestion,
+      verdict: isQuestion ? GuessVerdict.unknown : GuessVerdict.similarity,
+      aiReply: state.messageId > 0 ? '已提交至线上猜词房，等待结果...' : '当前主群暂无进行中的猜词题目',
       createdAt: DateTime.now(),
     );
-    state = state.copyWith(
-      sidebarMessages: [...state.sidebarMessages, msg],
-    );
   }
 
-  /// Reveal answer & close the current round early.
-  void revealAndCloseRound() {
-    final entry = _currentWord;
-    final letters =
-        entry.primaryAnswer.runes.map(String.fromCharCode).toList();
-    state = state.copyWith(
-      state: 'closed',
-      maskedLetters: letters,
-      revealedCount: letters.length,
-      revealedAnswer: entry.primaryAnswer,
-      explanation: entry.explanation,
-      prediction: state.prediction.copyWith(closed: true),
-      latestBanner: '本局已揭晓答案：${entry.primaryAnswer}',
-    );
+  Future<void> submitGuess(String rawInput, {bool asYesNoQuestion = false}) async {
+    final text = rawInput.trim();
+    if (text.isEmpty) return;
+    if (!ref.read(sessionProvider).isLoggedIn) {
+      state = state.copyWith(latestBanner: '请先登录尽欢账号再提交猜测');
+      return;
+    }
+    if (state.messageId <= 0) {
+      state = state.copyWith(latestBanner: '当前暂无进行中的猜词题目');
+      return;
+    }
+
+    final prefix = asYesNoQuestion
+        ? (text.startsWith('?') || text.startsWith('？') ? text : '?$text')
+        : (text.startsWith('!') || text.startsWith('！') ? text : '!$text');
+    try {
+      await ref.read(guessApiClientProvider).submitGuessRoomEntry(
+            messageId: state.messageId,
+            body: prefix,
+            nonce: _nextNonce(),
+          );
+      await Future.wait([
+        refreshLiveRoom(),
+        ref.read(sessionProvider.notifier).refreshWalletBalance(),
+      ]);
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        latestBanner: e is JinhuanApiException ? e.message : '提交失败',
+      );
+    }
   }
 
-  /// Start a brand new Ordinary Guess round (next bank word or custom word).
+  String? requestHint() {
+    if (state.messageId <= 0) return '当前暂无进行中的猜词题目';
+    submitGuess('@欢欢 线索');
+    return '已请求下一条线索';
+  }
+
+  void revealNextLetter() {
+    refreshLiveRoom();
+  }
+
+  void revealAndCloseRound() => giveUpAndReveal();
+
+  void giveUpAndReveal() {
+    refreshLiveRoom();
+  }
+
+  String placePrediction({required int targetId, required int stakeCoins}) {
+    if (state.messageId <= 0) return '当前暂无进行中的猜词题目';
+    ref
+        .read(guessApiClientProvider)
+        .placePrediction(
+          messageId: state.messageId,
+          targetId: targetId,
+          amount: stakeCoins.toString(),
+          nonce: _nextNonce(),
+        )
+        .then((_) {
+          refreshLiveRoom();
+          ref.read(sessionProvider.notifier).refreshWalletBalance();
+        })
+        .catchError((_) {});
+    return '已提交 $stakeCoins D币预测下注';
+  }
+
+  Future<void> sendSidebarMessage(String rawBody) async {
+    final body = rawBody.trim();
+    if (body.isEmpty) return;
+    try {
+      await ref.read(guessApiClientProvider).sendSidebarMessage(
+            body: body,
+            nonce: _nextNonce(),
+          );
+      await refreshLiveRoom();
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        latestBanner: e is JinhuanApiException ? e.message : '发送闲聊失败',
+      );
+    }
+  }
+
   void startNewRound({
     String? customAnswer,
+    String? customHint,
     List<String>? customHints,
-    GuessResponseMode responseMode = GuessResponseMode.similarity,
-    int rewardCoins = 2000,
-    int minutes = 20,
-    int winnerSlots = 3,
+    GuessResponseMode? mode,
+    GuessResponseMode? responseMode,
+    int rewardCoins = 0,
+  }) => startNextRound(
+    customAnswer: customAnswer,
+    customHint: customHint ?? customHints?.firstOrNull,
+    mode: responseMode ?? mode ?? GuessResponseMode.similarity,
+    rewardCoins: rewardCoins,
+  );
+
+  void startNextRound({
+    String? customAnswer,
+    String? customHint,
+    GuessResponseMode mode = GuessResponseMode.similarity,
+    int rewardCoins = 0,
   }) {
-    late final GuessWordEntry entry;
-    var ownerName = '欢欢AI';
-
-    if (customAnswer != null && customAnswer.trim().isNotEmpty) {
-      final clean = customAnswer.trim();
-      final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
-      entry = GuessWordEntry(
-        id: id,
-        answers: [clean],
-        category: '自定义出题',
-        hints: (customHints != null && customHints.isNotEmpty)
-            ? customHints
-            : ['自定义词', '共${clean.runes.length}个字', '试试问是非'],
-        explanation: '本局由玩家自定义出题，谜底为「$clean」。',
-        attributes: const {},
-        semanticScores: const {},
-      );
-      _customWords[id] = entry;
-      ownerName = ref.read(sessionProvider).currentUser.displayName;
-    } else {
-      _wordIndex = (_wordIndex + 1) % DemoSeed.guessWordBank.length;
-      entry = DemoSeed.guessWordBank[_wordIndex];
-    }
-
-    state = _createSeededRound(
-      entry,
-      seededHistory: false,
-      responseMode: responseMode,
-      rewardCoins: rewardCoins,
-      minutes: minutes,
-      winnerSlots: winnerSlots,
-      ownerName: ownerName,
-    );
-  }
-
-  void _maybeAutoUnlockHint() {
-    final total = state.guessCount + state.questionCount;
-    if (total >= state.nextHintAt) {
-      requestHint();
-    }
-  }
-
-  List<GuessPlayerRank> _upsertPlayerRank(
-    List<GuessPlayerRank> current, {
-    required int userId,
-    required String name,
-    required int score,
-    int? winnerRank,
-  }) {
-    final list = [...current];
-    final idx = list.indexWhere((p) => p.userId == userId);
-    if (idx >= 0) {
-      final existing = list[idx];
-      list[idx] = existing.copyWith(
-        bestScore: max(existing.bestScore, score),
-        winnerRank: winnerRank ?? existing.winnerRank,
-      );
-    } else {
-      list.add(
-        GuessPlayerRank(
-          userId: userId,
-          name: name,
-          bestScore: score,
-          winnerRank: winnerRank,
-          title: '猜词新星',
-          badge: '✧',
-          level: 1,
-        ),
-      );
-    }
-    list.sort((a, b) {
-      if (a.winnerRank != null && b.winnerRank != null) {
-        return a.winnerRank!.compareTo(b.winnerRank!);
-      }
-      if (a.winnerRank != null) return -1;
-      if (b.winnerRank != null) return 1;
-      return b.bestScore.compareTo(a.bestScore);
-    });
-    return list;
+    refreshLiveRoom();
   }
 }
 
@@ -880,13 +462,21 @@ final ordinaryGuessProvider =
       OrdinaryGuessNotifier.new,
     );
 
-// ============================================================================
-// Undercover Painter (卧底画家) Riverpod Notifier
-// ============================================================================
+// =============================================================================
+// Local Pass-and-Play Undercover Painter Canvas (no fake online users)
+// =============================================================================
+
+const _localWordPairs = <UndercoverWordPair>[
+  UndercoverWordPair(ordinaryWord: '奶茶', spyWord: '咖啡', category: '饮品'),
+  UndercoverWordPair(ordinaryWord: '猫咪', spyWord: '老虎', category: '动物'),
+  UndercoverWordPair(ordinaryWord: '键盘', spyWord: '钢琴', category: '乐器/数码'),
+  UndercoverWordPair(ordinaryWord: '饺子', spyWord: '包子', category: '美食'),
+  UndercoverWordPair(ordinaryWord: '眼镜', spyWord: '墨镜', category: '日常'),
+  UndercoverWordPair(ordinaryWord: '苹果', spyWord: '梨子', category: '水果'),
+];
 
 class UndercoverPainterNotifier extends Notifier<UndercoverPainterState> {
   final Random _rng = Random();
-  int _strokeSeq = 1;
   int _pairIdx = 0;
 
   @override
@@ -894,133 +484,87 @@ class UndercoverPainterNotifier extends Notifier<UndercoverPainterState> {
     return _buildLobbyState();
   }
 
-  UndercoverPainterState _buildLobbyState() {
-    final me = DemoSeed.currentUser;
+  UndercoverPainterState _buildLobbyState({
+    bool passAndPlay = true,
+    int playerCount = 4,
+    int drawSeconds = 20,
+  }) {
+    final players = List<UndercoverPlayer>.generate(playerCount, (i) {
+      return UndercoverPlayer(
+        id: i + 1,
+        seatNumber: i + 1,
+        name: '玩家 ${i + 1}',
+        colorHex: UndercoverPainterState
+            .drawColors[i % UndercoverPainterState.drawColors.length],
+        isBot: !passAndPlay && i > 0,
+      );
+    });
+
     return UndercoverPainterState(
-      roomId: 'draw_room_local',
+      roomId: 'local_canvas',
       phase: UndercoverPhase.lobby,
-      players: [
-        UndercoverPlayer(
-          id: me.id,
-          seatNumber: 1,
-          name: me.displayName,
-          colorHex: UndercoverPainterState.drawColors[0],
-          isBot: false,
-        ),
-        UndercoverPlayer(
-          id: DemoSeed.painterFish.id,
-          seatNumber: 2,
-          name: DemoSeed.painterFish.name,
-          colorHex: UndercoverPainterState.drawColors[1],
-          isBot: true,
-        ),
-        UndercoverPlayer(
-          id: DemoSeed.nightCat.id,
-          seatNumber: 3,
-          name: DemoSeed.nightCat.name,
-          colorHex: UndercoverPainterState.drawColors[2],
-          isBot: true,
-        ),
-        UndercoverPlayer(
-          id: DemoSeed.moyuMaster.id,
-          seatNumber: 4,
-          name: DemoSeed.moyuMaster.name,
-          colorHex: UndercoverPainterState.drawColors[3],
-          isBot: true,
-        ),
-        UndercoverPlayer(
-          id: DemoSeed.valleyTycoon.id,
-          seatNumber: 5,
-          name: DemoSeed.valleyTycoon.name,
-          colorHex: UndercoverPainterState.drawColors[4],
-          isBot: true,
-        ),
-      ],
+      passAndPlay: passAndPlay,
+      drawSeconds: drawSeconds,
+      remainingSeconds: drawSeconds,
+      players: players,
     );
   }
 
-  /// Start a new Undercover Painter game enforcing `drawing-engine.ts` balance rules.
   void startNewGame({
-    int playerCount = 5,
-    int spies = 1,
-    bool blank = false,
-    bool passAndPlay = false,
+    int playerCount = 4,
+    int? spyCount,
+    int? spies,
+    bool? includeBlank,
+    bool? blank,
+    bool passAndPlay = true,
     int drawSeconds = 20,
-    UndercoverWordPair? customPair,
   }) {
-    final n = playerCount.clamp(3, 8);
-    // Exact role balance invariant from spec-guess.md §2.2.1:
-    // 3-4 players: spies = 1, blank = false
-    // 5-8 players: spies + blank < ordinary
-    final effectiveSpies = n <= 4 ? 1 : spies.clamp(1, 2);
-    final effectiveBlank = n <= 4
-        ? false
-        : (blank && (effectiveSpies + 1 < n - effectiveSpies - 1));
+    final clampedCount = playerCount.clamp(3, 8);
+    var clampedSpy = (spies ?? spyCount ?? 1).clamp(1, 2);
+    var useBlank = blank ?? includeBlank ?? false;
+    if (clampedSpy >= clampedCount - 1) clampedSpy = 1;
+    if (useBlank && clampedSpy + 1 >= clampedCount - 1) useBlank = false;
 
-    final pair = customPair ??
-        DemoSeed.undercoverWordPairs[_pairIdx++ %
-            DemoSeed.undercoverWordPairs.length];
-
-    final me = ref.read(sessionProvider).currentUser;
-    final botPool = [
-      DemoSeed.painterFish,
-      DemoSeed.nightCat,
-      DemoSeed.moyuMaster,
-      DemoSeed.valleyTycoon,
-      DemoSeed.adminK,
-      DemoSeed.aiHuanhuan,
-    ];
-
+    final pair = _localWordPairs[_pairIdx++ % _localWordPairs.length];
     final roles = <UndercoverRole>[
-      for (var i = 0; i < effectiveSpies; i++) UndercoverRole.spy,
-      if (effectiveBlank) UndercoverRole.blank,
+      for (var i = 0; i < clampedSpy; i++) UndercoverRole.spy,
+      if (useBlank) UndercoverRole.blank,
     ];
-    while (roles.length < n) {
+    while (roles.length < clampedCount) {
       roles.add(UndercoverRole.ordinary);
     }
     roles.shuffle(_rng);
 
-    final players = <UndercoverPlayer>[];
-    for (var i = 0; i < n; i++) {
+    final players = List<UndercoverPlayer>.generate(clampedCount, (i) {
       final role = roles[i];
-      final word = switch (role) {
-        UndercoverRole.ordinary => pair.ordinaryWord,
-        UndercoverRole.spy => pair.spyWord,
-        UndercoverRole.blank => null,
-      };
-      final isFirst = i == 0;
-      final bot = (i >= 1 && i - 1 < botPool.length) ? botPool[i - 1] : null;
-      players.add(
-        UndercoverPlayer(
-          id: passAndPlay
-              ? (2000 + i)
-              : (isFirst ? me.id : (bot?.id ?? (3000 + i))),
-          seatNumber: i + 1,
-          name: passAndPlay
-              ? (isFirst ? me.displayName : '玩家 ${i + 1}')
-              : (isFirst ? me.displayName : (bot?.name ?? '画手 ${i + 1}')),
-          colorHex: UndercoverPainterState.drawColors[i],
-          isBot: !passAndPlay && !isFirst,
-          alive: true,
-          role: role,
-          word: word,
-        ),
+      return UndercoverPlayer(
+        id: i + 1,
+        seatNumber: i + 1,
+        name: '玩家 ${i + 1}',
+        colorHex: UndercoverPainterState
+            .drawColors[i % UndercoverPainterState.drawColors.length],
+        isBot: !passAndPlay && i > 0,
+        role: role,
+        word: switch (role) {
+          UndercoverRole.ordinary => pair.ordinaryWord,
+          UndercoverRole.spy => pair.spyWord,
+          UndercoverRole.blank => null,
+        },
       );
-    }
+    });
 
     state = UndercoverPainterState(
-      roomId: 'draw_${DateTime.now().millisecondsSinceEpoch}',
+      roomId: 'local_${DateTime.now().millisecondsSinceEpoch}',
       phase: passAndPlay ? UndercoverPhase.handoff : UndercoverPhase.drawing,
       passAndPlay: passAndPlay,
       round: 1,
       turnIndex: 0,
-      drawSeconds: drawSeconds,
-      remainingSeconds: drawSeconds,
+      drawSeconds: drawSeconds.clamp(10, 60),
+      remainingSeconds: drawSeconds.clamp(10, 60),
       players: players,
       strokes: const [],
       ordinaryWord: pair.ordinaryWord,
       spyWord: pair.spyWord,
-      selectedBrushWidth: 5,
       wordRevealed: !passAndPlay,
     );
   }
@@ -1029,6 +573,7 @@ class UndercoverPainterNotifier extends Notifier<UndercoverPainterState> {
     if (state.phase != UndercoverPhase.handoff) return;
     state = state.copyWith(
       phase: UndercoverPhase.drawing,
+      remainingSeconds: state.drawSeconds,
       wordRevealed: false,
     );
   }
@@ -1041,287 +586,179 @@ class UndercoverPainterNotifier extends Notifier<UndercoverPainterState> {
     state = state.copyWith(selectedBrushWidth: width.clamp(1, 12));
   }
 
-  /// Record a normalized `[0, 1]` stroke using the active player's fixed seat color.
-  void addStroke(List<StrokePoint> rawPoints) {
+  void addStroke(List<StrokePoint> normalizedPoints) {
     if (state.phase != UndercoverPhase.drawing) return;
-    if (rawPoints.length < 2 || state.strokes.length >= 500) return;
-    final painter = state.currentPlayer;
-    if (painter == null || !painter.alive) return;
-
-    // Downsample to <= 128 points per spec contract.
-    final points = _downsample(rawPoints, 128);
+    final drawer = state.currentPlayer;
+    if (drawer == null || normalizedPoints.length < 2) return;
     final stroke = DrawingStroke(
-      id: 'st_${_strokeSeq++}',
-      userId: painter.id,
-      points: points,
-      colorHex: painter.colorHex, // Server rule: always force seat color
+      id: 'st_${DateTime.now().microsecondsSinceEpoch}',
+      userId: drawer.id,
+      colorHex: drawer.colorHex,
       width: state.selectedBrushWidth,
+      points: normalizedPoints,
     );
     state = state.copyWith(strokes: [...state.strokes, stroke]);
-  }
-
-  /// Undo the active player's most recent stroke only (does not remove others').
-  void undoMyLastStroke() {
-    if (state.phase != UndercoverPhase.drawing) return;
-    final painter = state.currentPlayer;
-    if (painter == null) return;
-    final list = [...state.strokes];
-    for (var i = list.length - 1; i >= 0; i--) {
-      if (list[i].userId == painter.id) {
-        list.removeAt(i);
-        state = state.copyWith(strokes: list);
-        return;
-      }
-    }
   }
 
   void clearCanvas() {
     state = state.copyWith(strokes: const []);
   }
 
-  /// Advance to the next alive player's turn; auto-draws strokes for bots!
-  void nextTurn() {
-    if (state.phase != UndercoverPhase.drawing) return;
-    final players = state.players;
-    if (players.isEmpty) return;
-
-    var nextIdx = state.turnIndex;
-    var nextRound = state.round;
-    for (var step = 0; step < players.length; step++) {
-      nextIdx += 1;
-      if (nextIdx >= players.length) {
-        nextIdx = 0;
-        nextRound += 1;
-      }
-      if (players[nextIdx].alive) break;
+  void tickSecond() {
+    if (state.phase != UndercoverPhase.drawing &&
+        state.phase != UndercoverPhase.vote) {
+      return;
     }
-
-    final nextPlayer = players[nextIdx];
-    state = state.copyWith(
-      round: nextRound,
-      turnIndex: nextIdx,
-      remainingSeconds: state.drawSeconds,
-      phase: state.passAndPlay
-          ? UndercoverPhase.handoff
-          : UndercoverPhase.drawing,
-      wordRevealed: !state.passAndPlay,
-    );
-
-    if (nextPlayer.isBot && state.phase == UndercoverPhase.drawing) {
-      _performBotDrawing(nextPlayer);
+    if (state.remainingSeconds > 1) {
+      state = state.copyWith(remainingSeconds: state.remainingSeconds - 1);
+    } else if (state.phase == UndercoverPhase.drawing) {
+      nextTurn();
     }
   }
 
-  /// Called by UI 1-second timer during drawing/vote phases.
-  void tickSecond() {
-    if (state.phase == UndercoverPhase.drawing) {
-      if (state.remainingSeconds <= 1) {
-        nextTurn();
-      } else {
-        state = state.copyWith(remainingSeconds: state.remainingSeconds - 1);
-      }
-    } else if (state.phase == UndercoverPhase.vote) {
-      if (state.voteSeconds <= 1) {
-        _finalizeVote();
-      } else {
-        state = state.copyWith(voteSeconds: state.voteSeconds - 1);
+  void undoMyLastStroke() {
+    final cur = state.currentPlayer;
+    if (cur == null || state.strokes.isEmpty) return;
+    final next = List<DrawingStroke>.from(state.strokes);
+    for (var i = next.length - 1; i >= 0; i--) {
+      if (next[i].userId == cur.id) {
+        next.removeAt(i);
+        break;
       }
     }
+    state = state.copyWith(strokes: next);
+  }
+
+  void nextTurn() {
+    if (state.phase != UndercoverPhase.drawing) return;
+    var nextIdx = state.turnIndex + 1;
+    while (nextIdx < state.players.length && !state.players[nextIdx].alive) {
+      nextIdx += 1;
+    }
+    if (nextIdx >= state.players.length) {
+      startVote();
+      return;
+    }
+    state = state.copyWith(
+      turnIndex: nextIdx,
+      phase: state.passAndPlay ? UndercoverPhase.handoff : UndercoverPhase.drawing,
+      remainingSeconds: state.drawSeconds,
+      wordRevealed: !state.passAndPlay,
+    );
   }
 
   void startVote() {
-    if (state.phase != UndercoverPhase.drawing) return;
-    final candidates = state.alivePlayers.map((p) => p.id).toList();
+    final aliveIds = state.alivePlayers.map((p) => p.id).toList();
     state = state.copyWith(
       phase: UndercoverPhase.vote,
       voteRun: 1,
-      voteSeconds: 20,
-      voteCandidates: candidates,
+      voteCandidates: aliveIds,
       votes: const {},
+      remainingSeconds: state.voteSeconds,
     );
   }
 
-  void castVote(int targetUserId, {int? voterUserId}) {
+  void castVote(int targetId, {int? voterUserId}) {
     if (state.phase != UndercoverPhase.vote) return;
-    if (!state.voteCandidates.contains(targetUserId)) return;
+    final voter = voterUserId ?? state.humanPlayer?.id ?? 1;
+    final nextVotes = Map<int, int>.from(state.votes)..[voter] = targetId;
 
-    final voter = voterUserId ??
-        (state.passAndPlay ? state.currentPlayer?.id : state.humanPlayer?.id);
-    if (voter == null) return;
-
-    final updatedVotes = Map<int, int>.from(state.votes)..[voter] = targetUserId;
-
-    // In solo-vs-bots mode, bots immediately cast their votes after the human votes!
     if (!state.passAndPlay) {
       for (final bot in state.alivePlayers.where((p) => p.isBot)) {
-        if (updatedVotes.containsKey(bot.id)) continue;
-        final choices = state.voteCandidates.where((id) => id != bot.id).toList();
-        if (choices.isEmpty) continue;
-        // Slight bias toward suspicious / spy players on round >= 3
-        final spiesInPool = state.alivePlayers
-            .where((p) => p.role != UndercoverRole.ordinary && choices.contains(p.id))
-            .toList();
-        final pick = (spiesInPool.isNotEmpty && _rng.nextDouble() < 0.45)
-            ? spiesInPool[_rng.nextInt(spiesInPool.length)].id
-            : choices[_rng.nextInt(choices.length)];
-        updatedVotes[bot.id] = pick;
+        final choices =
+            state.alivePlayers.where((p) => p.id != bot.id).toList();
+        if (choices.isNotEmpty) {
+          nextVotes[bot.id] = choices[_rng.nextInt(choices.length)].id;
+        }
       }
     }
 
-    state = state.copyWith(votes: updatedVotes);
-    if (updatedVotes.length >= state.alivePlayers.length || !state.passAndPlay) {
-      _finalizeVote();
+    if (nextVotes.length >= state.alivePlayers.length) {
+      _tallyVotes(nextVotes);
+    } else {
+      state = state.copyWith(votes: nextVotes);
     }
+  }
+
+  void _tallyVotes(Map<int, int> votes) {
+    final counts = <int, int>{};
+    for (final t in votes.values) {
+      counts[t] = (counts[t] ?? 0) + 1;
+    }
+    int? topId;
+    var topCount = 0;
+    for (final e in counts.entries) {
+      if (e.value > topCount) {
+        topCount = e.value;
+        topId = e.key;
+      }
+    }
+    final informational = state.round < 4;
+    final eliminatedId = informational ? null : topId;
+    final nextPlayers = state.players
+        .map((p) => p.id == eliminatedId ? p.copyWith(alive: false) : p)
+        .toList();
+    final spiesAlive = nextPlayers
+        .where((p) => p.alive && p.role == UndercoverRole.spy)
+        .length;
+    final ordAlive = nextPlayers
+        .where((p) => p.alive && p.role == UndercoverRole.ordinary)
+        .length;
+
+    String? winner;
+    if (spiesAlive == 0) {
+      winner = 'ordinary';
+    } else if (spiesAlive >= ordAlive) {
+      winner = 'undercover';
+    }
+
+    if (winner != null) {
+      state = state.copyWith(
+        phase: UndercoverPhase.finished,
+        players: nextPlayers,
+        winner: winner,
+        lastVoteResult: UndercoverVoteResult(
+          round: state.round,
+          informational: false,
+          tallies: counts,
+          eliminatedUserId: eliminatedId,
+          summary: winner == 'ordinary' ? '平民获胜！卧底已出局' : '卧底获胜！',
+        ),
+      );
+      return;
+    }
+
+    final firstAliveIdx = nextPlayers.indexWhere((p) => p.alive);
+    state = state.copyWith(
+      phase: state.passAndPlay ? UndercoverPhase.handoff : UndercoverPhase.drawing,
+      round: state.round + 1,
+      turnIndex: firstAliveIdx < 0 ? 0 : firstAliveIdx,
+      players: nextPlayers,
+      votes: const {},
+      remainingSeconds: state.drawSeconds,
+      wordRevealed: !state.passAndPlay,
+      lastVoteResult: UndercoverVoteResult(
+        round: state.round,
+        informational: informational,
+        tallies: counts,
+        eliminatedUserId: eliminatedId,
+        summary: informational ? '信息展示轮完成，进入下一轮' : '已淘汰得票最高者，继续下一轮',
+      ),
+    );
   }
 
   void finishGame() {
     state = state.copyWith(
       phase: UndercoverPhase.finished,
-      winner: 'cancelled',
-      wordRevealed: true,
+      winner: state.winner ?? 'cancelled',
     );
   }
 
   void returnToLobby() {
-    state = _buildLobbyState();
-  }
-
-  void _performBotDrawing(UndercoverPlayer bot) {
-    final word = bot.word ?? state.ordinaryWord;
-    final strokes = DemoSeed.botSketchForWord(word, state.round + bot.seatNumber);
-    final nextStrokes = [...state.strokes];
-    for (final pts in strokes) {
-      if (nextStrokes.length >= 500) break;
-      // Add slight organic jitter so each bot's stroke feels hand-drawn.
-      final jitterX = (_rng.nextDouble() - 0.5) * 0.08;
-      final jitterY = (_rng.nextDouble() - 0.5) * 0.08;
-      final shifted = pts
-          .map(
-            (p) => StrokePoint(
-              (p.x + jitterX).clamp(0.04, 0.96),
-              (p.y + jitterY).clamp(0.04, 0.96),
-            ),
-          )
-          .toList();
-      nextStrokes.add(
-        DrawingStroke(
-          id: 'bot_${_strokeSeq++}',
-          userId: bot.id,
-          points: shifted,
-          colorHex: bot.colorHex,
-          width: 4 + _rng.nextInt(3),
-        ),
-      );
-    }
-    state = state.copyWith(strokes: nextStrokes);
-  }
-
-  void _finalizeVote() {
-    final tallies = <int, int>{};
-    for (final target in state.votes.values) {
-      tallies[target] = (tallies[target] ?? 0) + 1;
-    }
-
-    if (tallies.isEmpty) {
-      state = state.copyWith(
-        phase: UndercoverPhase.drawing,
-        lastVoteResult: UndercoverVoteResult(
-          round: state.round,
-          informational: state.round < 4,
-          tallies: const {},
-          summary: '本轮无人投票，继续作画！',
-        ),
-      );
-      return;
-    }
-
-    final maxVotes = tallies.values.reduce(max);
-    final leaders = tallies.entries
-        .where((e) => e.value == maxVotes)
-        .map((e) => e.key)
-        .toList();
-
-    // Spec rule: tie on voteRun == 1 triggers a 20s runoff (`voteRun == 2`).
-    if (leaders.length > 1 && state.voteRun == 1) {
-      state = state.copyWith(
-        voteRun: 2,
-        voteSeconds: 20,
-        voteCandidates: leaders,
-        votes: const {},
-        lastVoteResult: UndercoverVoteResult(
-          round: state.round,
-          informational: state.round < 4,
-          tallies: tallies,
-          isRunoff: true,
-          summary: '出现平票，进入加投环节！',
-        ),
-      );
-      return;
-    }
-
-    // Spec rule: Rounds 1-3 are informational only; Round >= 4 eliminates leader.
-    final informational = state.round < 4;
-    if (informational || leaders.length > 1) {
-      final topName = state.players
-          .where((p) => p.id == leaders.first)
-          .firstOrNull
-          ?.name;
-      state = state.copyWith(
-        phase: UndercoverPhase.drawing,
-        lastVoteResult: UndercoverVoteResult(
-          round: state.round,
-          informational: true,
-          tallies: tallies,
-          summary: leaders.length > 1
-              ? '加投仍平票，本轮无人出局'
-              : '第 ${state.round} 轮仅统计票数（不淘汰）：$topName 获 $maxVotes 票',
-        ),
-      );
-      return;
-    }
-
-    final eliminatedId = leaders.first;
-    final eliminatedPlayer =
-        state.players.firstWhere((p) => p.id == eliminatedId);
-    final updatedPlayers = state.players.map((p) {
-      return p.id == eliminatedId ? p.copyWith(alive: false) : p;
-    }).toList();
-
-    final aliveBad = updatedPlayers
-        .where((p) => p.alive && p.role != UndercoverRole.ordinary)
-        .length;
-    final aliveGood = updatedPlayers
-        .where((p) => p.alive && p.role == UndercoverRole.ordinary)
-        .length;
-
-    String? winner;
-    if (aliveBad == 0) {
-      winner = 'ordinary';
-    } else if (aliveBad >= aliveGood) {
-      winner = 'undercover';
-    }
-
-    state = state.copyWith(
-      players: updatedPlayers,
-      phase: winner != null ? UndercoverPhase.finished : UndercoverPhase.drawing,
-      winner: winner,
-      wordRevealed: winner != null ? true : state.wordRevealed,
-      lastVoteResult: UndercoverVoteResult(
-        round: state.round,
-        informational: false,
-        tallies: tallies,
-        eliminatedUserId: eliminatedId,
-        summary: '${eliminatedPlayer.name}（${eliminatedPlayer.roleLabel}）被票出！',
-      ),
-    );
-  }
-
-  List<StrokePoint> _downsample(List<StrokePoint> pts, int maxLen) {
-    if (pts.length <= maxLen) return pts;
-    final step = (pts.length - 1) / (maxLen - 1);
-    return List<StrokePoint>.generate(
-      maxLen,
-      (i) => pts[(i * step).round().clamp(0, pts.length - 1)],
+    state = _buildLobbyState(
+      passAndPlay: state.passAndPlay,
+      playerCount: state.players.isEmpty ? 4 : state.players.length,
+      drawSeconds: state.drawSeconds,
     );
   }
 }

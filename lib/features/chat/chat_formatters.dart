@@ -67,6 +67,9 @@ abstract final class ChatFormatters {
   /// Builds a concise footer label for [RedPacketCard].
   static String redPacketRemainingText(RedPacketInfo rp) {
     if (rp.isExpired) return '已过期';
+    if (!rp.hasCountLimit) {
+      return rp.openedCount > 0 ? '已拆 ${rp.openedCount} 人' : '站内红包';
+    }
     if (rp.isExhausted) return '已领完 · ${rp.totalCount}份';
     return '剩 ${rp.remainingCount}/${rp.totalCount} 份';
   }
@@ -75,16 +78,19 @@ abstract final class ChatFormatters {
   static String redPacketSubtitle(RedPacketInfo rp) {
     if (rp.claimedByMe) {
       final mine = rp.myClaimAmount;
-      return mine != null
+      return mine != null && mine > 0
           ? '已领 ${formatCoins(mine)} D币 · 查看手气榜'
-          : '已领取 · 查看手气榜';
+          : '已拆开 · 查看详情';
     }
     if (rp.isExhausted) return '已被领完 · 看看谁是手气王';
     if (rp.isExpired) return '红包已过期';
-    if (rp.mode == 'phrase' && rp.phrase != null && rp.phrase!.isNotEmpty) {
-      return '口令：「${rp.phrase}」';
+    if (rp.mode == 'phrase') {
+      if (rp.phrase != null && rp.phrase!.isNotEmpty) {
+        return '口令：「${rp.phrase}」';
+      }
+      return '点下方一键复读即可拆开';
     }
-    if (rp.mode == 'cipher') return '解开密语领 D币';
+    if (rp.mode == 'cipher' || rp.mode == 'image') return '解开密语领奖励';
     return '点击拆开拼手气';
   }
 }

@@ -10,36 +10,36 @@ import 'package:flutter/material.dart';
 /// - Guess Room, 5-tier Badge Rings, and Semantic Status colors.
 abstract final class JinhuanColors {
   // ---------------------------------------------------------------------------
-  // Warm Paper Light (`Jinhuan_Brand_Kit_v1`)
+  // Apple iOS 26 Minimalist Light (Clean neutral canvas + pine forest accent)
   // ---------------------------------------------------------------------------
-  static const Color lightBg = Color(0xFFF7F6F0);
+  static const Color lightBg = Color(0xFFF2F2F7);
   static const Color lightSurface = Color(0xFFFFFFFF);
-  static const Color lightSurface2 = Color(0xFFEBEEE7);
-  static const Color lightSurface3 = Color(0xFFE1E6DC);
-  static const Color lightLine = Color(0xFFD9DFD5);
-  static const Color lightText = Color(0xFF172D25);
-  static const Color lightText2 = Color(0xFF4D5C53);
-  static const Color lightText3 = Color(0xFF647169);
-  static const Color lightPrimary = Color(0xFF1F6B4F);
+  static const Color lightSurface2 = Color(0xFFEBEBF0);
+  static const Color lightSurface3 = Color(0xFFE2E2E8);
+  static const Color lightLine = Color(0x1F000000);
+  static const Color lightText = Color(0xFF111815);
+  static const Color lightText2 = Color(0xFF5A6560);
+  static const Color lightText3 = Color(0xFF8E9792);
+  static const Color lightPrimary = Color(0xFF1B6B4F);
   static const Color lightPrimaryInk = Color(0xFFFFFFFF);
-  static const Color lightPrimarySoft = Color(0xFFE6EEDB);
-  static const Color brandAccent = Color(0xFFB7CE78);
+  static const Color lightPrimarySoft = Color(0xFFE4F2EC);
+  static const Color brandAccent = Color(0xFF8CC46B);
 
   // ---------------------------------------------------------------------------
-  // Deep Forest Dark (`Jinhuan_Brand_Kit_v1`)
+  // Apple iOS 26 Minimalist Dark (True OLED black + elevated system dark cards)
   // ---------------------------------------------------------------------------
-  static const Color darkBg = Color(0xFF14261F);
-  static const Color darkSurface = Color(0xFF1D3329);
-  static const Color darkSurface2 = Color(0xFF273E32);
-  static const Color darkSurface3 = Color(0xFF30493B);
-  static const Color darkLine = Color(0xFF40564A);
-  static const Color darkText = Color(0xFFE8EFEA);
-  static const Color darkTextBright = Color(0xFFF7F6F0);
-  static const Color darkText2 = Color(0xFFB6C2B8);
-  static const Color darkText3 = Color(0xFF8A978D);
-  static const Color darkPrimary = Color(0xFFB7CE78);
-  static const Color darkPrimaryInk = Color(0xFF172D25);
-  static const Color darkPrimarySoft = Color(0xFF2B4433);
+  static const Color darkBg = Color(0xFF000000);
+  static const Color darkSurface = Color(0xFF1C1C1E);
+  static const Color darkSurface2 = Color(0xFF2C2C2E);
+  static const Color darkSurface3 = Color(0xFF3A3A3C);
+  static const Color darkLine = Color(0x26FFFFFF);
+  static const Color darkText = Color(0xFFF5F7F6);
+  static const Color darkTextBright = Color(0xFFFFFFFF);
+  static const Color darkText2 = Color(0xFFAEAEB2);
+  static const Color darkText3 = Color(0xFF8E8E93);
+  static const Color darkPrimary = Color(0xFF32D583);
+  static const Color darkPrimaryInk = Color(0xFF082216);
+  static const Color darkPrimarySoft = Color(0xFF163226);
 
   // ---------------------------------------------------------------------------
   // Semantic Status Colors

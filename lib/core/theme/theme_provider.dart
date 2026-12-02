@@ -73,22 +73,3 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
   ThemeModeNotifier.new,
 );
-
-/// Controls the Boss Key / 飞书项目周报 disguise overlay (`true` = disguised).
-class BossKeyNotifier extends Notifier<bool> {
-  @override
-  bool build() => false;
-
-  void toggle() => state = !state;
-
-  void enable() => state = true;
-
-  void disable() => state = false;
-
-  void setEnabled(bool enabled) => state = enabled;
-}
-
-/// Riverpod 3.x provider for Boss Key disguise mode.
-final bossKeyProvider = NotifierProvider<BossKeyNotifier, bool>(
-  BossKeyNotifier.new,
-);

@@ -89,6 +89,9 @@ class RedPacketInfo {
     required this.totalCount,
     required this.remainingCount,
     required this.remainingAmount,
+    this.openedCount = 0,
+    this.hasCountLimit = true,
+    this.hasExpiry = true,
     required this.expiresAt,
     this.state = 'active',
     required this.senderId,
@@ -110,6 +113,9 @@ class RedPacketInfo {
   final int totalCount;
   final int remainingCount;
   final int remainingAmount;
+  final int openedCount;
+  final bool hasCountLimit;
+  final bool hasExpiry;
   final DateTime expiresAt;
   final String state; // 'active' | 'exhausted' | 'expired'
   final int senderId;
@@ -118,12 +124,14 @@ class RedPacketInfo {
   final int? myClaimAmount;
   final List<RedPacketClaim> claims;
 
-  bool get isExhausted => state == 'exhausted' || remainingCount <= 0;
-  bool get isExpired => state == 'expired' || DateTime.now().isAfter(expiresAt);
+  bool get isExhausted =>
+      state == 'exhausted' || (hasCountLimit && remainingCount <= 0);
+  bool get isExpired =>
+      state == 'expired' || (hasExpiry && DateTime.now().isAfter(expiresAt));
   bool get isOpenable => !claimedByMe && !isExhausted && !isExpired;
   String get typeBadge {
-    if (mode == 'phrase') return '口令红包';
-    if (mode == 'cipher') return '密语红包';
+    if (mode == 'phrase') return '复读红包';
+    if (mode == 'cipher' || mode == 'image') return '密语红包';
     if (mode == 'guess') return '猜词红包';
     return kind == 'fixed' ? '等额D币' : '拼手气';
   }
@@ -141,6 +149,9 @@ class RedPacketInfo {
     int? totalCount,
     int? remainingCount,
     int? remainingAmount,
+    int? openedCount,
+    bool? hasCountLimit,
+    bool? hasExpiry,
     DateTime? expiresAt,
     String? state,
     int? senderId,
@@ -162,6 +173,9 @@ class RedPacketInfo {
       totalCount: totalCount ?? this.totalCount,
       remainingCount: remainingCount ?? this.remainingCount,
       remainingAmount: remainingAmount ?? this.remainingAmount,
+      openedCount: openedCount ?? this.openedCount,
+      hasCountLimit: hasCountLimit ?? this.hasCountLimit,
+      hasExpiry: hasExpiry ?? this.hasExpiry,
       expiresAt: expiresAt ?? this.expiresAt,
       state: state ?? this.state,
       senderId: senderId ?? this.senderId,
@@ -172,53 +186,105 @@ class RedPacketInfo {
     );
   }
 
-  factory RedPacketInfo.fromJson(Map<String, dynamic> json) {
+  factory RedPacketInfo.fromJson(
+    Map<String, dynamic> json, {
+    int? fallbackSenderId,
+    String? fallbackSenderName,
+  }) {
     final snapshot = json['snapshot'] is Map<String, dynamic>
         ? json['snapshot'] as Map<String, dynamic>
         : const <String, dynamic>{};
     final coin52 = json['coin52'] is Map<String, dynamic>
         ? json['coin52'] as Map<String, dynamic>
         : const <String, dynamic>{};
-    final expRaw = (coin52['expires_at'] ?? json['expires_at']) as num?;
-    final rawClaims = coin52['recipients'] ?? json['claims'];
+    final reward = json['reward'] is Map<String, dynamic>
+        ? json['reward'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final ldc = json['ldc'] is Map<String, dynamic>
+        ? json['ldc'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final provider = (json['provider'] ?? 'coin52').toString();
+    final mode = (json['mode'] ?? 'open').toString();
+    final expRaw = (coin52['expires_at'] ??
+        reward['ends_at'] ??
+        ldc['ends_at'] ??
+        snapshot['expires_at'] ??
+        json['expires_at']) as num?;
+    final rawClaims =
+        coin52['recipients'] ?? reward['claims'] ?? ldc['claims'] ?? json['claims'];
+    final remainingRaw = snapshot['remaining'] ??
+        coin52['remaining_count'] ??
+        reward['remaining'] ??
+        ldc['remaining'] ??
+        json['remaining_count'];
+    final totalCountRaw = snapshot['total'] ??
+        coin52['count'] ??
+        reward['count'] ??
+        ldc['count'] ??
+        json['ldc_count'] ??
+        json['total_count'];
+    final totalAmountRaw = coin52['total'] ??
+        reward['total'] ??
+        ldc['total'] ??
+        json['ldc_total'] ??
+        json['total_amount'];
+    final hasCountLimit = remainingRaw != null ||
+        (provider == 'coin52' && totalCountRaw != null);
+    final totalCount = (totalCountRaw as num?)?.toInt() ?? 0;
+    final remainingCount = (remainingRaw as num?)?.toInt() ??
+        (hasCountLimit ? totalCount : 0);
+    final myClaimRaw = coin52['mine'] ??
+        reward['my_amount'] ??
+        ldc['my_amount'] ??
+        json['my_claim_amount'];
+    final solved = json['solved'] == true ||
+        snapshot['claimed'] == true ||
+        json['claimed_by_me'] == true ||
+        myClaimRaw != null ||
+        reward['claimed'] == true ||
+        ldc['claimed'] == true;
+    final rawState =
+        (snapshot['state'] ?? coin52['state'] ?? reward['state'] ?? ldc['state'] ?? json['state'] ?? 'active')
+            .toString();
+    final normalizedState = rawState == 'open' ? 'active' : rawState;
     return RedPacketInfo(
       id: (json['id'] ?? 'rp_${DateTime.now().millisecondsSinceEpoch}')
           .toString(),
-      provider: (json['provider'] ?? 'coin52').toString(),
-      mode: (json['mode'] ?? 'open').toString(),
-      kind: (snapshot['kind'] ?? coin52['mode'] ?? json['kind'] ?? 'random')
+      provider: provider,
+      mode: mode,
+      kind: (snapshot['kind'] ??
+              coin52['mode'] ??
+              json['ldc_mode'] ??
+              json['kind'] ??
+              'random')
           .toString(),
       prompt: (json['prompt'] ?? '恭喜发财，大吉大利').toString(),
       phrase: json['phrase']?.toString(),
-      clue: json['clue']?.toString(),
+      clue: json['clue'] is Map
+          ? (json['clue'] as Map)['text']?.toString()
+          : json['clue']?.toString(),
       secret: json['secret']?.toString(),
-      totalAmount:
-          ((coin52['total'] ?? json['total_amount'] ?? 1000) as num).toInt(),
-      totalCount:
-          ((snapshot['total'] ?? coin52['count'] ?? json['total_count'] ?? 5)
-                  as num)
-              .toInt(),
-      remainingCount:
-          ((snapshot['remaining'] ??
-                      coin52['remaining_count'] ??
-                      json['remaining_count'] ??
-                      0)
-                  as num)
-              .toInt(),
-      remainingAmount: ((json['remaining_amount'] ?? 0) as num).toInt(),
+      totalAmount: (totalAmountRaw as num?)?.toInt() ?? 0,
+      totalCount: totalCount,
+      remainingCount: remainingCount,
+      remainingAmount:
+          ((coin52['remaining'] ?? json['remaining_amount'] ?? 0) as num).toInt(),
+      openedCount: (json['opened'] as num?)?.toInt() ?? 0,
+      hasCountLimit: hasCountLimit,
+      hasExpiry: expRaw != null,
       expiresAt: expRaw != null
           ? DateTime.fromMillisecondsSinceEpoch(
               expRaw.toInt() > 1000000000000
                   ? expRaw.toInt()
                   : expRaw.toInt() * 1000,
             )
-          : DateTime.now().add(const Duration(hours: 12)),
-      state: (snapshot['state'] ?? coin52['state'] ?? json['state'] ?? 'active')
-          .toString(),
-      senderId: (json['sender_id'] as num?)?.toInt() ?? 0,
-      senderName: (json['sender_name'] ?? '热心群友').toString(),
-      claimedByMe: snapshot['claimed'] == true || json['claimed_by_me'] == true,
-      myClaimAmount: (json['my_claim_amount'] as num?)?.toInt(),
+          : DateTime.now().add(const Duration(hours: 24)),
+      state: normalizedState,
+      senderId: (json['sender_id'] as num?)?.toInt() ?? fallbackSenderId ?? 0,
+      senderName:
+          (json['sender_name'] ?? fallbackSenderName ?? '热心群友').toString(),
+      claimedByMe: solved,
+      myClaimAmount: (myClaimRaw as num?)?.toInt(),
       claims: rawClaims is List
           ? rawClaims
               .whereType<Map<String, dynamic>>()
@@ -242,6 +308,7 @@ class RedPacketInfo {
       'total_count': totalCount,
       'remaining_count': remainingCount,
       'remaining_amount': remainingAmount,
+      'opened': openedCount,
       'expires_at': expiresAt.millisecondsSinceEpoch ~/ 1000,
       'state': state,
       'sender_id': senderId,
@@ -413,9 +480,11 @@ class ChatGroup {
     this.online = 0,
     this.unread = 0,
     this.atMe = 0,
+    this.lastRead = 0,
     this.muted = false,
     this.pinned = false,
     this.notice,
+    this.latestId = 0,
     this.latestText,
     this.latestBy,
     this.latestAt,
@@ -431,9 +500,11 @@ class ChatGroup {
   final int online;
   final int unread;
   final int atMe;
+  final int lastRead;
   final bool muted;
   final bool pinned;
   final String? notice;
+  final int latestId;
   final String? latestText;
   final String? latestBy;
   final DateTime? latestAt;
@@ -449,9 +520,11 @@ class ChatGroup {
     int? online,
     int? unread,
     int? atMe,
+    int? lastRead,
     bool? muted,
     bool? pinned,
     String? notice,
+    int? latestId,
     String? latestText,
     String? latestBy,
     DateTime? latestAt,
@@ -467,9 +540,11 @@ class ChatGroup {
       online: online ?? this.online,
       unread: unread ?? this.unread,
       atMe: atMe ?? this.atMe,
+      lastRead: lastRead ?? this.lastRead,
       muted: muted ?? this.muted,
       pinned: pinned ?? this.pinned,
       notice: notice ?? this.notice,
+      latestId: latestId ?? this.latestId,
       latestText: latestText ?? this.latestText,
       latestBy: latestBy ?? this.latestBy,
       latestAt: latestAt ?? this.latestAt,
@@ -492,9 +567,11 @@ class ChatGroup {
       online: (json['online'] as num?)?.toInt() ?? 0,
       unread: (json['unread'] as num?)?.toInt() ?? 0,
       atMe: (json['at_me'] as num?)?.toInt() ?? 0,
+      lastRead: (json['last_read'] as num?)?.toInt() ?? 0,
       muted: json['muted'] == true,
       pinned: json['pinned'] == true,
       notice: json['notice']?.toString(),
+      latestId: (latest?['id'] as num?)?.toInt() ?? 0,
       latestText: latest?['text']?.toString(),
       latestBy: latest?['by']?.toString(),
       latestAt: latestAtRaw != null
@@ -517,17 +594,33 @@ class ChatGroup {
       'online': online,
       'unread': unread,
       'at_me': atMe,
+      'last_read': lastRead,
       'muted': muted,
       'pinned': pinned,
       'notice': notice,
       if (latestText != null)
         'latest': {
+          if (latestId > 0) 'id': latestId,
           'text': latestText,
           'by': latestBy,
           if (latestAt != null) 'at': latestAt!.millisecondsSinceEpoch ~/ 1000,
         },
     };
   }
+}
+
+class ChatMessagesPage {
+  const ChatMessagesPage({
+    required this.items,
+    this.more = false,
+    this.moreAfter = false,
+    this.total = 0,
+  });
+
+  final List<ChatMessage> items;
+  final bool more;
+  final bool moreAfter;
+  final int total;
 }
 
 class ChatMessage {
@@ -631,6 +724,8 @@ class ChatMessage {
         ? json['user'] as Map<String, dynamic>
         : const <String, dynamic>{};
 
+    final sender = JinhuanUser.fromJson(rawUser);
+
     return ChatMessage(
       id: (json['id'] as num?)?.toInt() ?? 0,
       floor: (json['floor'] as num?)?.toInt() ?? 0,
@@ -651,7 +746,7 @@ class ChatMessage {
               editTs > 1000000000000 ? editTs : editTs * 1000,
             )
           : null,
-      sender: JinhuanUser.fromJson(rawUser),
+      sender: sender,
       replyTo: json['reply_to'] is Map<String, dynamic>
           ? ChatReplyPreview.fromJson(json['reply_to'] as Map<String, dynamic>)
           : null,
@@ -665,7 +760,11 @@ class ChatMessage {
           .map(ChatBoost.fromJson)
           .toList(),
       redPacket: json['redpack'] is Map<String, dynamic>
-          ? RedPacketInfo.fromJson(json['redpack'] as Map<String, dynamic>)
+          ? RedPacketInfo.fromJson(
+              json['redpack'] as Map<String, dynamic>,
+              fallbackSenderId: sender.id,
+              fallbackSenderName: sender.displayName,
+            )
           : null,
       memeId: (json['meme_id'] as num?)?.toInt(),
       mine: json['mine'] == true,

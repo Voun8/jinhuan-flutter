@@ -96,6 +96,26 @@ class JinhuanApiClient {
     );
   }
 
+  Uri buildGoogleOAuthUrl({String next = '/', String? invite}) {
+    final query = <String, String>{
+      'next': next,
+      if (invite != null && invite.isNotEmpty) 'invite': invite,
+    };
+    return Uri.parse('$serverOrigin/auth/google/start').replace(
+      queryParameters: query,
+    );
+  }
+
+  Uri buildGitHubOAuthUrl({String next = '/', String? invite}) {
+    final query = <String, String>{
+      'next': next,
+      if (invite != null && invite.isNotEmpty) 'invite': invite,
+    };
+    return Uri.parse('$serverOrigin/auth/github/start').replace(
+      queryParameters: query,
+    );
+  }
+
   Future<AuthConfig> getAuthConfig() async {
     final data = await _getJson('/api/auth/config');
     return AuthConfig.fromJson(data);
@@ -130,14 +150,131 @@ class JinhuanApiClient {
     return _extractSidCookie(res.headers.map['set-cookie']);
   }
 
-  /// Email password login via `POST /api/auth/login`, returns extracted `sid`.
-  Future<String?> emailLogin({
-    required String email,
+  /// Live `52dmeme.com` username + password login via `POST /api/auth/password-login`.
+  ///
+  /// Does not require Turnstile; accepts a 3–24 char login name + 8–128 char password
+  /// and returns extracted `sid` from `Set-Cookie`.
+  Future<String?> loginWithPasswordLogin({
+    required String login,
     required String password,
+    String next = '/',
+  }) async {
+    final res = await _dio.post<dynamic>(
+      '/api/auth/password-login',
+      data: {
+        'login': login.trim(),
+        'password': password,
+        'next': next,
+      },
+    );
+    if ((res.statusCode ?? 500) >= 400) {
+      throw _errorFromResponse(res);
+    }
+    return _extractSidCookie(res.headers.map['set-cookie']);
+  }
+
+  /// Fetch current user's login-password setup status (`GET /api/me/login-password`).
+  Future<Map<String, dynamic>> getLoginPasswordStatus() {
+    return _getJson('/api/me/login-password');
+  }
+
+  /// Set or update login name & password (`POST /api/me/login-password`).
+  Future<Map<String, dynamic>> setLoginPassword({
+    required String login,
+    required String password,
+    required String confirm,
+    String? current,
+  }) {
+    return _postJson('/api/me/login-password', {
+      'login': login.trim(),
+      'password': password,
+      'confirm': confirm,
+      if (current != null && current.isNotEmpty) 'current': current,
+    });
+  }
+
+  /// Account/email + password login via `POST /api/auth/login`, returns `sid`.
+  ///
+  /// Per `website/src/routes/auth-email.ts`, the backend validates `email`,
+  /// `password` (8–128 chars), and optional `turnstile`, returning
+  /// `{ ok: true }` + `Set-Cookie: sid=...`.
+  Future<String?> loginWithPassword({
+    required String account,
+    required String password,
+    String? turnstile,
   }) async {
     final res = await _dio.post<dynamic>(
       '/api/auth/login',
-      data: {'email': email, 'password': password},
+      data: {
+        'email': account.trim().toLowerCase(),
+        'password': password,
+        'turnstile': ?turnstile,
+      },
+    );
+    if ((res.statusCode ?? 500) >= 400) {
+      throw _errorFromResponse(res);
+    }
+    return _extractSidCookie(res.headers.map['set-cookie']);
+  }
+
+  /// Backward-compatible alias for [loginWithPassword].
+  Future<String?> emailLogin({
+    required String email,
+    required String password,
+    String? turnstile,
+  }) {
+    return loginWithPassword(
+      account: email,
+      password: password,
+      turnstile: turnstile,
+    );
+  }
+
+  /// Register a new account via `POST /api/auth/register`.
+  /// Returns `true` when the server accepts the request (`202 { sent: true }`).
+  Future<bool> registerAccount({
+    required String email,
+    required String handle,
+    required String password,
+    String nick = '',
+    String? invite,
+    String? turnstile,
+  }) async {
+    final data = await _postJson('/api/auth/register', {
+      'email': email.trim().toLowerCase(),
+      'handle': handle.trim(),
+      if (nick.trim().isNotEmpty) 'nick': nick.trim(),
+      'password': password,
+      if (invite != null && invite.trim().isNotEmpty)
+        'invite': invite.trim().toUpperCase(),
+      'turnstile': ?turnstile,
+    });
+    return data['sent'] == true || data['ok'] == true;
+  }
+
+  /// Request a password reset email via `POST /api/auth/reset/request`.
+  Future<bool> requestPasswordReset({
+    required String email,
+    String? turnstile,
+  }) async {
+    final data = await _postJson('/api/auth/reset/request', {
+      'email': email.trim().toLowerCase(),
+      'turnstile': ?turnstile,
+    });
+    return data['sent'] == true || data['ok'] == true;
+  }
+
+  /// Confirm password reset with 64-hex token via `POST /api/auth/reset/confirm`.
+  Future<String?> confirmPasswordReset({
+    required String token,
+    required String password,
+  }) async {
+    final res = await _dio.post<dynamic>(
+      '/api/auth/reset/confirm',
+      data: {
+        'token': token.trim().toLowerCase(),
+        'password': password,
+      },
     );
     if ((res.statusCode ?? 500) >= 400) {
       throw _errorFromResponse(res);
@@ -151,6 +288,16 @@ class JinhuanApiClient {
 
   Future<JinhuanUser?> getMe() async {
     final data = await _getJson('/api/me');
+    final rawUser = data['user'];
+    if (rawUser is Map<String, dynamic>) {
+      return JinhuanUser.fromJson(rawUser);
+    }
+    return null;
+  }
+
+  Future<JinhuanUser?> getUserProfile(String username) async {
+    final encoded = Uri.encodeComponent(username);
+    final data = await _getJson('/api/users/$encoded');
     final rawUser = data['user'];
     if (rawUser is Map<String, dynamic>) {
       return JinhuanUser.fromJson(rawUser);
@@ -356,29 +503,60 @@ class JinhuanApiClient {
     return const [];
   }
 
-  Future<List<ChatMessage>> getGroupMessages(
+  Future<ChatMessagesPage> getGroupMessagesPage(
     int groupId, {
     int? after,
     int? before,
+    int? around,
     int? since,
+    bool includeTotal = true,
   }) async {
     final data = await _getJson(
       '/api/chat/groups/$groupId/messages',
       queryParameters: {
         'after': ?after,
         'before': ?before,
+        'around': ?around,
         'since': ?since,
-        'include_total': 0,
+        'include_total': includeTotal ? 1 : 0,
       },
     );
     final raw = data['items'];
-    if (raw is List) {
-      return raw
-          .whereType<Map<String, dynamic>>()
-          .map(ChatMessage.fromJson)
-          .toList();
-    }
-    return const [];
+    final items = raw is List
+        ? raw
+            .whereType<Map<String, dynamic>>()
+            .map(ChatMessage.fromJson)
+            .toList()
+        : const <ChatMessage>[];
+    return ChatMessagesPage(
+      items: items,
+      more: data['more'] == true,
+      moreAfter: data['more_after'] == true,
+      total: (data['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<List<ChatMessage>> getGroupMessages(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+  }) async {
+    final page = await getGroupMessagesPage(
+      groupId,
+      after: after,
+      before: before,
+      around: around,
+      since: since,
+      includeTotal: false,
+    );
+    return page.items;
+  }
+
+  Future<void> markGroupRead(int groupId, int messageId) async {
+    if (messageId <= 0) return;
+    await _postJson('/api/chat/groups/$groupId/read', {'id': messageId});
   }
 
   Future<ChatMessage?> sendGroupMessage(
@@ -437,6 +615,10 @@ class JinhuanApiClient {
     return data['message'] is Map<String, dynamic>
         ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
+  }
+
+  Future<Map<String, dynamic>> getRedPacketDetail(int msgId) async {
+    return _getJson('/api/chat/messages/$msgId/redpack');
   }
 
   Future<Map<String, dynamic>> claimCoin52RedPacket(int msgId) async {

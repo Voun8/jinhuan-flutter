@@ -1,67 +1,61 @@
 # 尽欢 (Jinhuan) Flutter Mobile App
 
 > **「摸鱼片刻，尽欢就好。」**
-> A full-featured, mobile-first Flutter client for the open-source **Jinhuan (尽欢)** community (`kourou25/jinhuan`) and **Jinhuan Guess** (`kourou25/jinhuan-guess`).
+> A native-feeling, Apple iOS 26 Liquid Glass Flutter mobile client connected directly to **尽欢 (`52dmeme.com`)** and **尽欢猜词 (`kourou25/jinhuan-guess`)**.
 
 ## Highlights
 
-- **Authentic Brand Design System (`Jinhuan_Brand_Kit_v1`)**:
-  - **Warm Paper Light** (`#F7F6F0` ivory paper + `#172D25` deep pine ink + `#1F6B4F` pine primary + `#B7CE78` apple accent) and **Deep Forest Dark** (`#14261F` / `#1D3329`).
-  - **28+ Built-in & Community Chat Bubble Skins** (`BubbleSkinBox`), 5-tier badge avatar rings (`JinhuanAvatar`), rainbow fancy usernames & custom titles (`FancyNameText`), coral-gold hand-drawn Red Packets (`#F29A85` + `#663F37` hard comic shadow), and pixel-wood Fish Valley styling (`#F2E2BF` / `#5A361F`).
-  - **One-Tap Boss Key (老板键)**: Instantly overlays a discreet "飞书项目周报 / 工作文档" screen across any route; double-tap or tap the subtle top-right `v2.4` badge to return.
-- **5 Core Mobile Tabs (`StatefulShellRoute.indexedStack`)**:
-  1. **图廊 (`Gallery`)**: 2-column masonry / single-column editorial switch, Daily Timeline strip, tags/search/featured sorting, spoiler Gaussian blur reveal, likes, up to 5 emoji reactions, signature **一句回应 + `+1同感`**, comments, folders (收藏夹), and post composer.
-  2. **聊一聊 (`Chat & DM`)**: Group chat (`迷友群` pinned w/ unread count, `@我`, anonymous groups) & 1-on-1 DMs, rich sender bubble skins, quote replies, emoji reactions, boosts, `@欢欢` AI summon, `/to-post` chat-to-gallery conversion, sticker picker, and interactive **D币 / 口令 Red Packets** with `手气王`/`手气亡` settlement + Group Red Packet Bag.
+- **Real Native iOS 26 Liquid Glass UI**:
+  - Uses native UIKit PlatformViews (`UIGlassEffect`, `UITabBar`, `UISegmentedControl` in `ios/Runner/AppDelegate.swift`) on iOS 26+ for 120fps fluid floating tab bar morphing and optical glass capsules, with clean adaptive fallback on Android and older iOS versions.
+  - Clean Apple minimalist palette (`#F2F2F7` light / `#000000` OLED dark), borderless grouped cards, hairline dividers, and custom Light + Dark + Android Adaptive App Icons derived from the official Jinhuan twin-cards emblem.
+- **Direct Live Connection to `52dmeme.com`**:
+  - Zero mock/demo data and zero server configuration friction — seamlessly synced with live `52dmeme.com` posts, groups, DMs, red packets, community skins, and real D币 wallet (`/api/farm/wallet`).
+  - Supports **账号密码登录 (`/api/auth/password-login`)**, **邮箱密码登录**, **Linux.DO / Google / GitHub OAuth**, and **Session Cookie** sign-in.
+- **4 Core Mobile Tabs (`StatefulShellRoute.indexedStack`)**:
+  1. **图廊 (`Gallery`)**: Uncropped full-width single-column meme feed (with optional 2-column masonry toggle), double-tap ❤️ burst, pinch-to-zoom lightbox, Daily Timeline strip, tags/search/featured sorting, inline Like / Comment drawer / Favorite / Sticker Reactions, signature **一句回应 + `+1同感`**, live `52dmeme.com` 2-row **Emoji & Sticker Packs** (`💗/东方/B站/贴吧/飞书/小红书/微博/QQ/阿鲁/AC娘`), and all **13 official Art-Text Boost Presets** (`善`, `甚好`, `欢欢`, `妈妈`, `666`, `太地狱了`, `神！`, `挂！`, `我去~`, `大大大`, `电！！`, `不讲不讲`, `魔了`).
+  2. **群聊 (`Chat & DM`)**:
+     - Enters unread group chats directly at the **`以下是新消息`** unread divider (`?around=<last_read>`), tracks read progress (`POST /api/chat/groups/:id/read`), and supports loading older/newer pages.
+     - **Tappable Quote/Reply Jump + Return Pill**: Tapping any quote jumps directly to the original message with highlight flash (or opens the `?around=<id>` History Context Overlay for older messages) and shows a floating Liquid Glass **`↩ 返回原处`** / **`↓ 回到最新`** pill.
+     - **1-Tap Repeat Red Packet (`一键复读`)**: Repeat/passphrase red packets (`mode == 'phrase'`) include a 1-tap button on both the chat card and dialog that fetches the passphrase, sends it in chat, and opens/claims the red packet automatically.
+     - Plus rich sender bubble skins, emoji reactions, boosts, `@欢欢` AI summon, `/to-post` conversion, D币 red packets with `手气王`/`手气亡` leaderboard, and Group Red Packet Bag.
   3. **猜词 (`Guess & Undercover Painter`)**:
-     - **普通猜词**: 0–99% semantic similarity thermometer, Wordle character match boxes, deterministic 0-AI-cost literal checker (`有X字吗`, `第N个字是X吗`, `substring("X")`), Yes/No Q&A mode, halfway random letter reveal, staged hints, parimutuel prediction betting (`押TA`), 30% D币 luckybag, and isolated sidebar chat.
-     - **卧底画家**: Solo-vs-AI Bots & Pass-and-Play (4–6 players, 1–2 spies, optional blank), privacy hold-to-peek word card, **5:3 normalized `[0, 1]` drawing canvas** with 8 fixed seat colors, brush size 1–12, undo, bot vector sketching, and 20s voting + runoff + Round ≥ 4 elimination.
-  4. **鱼鱼谷 (`Fish Valley`)**: Cozy pixel-wood island with 4h=1 island day, 4 seasons & weather bonuses, `1,000,000 D币` welcome gift, 9 seasonal crops + watering/harvesting, 5 barn animals, fishing pier (8 species), 30-floor mine explorer (8 ores + bombs + tool upgrades), 16 crafting recipes, dynamic fluctuating market & B26 warehouse, idle butler, and neighbor island visits/guard battles.
-  5. **我的 & 社区装扮工坊 (`Profile & Skins Studio`)**: Live interactive chat bubble preview stage, skin unlock/equip synced to Chat & Profile, custom title/rainbow name/accessories editor, Theme Mode switcher, Boss Key toggle, and **Demo vs Live Server** connector.
-
-## Dual-Mode Architecture (Offline Demo + Live Server)
-
-- **Zero-Config Demo Mode (Default)**: Ships with a rich Chinese demo dataset so every screen, interaction, Red Packet, Guess round, Undercover Painter canvas, and Fish Valley action works immediately offline with zero backend setup.
-- **Live Server Mode**: Open **我的 (Profile) → 服务器连接**, toggle **连接自建/线上站点 (Live)**, enter your `jinhuan` main URL (e.g. `https://52dmeme.com` or `http://127.0.0.1:8787`) and `jinhuan-guess` URL (e.g. `http://127.0.0.1:8799`), and authenticate via **Linux.DO OAuth**, **Dev Login (`/auth/dev`)**, **Email Login**, or **manual `sid` Cookie**. Mutating requests automatically inject `Origin` and `Content-Type: application/json` to satisfy server `sameOrigin` CSRF checks.
+     - **实时猜词**: 0–99% semantic similarity thermometer, Wordle per-character match boxes, deterministic 0-AI-cost literal checker, Yes/No Q&A mode, staged hints, and prediction betting.
+     - **卧底画板**: Solo-vs-AI Bots & Pass-and-Play (4–6 players), hold-to-peek word card, 5:3 normalized `[0, 1]` drawing canvas with 8 seat colors, undo, bot vector sketching, and voting.
+  4. **我的 & 社区装扮工坊 (`Profile & Skins Studio`)**: Full-width live D币 wallet balance, post/reply/comment stats, Theme Mode switcher, and 28+ built-in + live `/api/community-skins` WebP bubble skins with interactive preview stage.
 
 ## Project Structure
 
 ```text
 lib/
-├── main.dart                  # ProviderScope + MaterialApp.router + BossKeyOverlay
+├── main.dart                  # ProviderScope + MaterialApp.router
 ├── core/
-│   ├── theme/                 # JinhuanColors, JinhuanTheme, ThemeMode & BossKey providers
-│   ├── widgets/               # Brand SVG, Avatar, FancyName, BubbleSkinBox, RedPacketCard, MemeArtworkBox, BossKeyOverlay
+│   ├── theme/                 # JinhuanColors, JinhuanTheme, ThemeModeNotifier
+│   ├── widgets/               # Native iOS 26 LiquidGlass*, JinhuanEmojiPicker, Avatar, FancyName, BubbleSkinBox, RedPacketCard, MemeArtworkBox
 │   ├── storage/               # SharedPreferences persistence (AppPreferencesNotifier)
 │   ├── network/               # JinhuanApiClient (Dio + CSRF Origin) & GuessApiClient (HTTP + Presence WS)
-│   └── router/                # GoRouter StatefulShellRoute + frosted mobile bottom nav
+│   └── router/                # GoRouter StatefulShellRoute + native iOS 26 UITabBar 4-tab dock
 ├── data/
-│   ├── models/                # Immutable User, Gallery, Chat, Guess, FishValley, Skin models
-│   ├── mock_data/             # Curated Chinese DemoSeed & bot drawing stroke library
-│   └── repositories/          # Riverpod 3.5 NotifierProviders (Session, Gallery, Chat, Guess, FishValley)
+│   ├── models/                # Immutable User, Gallery, Chat, Guess, Skin models
+│   └── repositories/          # Riverpod 3.5 NotifierProviders (Session, Gallery, Chat, Guess)
 └── features/
     ├── gallery/               # GalleryScreen, MemeDetailScreen, PublishMemeSheet, FoldersSheet
     ├── chat/                  # ChatHubScreen, ChatRoomScreen, DmRoomScreen, RedPacket widgets
     ├── guess/                 # GuessHubScreen, OrdinaryGuessView, UndercoverPainterView
-    ├── fish_valley/           # FishValleyScreen + Farm/Barn, Fishing/Mine, Craft/Market, Butler/Neighbors tabs
-    ├── skins/                 # SkinsStudioScreen (live stage + 28 built-in & community skins)
-    └── profile/               # ProfileScreen + 4-tab AuthSheet
+    ├── skins/                 # SkinsStudioScreen (live preview stage + 28 built-in & live community skins)
+    └── profile/               # ProfileScreen + AuthSheet
 ```
 
 ## Running & Testing
 
-Requires Flutter `3.47+` (Dart `3.13+`).
+Requires Flutter `3.47.5` (Dart `3.13.4`).
 
 ```bash
-# Install dependencies
 flutter pub get
-
-# Static analysis
 flutter analyze
-
-# Run unit & widget tests
 flutter test
-
-# Run on Web (Chrome), macOS, iOS Simulator, or Android Emulator
-flutter run -d chrome
-flutter run -d macos
+flutter run
 ```
+
+## Automated Releases (GitHub Actions)
+
+Every push to `main` and every `v*` tag runs `.github/workflows/build-release.yml` (`Analyze & Test` → `Build Android APK` universal + split-per-ABI + `Build iOS IPA (Unsigned)` → `Publish GitHub Release`).

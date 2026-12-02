@@ -37,6 +37,7 @@ class FoldersSheet extends ConsumerStatefulWidget {
   static Future<void> showForPost(BuildContext context, int postId) {
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => FoldersSheet(postId: postId),
@@ -52,6 +53,7 @@ class FoldersSheet extends ConsumerStatefulWidget {
   }) {
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => FoldersSheet(

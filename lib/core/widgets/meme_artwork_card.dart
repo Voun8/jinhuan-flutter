@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
 
@@ -51,11 +52,9 @@ class MemeArtworkBox extends StatelessWidget {
   final String blurLabel;
   final VoidCallback? onRevealBlur;
 
-  bool get _hasNetworkUrl {
-    final url = imageUrl?.trim();
-    if (url == null || url.isEmpty) return false;
-    return url.startsWith('http://') || url.startsWith('https://');
-  }
+  String? get _resolvedNetworkUrl => resolveJinhuanMediaUrl(imageUrl);
+
+  bool get _hasNetworkUrl => _resolvedNetworkUrl != null;
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +92,7 @@ class MemeArtworkBox extends StatelessWidget {
     Widget visual;
     if (_hasNetworkUrl) {
       visual = Image.network(
-        imageUrl!,
+        _resolvedNetworkUrl!,
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,

@@ -83,6 +83,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     final skinMeta = BubbleSkinCatalog.resolve(peer.deco.bubbleSkin);
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       useSafeArea: true,
       builder: (sheetCtx) {
         return Padding(
@@ -217,10 +218,17 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
           ),
         ),
         actions: [
-          IconButton(
-            onPressed: () => _showPeerCard(peer),
-            tooltip: '好友资料',
-            icon: const Icon(LucideIcons.userRound, size: 20),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: LiquidGlassIconButton(
+                icon: LucideIcons.userRound,
+                size: 38,
+                iconSize: 18,
+                tooltip: '好友资料',
+                onPressed: () => _showPeerCard(peer),
+              ),
+            ),
           ),
         ],
       ),
@@ -283,80 +291,93 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     final p = context.jinhuan;
     final hasText = _inputController.text.trim().isNotEmpty;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surface,
-        border: Border(top: BorderSide(color: p.line, width: 1)),
-      ),
+    return JinhuanGlassBar(
+      showTopBorder: true,
+      blurSigma: 26,
+      padding: EdgeInsets.zero,
       child: SafeArea(
         top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  IconButton(
+                  LiquidGlassIconButton(
+                    size: 40,
+                    iconSize: 19,
+                    tooltip: '贴纸表情',
+                    icon: _showStickerDrawer
+                        ? LucideIcons.keyboard
+                        : LucideIcons.smile,
+                    iconColor: _showStickerDrawer ? p.primary : p.text2,
+                    tintColor: _showStickerDrawer ? p.primary : null,
+                    blurSigma: 0,
                     onPressed: () {
                       FocusScope.of(context).unfocus();
                       setState(() => _showStickerDrawer = !_showStickerDrawer);
                     },
-                    tooltip: '贴纸表情',
-                    icon: Icon(
-                      _showStickerDrawer
-                          ? LucideIcons.keyboard
-                          : LucideIcons.smile,
-                      size: 21,
-                      color: _showStickerDrawer ? p.primary : p.text2,
-                    ),
                   ),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: TextField(
-                      controller: _inputController,
-                      minLines: 1,
-                      maxLines: 4,
-                      textInputAction: TextInputAction.send,
-                      onTap: () {
-                        if (_showStickerDrawer) {
-                          setState(() => _showStickerDrawer = false);
-                        }
-                      },
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) => _send(),
-                      decoration: InputDecoration(
-                        hintText: '给 ${peer.displayName} 发私信...',
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(color: p.line),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(color: p.line),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(color: p.primary, width: 1.5),
+                    child: LiquidGlassSurface(
+                      borderRadius: BorderRadius.circular(22),
+                      enableBlur: false,
+                      elevation: 0.35,
+                      tintColor: p.isDark
+                          ? const Color(0xFF14261F)
+                          : Colors.white,
+                      tintOpacity: p.isDark ? 0.35 : 0.48,
+                      child: TextField(
+                        controller: _inputController,
+                        minLines: 1,
+                        maxLines: 4,
+                        textInputAction: TextInputAction.send,
+                        onTap: () {
+                          if (_showStickerDrawer) {
+                            setState(() => _showStickerDrawer = false);
+                          }
+                        },
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _send(),
+                        decoration: InputDecoration(
+                          filled: false,
+                          hintText: '给 ${peer.displayName} 发私信...',
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 10.5,
+                          ),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: hasText ? () => _send() : null,
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(52, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
+                  SizedBox(
+                    width: 44,
+                    height: 42,
+                    child: LiquidGlassSurface(
+                      borderRadius: BorderRadius.circular(22),
+                      enableBlur: false,
+                      elevation: hasText ? 0.9 : 0.25,
+                      tintColor: hasText ? p.primary : null,
+                      tintOpacity: hasText ? (p.isDark ? 0.85 : 0.9) : null,
+                      isInteractive: hasText,
+                      onTap: hasText ? () => _send() : null,
+                      child: Center(
+                        child: Icon(
+                          LucideIcons.sendHorizontal,
+                          size: 18,
+                          color: hasText
+                              ? p.primaryInk
+                              : p.text3.withValues(alpha: 0.55),
+                        ),
                       ),
                     ),
-                    child: const Icon(LucideIcons.sendHorizontal, size: 18),
                   ),
                 ],
               ),

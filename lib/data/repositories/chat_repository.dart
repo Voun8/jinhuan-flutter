@@ -1,550 +1,785 @@
-import 'dart:math';
+import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
-import '../mock_data/demo_seed.dart';
 import '../models/chat_model.dart';
 import 'gallery_repository.dart';
 import 'session_repository.dart';
 
-class RedPacketOpenResult {
-  const RedPacketOpenResult({
+class ChatState {
+  const ChatState({
+    this.groups = const [],
+    this.groupMessages = const {},
+    this.groupHasMoreOlder = const {},
+    this.groupHasMoreNewer = const {},
+    this.groupUnreadAfterId = const {},
+    this.groupTotalFloors = const {},
+    this.dmThreads = const [],
+    this.dmMessages = const {},
+    this.stickers = const [
+      StickerItem(id: 's1', pack: 'jh', emoji: '😂', label: '笑哭'),
+      StickerItem(id: 's2', pack: 'jh', emoji: '🔥', label: '燃起来'),
+      StickerItem(id: 's3', pack: 'jh', emoji: '👍', label: '给力'),
+      StickerItem(id: 's4', pack: 'jh', emoji: '🎉', label: '庆祝'),
+      StickerItem(id: 's5', pack: 'jh', emoji: '🐱', label: '猫猫'),
+      StickerItem(id: 's6', pack: 'jh', emoji: '☕', label: '续命'),
+      StickerItem(id: 's7', pack: 'jh', emoji: '🧧', label: '发财'),
+      StickerItem(id: 's8', pack: 'jh', emoji: '🫡', label: '收到'),
+    ],
+    this.isLoading = false,
+    this.isLoadingMessages = false,
+    this.lastNotice,
+  });
+
+  final List<ChatGroup> groups;
+  final Map<int, List<ChatMessage>> groupMessages;
+  final Map<int, bool> groupHasMoreOlder;
+  final Map<int, bool> groupHasMoreNewer;
+  final Map<int, int> groupUnreadAfterId;
+  final Map<int, int> groupTotalFloors;
+  final List<DmThread> dmThreads;
+  final Map<int, List<DmMessage>> dmMessages;
+  final List<StickerItem> stickers;
+  final bool isLoading;
+  final bool isLoadingMessages;
+  final String? lastNotice;
+
+  int get totalGroupUnread =>
+      groups.fold<int>(0, (sum, g) => sum + (g.muted ? 0 : g.unread));
+
+  int get totalDmUnread => dmThreads.fold<int>(0, (sum, t) => sum + t.unread);
+
+  int get totalUnread => totalGroupUnread + totalDmUnread;
+
+  List<ChatGroup> get sortedGroups {
+    final list = List<ChatGroup>.from(groups);
+    list.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final aTime = a.latestAt?.millisecondsSinceEpoch ?? 0;
+      final bTime = b.latestAt?.millisecondsSinceEpoch ?? 0;
+      return bTime.compareTo(aTime);
+    });
+    return list;
+  }
+
+  List<ChatMessage> messagesForGroup(int groupId) =>
+      groupMessages[groupId] ?? const [];
+
+  bool hasMoreOlder(int groupId) => groupHasMoreOlder[groupId] ?? false;
+
+  bool hasMoreNewer(int groupId) => groupHasMoreNewer[groupId] ?? false;
+
+  /// The `last_read` message ID when entering the room with unread messages.
+  /// The first message with `id > unreadAfterId && !mine` marks "以下是新消息".
+  int? unreadAfterId(int groupId) {
+    final v = groupUnreadAfterId[groupId];
+    return (v != null && v > 0) ? v : null;
+  }
+
+  int totalFloors(int groupId) => groupTotalFloors[groupId] ?? 0;
+
+  List<DmMessage> messagesForDm(int threadId) => dmMessages[threadId] ?? const [];
+
+  List<DmMessage> messagesForThread(int threadId) => messagesForDm(threadId);
+
+  List<RedPacketInfo> redPacketsForGroup(int groupId) {
+    final msgs = groupMessages[groupId] ?? const [];
+    return msgs
+        .where((m) => m.redPacket != null)
+        .map((m) => m.redPacket!)
+        .toList();
+  }
+
+  ChatState copyWith({
+    List<ChatGroup>? groups,
+    Map<int, List<ChatMessage>>? groupMessages,
+    Map<int, bool>? groupHasMoreOlder,
+    Map<int, bool>? groupHasMoreNewer,
+    Map<int, int>? groupUnreadAfterId,
+    Map<int, int>? groupTotalFloors,
+    List<DmThread>? dmThreads,
+    Map<int, List<DmMessage>>? dmMessages,
+    List<StickerItem>? stickers,
+    bool? isLoading,
+    bool? isLoadingMessages,
+    String? lastNotice,
+    bool clearNotice = false,
+  }) {
+    return ChatState(
+      groups: groups ?? this.groups,
+      groupMessages: groupMessages ?? this.groupMessages,
+      groupHasMoreOlder: groupHasMoreOlder ?? this.groupHasMoreOlder,
+      groupHasMoreNewer: groupHasMoreNewer ?? this.groupHasMoreNewer,
+      groupUnreadAfterId: groupUnreadAfterId ?? this.groupUnreadAfterId,
+      groupTotalFloors: groupTotalFloors ?? this.groupTotalFloors,
+      dmThreads: dmThreads ?? this.dmThreads,
+      dmMessages: dmMessages ?? this.dmMessages,
+      stickers: stickers ?? this.stickers,
+      isLoading: isLoading ?? this.isLoading,
+      isLoadingMessages: isLoadingMessages ?? this.isLoadingMessages,
+      lastNotice: clearNotice ? null : (lastNotice ?? this.lastNotice),
+    );
+  }
+}
+
+class RedPacketOpenOutcome {
+  const RedPacketOpenOutcome({
     required this.success,
     required this.message,
     this.amount = 0,
-    this.secret,
+    this.packet,
   });
 
   final bool success;
   final String message;
   final int amount;
-  final String? secret;
-}
-
-class ChatState {
-  const ChatState({
-    this.groups = const [],
-    this.messagesByGroup = const {},
-    this.dmThreads = const [],
-    this.dmMessagesByThread = const {},
-    this.stickers = const [],
-    this.activeGroupId = 1,
-    this.isSyncing = false,
-  });
-
-  final List<ChatGroup> groups;
-  final Map<int, List<ChatMessage>> messagesByGroup;
-  final List<DmThread> dmThreads;
-  final Map<int, List<DmMessage>> dmMessagesByThread;
-  final List<StickerItem> stickers;
-  final int activeGroupId;
-  final bool isSyncing;
-
-  int get totalUnreadCount {
-    final groupUnread = groups
-        .where((g) => !g.muted)
-        .fold<int>(0, (sum, g) => sum + g.unread);
-    final dmUnread = dmThreads.fold<int>(0, (sum, t) => sum + t.unread);
-    return groupUnread + dmUnread;
-  }
-
-  List<ChatGroup> get sortedGroups {
-    final copy = [...groups];
-    copy.sort((a, b) {
-      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-      final aAt = a.latestAt?.millisecondsSinceEpoch ?? 0;
-      final bAt = b.latestAt?.millisecondsSinceEpoch ?? 0;
-      return bAt.compareTo(aAt);
-    });
-    return copy;
-  }
-
-  List<ChatMessage> messagesForGroup(int groupId) =>
-      messagesByGroup[groupId] ?? const [];
-
-  List<DmMessage> messagesForThread(int threadId) =>
-      dmMessagesByThread[threadId] ?? const [];
-
-  ChatState copyWith({
-    List<ChatGroup>? groups,
-    Map<int, List<ChatMessage>>? messagesByGroup,
-    List<DmThread>? dmThreads,
-    Map<int, List<DmMessage>>? dmMessagesByThread,
-    List<StickerItem>? stickers,
-    int? activeGroupId,
-    bool? isSyncing,
-  }) {
-    return ChatState(
-      groups: groups ?? this.groups,
-      messagesByGroup: messagesByGroup ?? this.messagesByGroup,
-      dmThreads: dmThreads ?? this.dmThreads,
-      dmMessagesByThread: dmMessagesByThread ?? this.dmMessagesByThread,
-      stickers: stickers ?? this.stickers,
-      activeGroupId: activeGroupId ?? this.activeGroupId,
-      isSyncing: isSyncing ?? this.isSyncing,
-    );
-  }
+  final RedPacketInfo? packet;
 }
 
 class ChatNotifier extends Notifier<ChatState> {
-  final Random _rng = Random();
-  int _nextMsgId = 99000;
-  int _nextDmId = 7500;
+  bool? _lastLoggedIn;
+  final Map<int, int> _lastReportedRead = {};
 
   @override
   ChatState build() {
-    return ChatState(
-      groups: DemoSeed.buildChatGroups(),
-      messagesByGroup: DemoSeed.buildChatMessages(),
-      dmThreads: DemoSeed.buildDmThreads(),
-      dmMessagesByThread: DemoSeed.buildDmMessages(),
-      stickers: DemoSeed.buildStickers(),
-      activeGroupId: 1,
-    );
+    final isLoggedIn = ref.watch(sessionProvider.select((s) => s.isLoggedIn));
+    if (_lastLoggedIn != isLoggedIn) {
+      _lastLoggedIn = isLoggedIn;
+      if (isLoggedIn) {
+        Future<void>.microtask(refreshAll);
+      } else {
+        return const ChatState();
+      }
+    }
+    return ChatState(isLoading: isLoggedIn);
   }
 
-  void selectGroup(int groupId) {
-    final updatedGroups = state.groups.map((g) {
-      if (g.id == groupId) {
-        return g.copyWith(unread: 0, atMe: 0);
+  Future<void> refreshAll() async {
+    if (!ref.read(sessionProvider).isLoggedIn) {
+      state = const ChatState();
+      return;
+    }
+    state = state.copyWith(isLoading: true, clearNotice: true);
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      final results = await Future.wait<dynamic>([
+        api.getChatGroups().catchError((_) => const <ChatGroup>[]),
+        api.getDmThreads().catchError((_) => const <DmThread>[]),
+      ]);
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        groups: results[0] as List<ChatGroup>,
+        dmThreads: results[1] as List<DmThread>,
+        isLoading: false,
+      );
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isLoading: false,
+        lastNotice: e is JinhuanApiException ? e.message : '加载群聊失败',
+      );
+    }
+  }
+
+  /// Opens a group room. Just like `52dmeme.com` web chat:
+  /// If the group has unread messages and a `last_read` cursor, loads the
+  /// `?around=<last_read>` window so the user lands right at the first unread
+  /// message instead of jumping past unread messages to the bottom!
+  Future<ChatMessagesPage?> loadGroupMessages(
+    int groupId, {
+    int? around,
+    bool forceLatest = false,
+  }) async {
+    final group = state.groups.where((g) => g.id == groupId).firstOrNull;
+    final hasUnread = group != null && group.unread > 0 && group.lastRead > 0;
+    final effectiveAround =
+        around ?? (!forceLatest && hasUnread ? group.lastRead : null);
+
+    final nextUnreadMap = Map<int, int>.from(state.groupUnreadAfterId);
+    if (!forceLatest && around == null) {
+      if (hasUnread) {
+        nextUnreadMap[groupId] = group.lastRead;
+      } else {
+        nextUnreadMap.remove(groupId);
       }
-      return g;
+    } else if (forceLatest) {
+      nextUnreadMap.remove(groupId);
+    }
+
+    state = state.copyWith(
+      isLoadingMessages: true,
+      groupUnreadAfterId: nextUnreadMap,
+    );
+    try {
+      final page = await ref
+          .read(jinhuanApiClientProvider)
+          .getGroupMessagesPage(groupId, around: effectiveAround);
+      if (!ref.mounted) return null;
+      final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+      final nextOlder = Map<int, bool>.from(state.groupHasMoreOlder);
+      final nextNewer = Map<int, bool>.from(state.groupHasMoreNewer);
+      final nextTotals = Map<int, int>.from(state.groupTotalFloors);
+      nextMap[groupId] = page.items;
+      nextOlder[groupId] = page.more;
+      nextNewer[groupId] = page.moreAfter;
+      if (page.total > 0) {
+        nextTotals[groupId] = page.total;
+      }
+      state = state.copyWith(
+        groupMessages: nextMap,
+        groupHasMoreOlder: nextOlder,
+        groupHasMoreNewer: nextNewer,
+        groupTotalFloors: nextTotals,
+        isLoadingMessages: false,
+      );
+      return page;
+    } catch (e) {
+      if (!ref.mounted) return null;
+      state = state.copyWith(
+        isLoadingMessages: false,
+        lastNotice: e is JinhuanApiException ? e.message : '加载消息失败',
+      );
+      return null;
+    }
+  }
+
+  /// Fetches older messages before the first currently loaded message.
+  Future<int> loadOlderGroupMessages(int groupId) async {
+    final existing = state.groupMessages[groupId] ?? const <ChatMessage>[];
+    if (existing.isEmpty || !(state.groupHasMoreOlder[groupId] ?? false)) {
+      return 0;
+    }
+    try {
+      final page = await ref
+          .read(jinhuanApiClientProvider)
+          .getGroupMessagesPage(groupId, before: existing.first.id);
+      if (!ref.mounted) return 0;
+      final existingIds = existing.map((m) => m.id).toSet();
+      final fresh = page.items.where((m) => !existingIds.contains(m.id)).toList();
+      final merged = [...fresh, ...existing];
+      final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+      final nextOlder = Map<int, bool>.from(state.groupHasMoreOlder);
+      nextMap[groupId] = merged;
+      nextOlder[groupId] = page.more;
+      state = state.copyWith(
+        groupMessages: nextMap,
+        groupHasMoreOlder: nextOlder,
+      );
+      return fresh.length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Fetches newer messages after the last currently loaded message (when
+  /// viewing an unread or historical `?around=` window).
+  Future<int> loadNewerGroupMessages(int groupId) async {
+    final existing = state.groupMessages[groupId] ?? const <ChatMessage>[];
+    if (existing.isEmpty || !(state.groupHasMoreNewer[groupId] ?? false)) {
+      return 0;
+    }
+    try {
+      final page = await ref
+          .read(jinhuanApiClientProvider)
+          .getGroupMessagesPage(groupId, after: existing.last.id);
+      if (!ref.mounted) return 0;
+      final existingIds = existing.map((m) => m.id).toSet();
+      final fresh = page.items.where((m) => !existingIds.contains(m.id)).toList();
+      final merged = [...existing, ...fresh];
+      final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+      final nextNewer = Map<int, bool>.from(state.groupHasMoreNewer);
+      nextMap[groupId] = merged;
+      nextNewer[groupId] = page.moreAfter;
+      state = state.copyWith(
+        groupMessages: nextMap,
+        groupHasMoreNewer: nextNewer,
+      );
+      return fresh.length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Loads a standalone context window around [targetMessageId] without
+  /// destroying the user's current chat window (or loads into the room window).
+  Future<ChatMessagesPage?> fetchMessagesAround(
+    int groupId,
+    int targetMessageId,
+  ) async {
+    try {
+      return await ref
+          .read(jinhuanApiClientProvider)
+          .getGroupMessagesPage(groupId, around: targetMessageId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reports the user's read progress up to [messageId] to `POST /api/chat/groups/:id/read`.
+  Future<void> reportGroupRead(int groupId, int messageId) async {
+    if (messageId <= 0) return;
+    final prev = _lastReportedRead[groupId] ?? 0;
+    if (messageId <= prev) return;
+    _lastReportedRead[groupId] = messageId;
+
+    final nextGroups = state.groups.map((g) {
+      if (g.id != groupId) return g;
+      final nextLastRead = math.max(g.lastRead, messageId);
+      final reachedLatest =
+          !(state.groupHasMoreNewer[groupId] ?? false) &&
+          (g.latestId <= 0 || nextLastRead >= g.latestId);
+      return g.copyWith(
+        lastRead: nextLastRead,
+        unread: reachedLatest ? 0 : g.unread,
+        atMe: reachedLatest ? 0 : g.atMe,
+      );
     }).toList();
-    state = state.copyWith(activeGroupId: groupId, groups: updatedGroups);
+    state = state.copyWith(groups: nextGroups);
+
+    try {
+      await ref.read(jinhuanApiClientProvider).markGroupRead(groupId, messageId);
+    } catch (_) {}
+  }
+
+  Future<void> loadDmMessages(int threadId) async {
+    state = state.copyWith(isLoadingMessages: true);
+    try {
+      final msgs = await ref
+          .read(jinhuanApiClientProvider)
+          .getDmMessages(threadId);
+      if (!ref.mounted) return;
+      final nextMap = Map<int, List<DmMessage>>.from(state.dmMessages);
+      nextMap[threadId] = msgs;
+      state = state.copyWith(
+        dmMessages: nextMap,
+        isLoadingMessages: false,
+      );
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isLoadingMessages: false,
+        lastNotice: e is JinhuanApiException ? e.message : '加载私信失败',
+      );
+    }
+  }
+
+  Future<ChatMessagesPage?> selectGroup(int groupId) {
+    return loadGroupMessages(groupId);
+  }
+
+  void markGroupRead(int groupId) {
+    final msgs = state.groupMessages[groupId] ?? const [];
+    if (msgs.isNotEmpty) {
+      reportGroupRead(groupId, msgs.last.id);
+    }
+  }
+
+  void markDmRead(int threadId) {
+    final nextThreads = state.dmThreads
+        .map((t) => t.id == threadId ? t.copyWith(unread: 0) : t)
+        .toList();
+    state = state.copyWith(dmThreads: nextThreads);
+    loadDmMessages(threadId);
+  }
+
+  Future<void> togglePinGroup(int groupId) async {
+    final target = state.groups.where((g) => g.id == groupId).firstOrNull;
+    if (target == null) return;
+    final nextPinned = !target.pinned;
+    state = state.copyWith(
+      groups: state.groups
+          .map((g) => g.id == groupId ? g.copyWith(pinned: nextPinned) : g)
+          .toList(),
+    );
+    try {
+      await ref.read(jinhuanApiClientProvider).toggleGroupPin(groupId, nextPinned);
+    } catch (_) {}
+  }
+
+  Future<void> toggleMuteGroup(int groupId) async {
+    final target = state.groups.where((g) => g.id == groupId).firstOrNull;
+    if (target == null) return;
+    final nextMuted = !target.muted;
+    state = state.copyWith(
+      groups: state.groups
+          .map((g) => g.id == groupId ? g.copyWith(muted: nextMuted) : g)
+          .toList(),
+    );
+    try {
+      await ref.read(jinhuanApiClientProvider).toggleGroupMute(groupId, nextMuted);
+    } catch (_) {}
   }
 
   Future<ChatMessage?> sendGroupMessage(
     int groupId,
-    String body, {
+    String rawBody, {
     ChatMessage? replyTo,
   }) async {
-    final clean = body.trim();
-    if (clean.isEmpty) return null;
-
-    final me = ref.read(sessionProvider).currentUser;
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final nextFloor = list.isEmpty ? 1 : (list.last.floor + 1);
-    final msg = ChatMessage(
-      id: ++_nextMsgId,
-      floor: nextFloor,
-      groupId: groupId,
-      body: clean,
-      createdAt: DateTime.now(),
-      sender: me, // Uses user's latest equipped skin & deco!
-      replyTo: replyTo == null
-          ? null
-          : ChatReplyPreview(
-              id: replyTo.id,
-              username: replyTo.sender.username,
-              name: replyTo.sender.displayName,
-              text: replyTo.body,
-              hasImage: replyTo.imageUrl != null,
-              deleted: replyTo.deleted,
-            ),
-      mine: true,
-    );
-
-    list.add(msg);
-    _commitGroupMessages(groupId, list, latestBy: me.displayName, latestText: clean);
-
-    // If user mentions @欢欢 or asks a question, auto-trigger AI 欢欢 reply.
-    if (clean.contains('@欢欢') || clean.contains('欢欢')) {
-      triggerAiHuanhuanReply(groupId, prompt: clean, replyTo: msg);
-    }
-
-    if (!ref.read(sessionProvider).isDemoMode) {
-      try {
-        await ref.read(jinhuanApiClientProvider).sendGroupMessage(
-          groupId,
-          body: clean,
-          replyTo: replyTo?.id,
+    final body = rawBody.trim();
+    if (body.isEmpty) return null;
+    try {
+      final sent = await ref.read(jinhuanApiClientProvider).sendGroupMessage(
+            groupId,
+            body: body,
+            replyTo: replyTo?.id,
+          );
+      if (!ref.mounted) return sent;
+      if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
+        final existing = List<ChatMessage>.from(
+          state.groupMessages[groupId] ?? const [],
         );
-      } catch (_) {}
-    }
-    return msg;
-  }
-
-  void toggleMessageReaction(int groupId, int msgId, String emoji) {
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final idx = list.indexWhere((m) => m.id == msgId);
-    if (idx < 0) return;
-
-    final msg = list[idx];
-    final reactions = [...msg.reactions];
-    final rIdx = reactions.indexWhere((r) => r.emoji == emoji);
-    if (rIdx >= 0) {
-      final existing = reactions[rIdx];
-      final nextMine = !existing.mine;
-      final nextCount = existing.count + (nextMine ? 1 : -1);
-      if (nextCount <= 0) {
-        reactions.removeAt(rIdx);
+        if (!existing.any((m) => m.id == sent.id)) {
+          existing.add(sent);
+        }
+        final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+        nextMap[groupId] = existing;
+        state = state.copyWith(groupMessages: nextMap);
+        reportGroupRead(groupId, sent.id);
       } else {
-        reactions[rIdx] = existing.copyWith(mine: nextMine, count: nextCount);
+        await loadGroupMessages(groupId, forceLatest: true);
       }
-    } else {
-      reactions.add(ChatReaction(emoji: emoji, count: 1, mine: true));
+      return sent;
+    } catch (e) {
+      if (!ref.mounted) return null;
+      state = state.copyWith(
+        lastNotice: e is JinhuanApiException ? e.message : '发送消息失败',
+      );
+      return null;
     }
-    list[idx] = msg.copyWith(reactions: reactions);
-    state = state.copyWith(
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
   }
 
-  void addBoost(int groupId, int msgId, String text) {
-    final clean = text.trim();
-    if (clean.isEmpty) return;
-    final me = ref.read(sessionProvider).currentUser;
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final idx = list.indexWhere((m) => m.id == msgId);
-    if (idx < 0) return;
-    final msg = list[idx];
-    final boosts = [
-      ...msg.boosts.where((b) => !b.mine),
-      ChatBoost(
-        text: clean,
-        username: me.username,
-        name: me.displayName,
-        avatar: me.avatar,
-        mine: true,
-      ),
-    ];
-    list[idx] = msg.copyWith(boosts: boosts);
-    state = state.copyWith(
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
-  }
-
-  void triggerAiHuanhuanReply(
+  Future<void> triggerAiHuanhuanReply(
     int groupId, {
     String? prompt,
     ChatMessage? replyTo,
-  }) {
-    final responses = [
-      '欢欢收到！摸鱼片刻，尽欢就好~ 今天鱼鱼谷雨天加成，别忘去码头甩两竿 🎣',
-      '分析完毕：这句话含梗量 96%，建议长按一键转存到图廊让大家 +1 同感！',
-      '检测到群聊活跃度上升！要不去「画猜」Tab 开一局卧底画家或猜词抢 D币？🎨',
-      '欢欢速报：当前松林气泡搭配炫彩昵称回头率 100%，站长老K 看了直呼内行 ✨',
-    ];
-    final text = (prompt != null && prompt.contains('红包'))
-        ? '说到红包我可就不困了！群里还有未拆的 D币红包，手速要快哦 🧧'
-        : responses[_rng.nextInt(responses.length)];
+  }) =>
+      summonHuanhuanAi(groupId, prompt: prompt, replyTo: replyTo);
 
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final nextFloor = list.isEmpty ? 1 : (list.last.floor + 1);
-    final aiMsg = ChatMessage(
-      id: ++_nextMsgId,
-      floor: nextFloor,
-      groupId: groupId,
-      body: text,
-      createdAt: DateTime.now(),
-      sender: DemoSeed.aiHuanhuan,
-      replyTo: replyTo == null
-          ? null
-          : ChatReplyPreview(
-              id: replyTo.id,
-              username: replyTo.sender.username,
-              name: replyTo.sender.displayName,
-              text: replyTo.body,
-            ),
-    );
-    list.add(aiMsg);
-    _commitGroupMessages(
-      groupId,
-      list,
-      latestBy: DemoSeed.aiHuanhuan.name,
-      latestText: text,
-    );
+  Future<void> summonHuanhuanAi(
+    int groupId, {
+    String? prompt,
+    ChatMessage? replyTo,
+  }) async {
+    final text = prompt == null || prompt.trim().isEmpty
+        ? '@欢欢 出来聊两句~'
+        : '@欢欢 ${prompt.trim()}';
+    await sendGroupMessage(groupId, text, replyTo: replyTo);
   }
 
-  /// Send a new Red Packet in the group and deduct D币 from current user's wallet.
-  RedPacketOpenResult sendRedPacket({
+  Future<void> toggleMessageReaction(int groupId, int msgId, String emoji) async {
+    try {
+      final updated = await ref
+          .read(jinhuanApiClientProvider)
+          .toggleMessageReaction(msgId, emoji);
+      if (updated != null && ref.mounted) {
+        _replaceMessage(groupId, updated);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> addBoost(int groupId, int msgId, [String text = '顶一下']) async {
+    try {
+      final updated = await ref
+          .read(jinhuanApiClientProvider)
+          .addMessageBoost(msgId, text);
+      if (updated != null && ref.mounted) {
+        _replaceMessage(groupId, updated);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> boostMessage(int groupId, int msgId) => addBoost(groupId, msgId);
+
+  Future<void> recallMessage(int groupId, int msgId) async {
+    final list = List<ChatMessage>.from(state.groupMessages[groupId] ?? const []);
+    final idx = list.indexWhere((m) => m.id == msgId);
+    if (idx >= 0) {
+      list[idx] = list[idx].copyWith(deleted: true, body: '已撤回一条消息');
+      final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+      nextMap[groupId] = list;
+      state = state.copyWith(groupMessages: nextMap);
+    }
+  }
+
+  int convertMessageToGalleryPost(int groupId, int msgId) {
+    convertMessageToPost(groupId, msgId);
+    return msgId;
+  }
+
+  Future<void> convertMessageToPost(int groupId, int msgId) async {
+    try {
+      await ref.read(jinhuanApiClientProvider).convertMessageToPost(msgId);
+      ref.read(galleryProvider.notifier).refresh();
+      if (ref.mounted) state = state.copyWith(lastNotice: '已转存至图廊');
+    } catch (_) {}
+  }
+
+  RedPacketOpenOutcome sendRedPacket({
     required int groupId,
+    required String mode,
+    required String kind,
     required int totalAmount,
     required int count,
-    String kind = 'random', // 'random' | 'fixed'
-    String mode = 'open', // 'open' | 'phrase'
     required String prompt,
     String? phrase,
+    String? clue,
+    String? secret,
   }) {
-    final session = ref.read(sessionProvider);
-    final me = session.currentUser;
-    if (totalAmount < count || totalAmount <= 0 || count <= 0) {
-      return const RedPacketOpenResult(
+    final nonce =
+        'jh${DateTime.now().microsecondsSinceEpoch}${math.Random().nextInt(999999).toString().padLeft(6, '0')}';
+    ref
+        .read(jinhuanApiClientProvider)
+        .createRedPacket(groupId, {
+          'nonce': nonce,
+          'provider': mode == 'phrase' || mode == 'cipher' ? 'native' : 'coin52',
+          'mode': mode,
+          'kind': kind,
+          'amount': totalAmount,
+          'count': count,
+          'prompt': prompt,
+          if (phrase != null && phrase.isNotEmpty) 'phrase': phrase,
+          if (clue != null && clue.isNotEmpty) 'clue': clue,
+          if (secret != null && secret.isNotEmpty) 'secret': secret,
+        })
+        .then((_) {
+          loadGroupMessages(groupId, forceLatest: true);
+          ref.read(sessionProvider.notifier).refreshWalletBalance();
+        })
+        .catchError((_) {});
+    return const RedPacketOpenOutcome(success: true, message: '红包发送中...');
+  }
+
+  /// Loads full live red packet detail (`GET /api/chat/messages/:id/redpack`),
+  /// including `phrase` for repeat red packets and `coin52` claims leaderboard.
+  Future<RedPacketInfo?> fetchRedPacketDetail({
+    required int groupId,
+    required int messageId,
+  }) async {
+    try {
+      final data =
+          await ref.read(jinhuanApiClientProvider).getRedPacketDetail(messageId);
+      final rawPacket = data['packet'];
+      if (rawPacket is! Map<String, dynamic>) return null;
+      final existingMsg = (state.groupMessages[groupId] ?? const [])
+          .where((m) => m.id == messageId)
+          .firstOrNull;
+      final parsed = RedPacketInfo.fromJson(
+        rawPacket,
+        fallbackSenderId: existingMsg?.sender.id,
+        fallbackSenderName: existingMsg?.sender.displayName,
+      );
+      if (existingMsg != null && ref.mounted) {
+        _replaceMessage(groupId, existingMsg.copyWith(redPacket: parsed));
+      }
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Opens/claims a red packet via the real live endpoint (`coin52-claim` or `open`).
+  Future<RedPacketOpenOutcome> openRedPacketAsync({
+    required int groupId,
+    required int messageId,
+    String? phraseAnswer,
+  }) async {
+    final api = ref.read(jinhuanApiClientProvider);
+    final existingMsg = (state.groupMessages[groupId] ?? const [])
+        .where((m) => m.id == messageId)
+        .firstOrNull;
+    final rp = existingMsg?.redPacket;
+    try {
+      final data = rp?.provider == 'coin52'
+          ? await api.claimCoin52RedPacket(messageId)
+          : await api.openNativeRedPacket(messageId, answer: phraseAnswer);
+
+      RedPacketInfo? updatedPacket;
+      if (data['packet'] is Map<String, dynamic>) {
+        updatedPacket = RedPacketInfo.fromJson(
+          data['packet'] as Map<String, dynamic>,
+          fallbackSenderId: existingMsg?.sender.id,
+          fallbackSenderName: existingMsg?.sender.displayName,
+        );
+      }
+      if (data['message'] is Map<String, dynamic> && ref.mounted) {
+        var msg = ChatMessage.fromJson(data['message'] as Map<String, dynamic>);
+        if (updatedPacket != null) {
+          msg = msg.copyWith(redPacket: updatedPacket);
+        }
+        _replaceMessage(groupId, msg);
+      } else if (existingMsg != null && updatedPacket != null && ref.mounted) {
+        _replaceMessage(groupId, existingMsg.copyWith(redPacket: updatedPacket));
+      }
+      ref.read(sessionProvider.notifier).refreshWalletBalance();
+
+      final rewardErr = data['packet'] is Map<String, dynamic>
+          ? (data['packet'] as Map<String, dynamic>)['reward_error']?.toString()
+          : null;
+      final amt = updatedPacket?.myClaimAmount ?? 0;
+      final msgText = (rewardErr != null && rewardErr.isNotEmpty)
+          ? '已拆开红包（$rewardErr）'
+          : amt > 0
+              ? '恭喜领到 $amt D币！'
+              : '红包已拆开 🎉';
+      return RedPacketOpenOutcome(
+        success: true,
+        message: msgText,
+        amount: amt,
+        packet: updatedPacket,
+      );
+    } on JinhuanApiException catch (e) {
+      return RedPacketOpenOutcome(success: false, message: e.message);
+    } catch (_) {
+      return const RedPacketOpenOutcome(
         success: false,
-        message: '金额与份数无效，每份至少 1 D币',
+        message: '拆包失败，请稍后重试',
       );
     }
-    if (me.coins < totalAmount) {
-      return const RedPacketOpenResult(
+  }
+
+  /// 1-Tap Quick Repeat for Repeat Red Packets (`mode == 'phrase'`):
+  /// 1. Resolves the exact passphrase (fetching `/redpack` detail if missing from list summary)
+  /// 2. Sends the exact passphrase as a top-level message in the group chat
+  /// 3. Immediately opens/claims the red packet on the server
+  Future<RedPacketOpenOutcome> quickRepeatRedPacket({
+    required int groupId,
+    required int messageId,
+  }) async {
+    final existingMsg = (state.groupMessages[groupId] ?? const [])
+        .where((m) => m.id == messageId)
+        .firstOrNull;
+    var rp = existingMsg?.redPacket;
+    var phrase = rp?.phrase?.trim() ?? '';
+
+    if (phrase.isEmpty) {
+      final detailed = await fetchRedPacketDetail(
+        groupId: groupId,
+        messageId: messageId,
+      );
+      if (detailed != null) {
+        rp = detailed;
+        phrase = detailed.phrase?.trim() ?? '';
+      }
+    }
+
+    if (phrase.isEmpty) {
+      return const RedPacketOpenOutcome(
         success: false,
-        message: 'D币余额不足，先去鱼鱼谷赚一波吧！',
+        message: '暂未获取到复读口令，请点开红包查看',
       );
     }
 
-    ref.read(sessionProvider.notifier).adjustCoins(-totalAmount);
-    final rp = RedPacketInfo(
-      id: 'rp_${DateTime.now().millisecondsSinceEpoch}',
-      provider: mode == 'phrase' ? 'native' : 'coin52',
-      mode: mode,
-      kind: kind,
-      prompt: prompt.trim().isEmpty ? '恭喜发财，摸鱼尽欢！' : prompt.trim(),
-      phrase: mode == 'phrase' ? (phrase?.trim().isNotEmpty == true ? phrase!.trim() : '摸鱼万岁') : null,
-      secret: mode == 'phrase' ? '🎁 恭喜答对口令，D币已直达钱包！' : null,
-      totalAmount: totalAmount,
-      totalCount: count,
-      remainingCount: count,
-      remainingAmount: totalAmount,
-      expiresAt: DateTime.now().add(const Duration(hours: 24)),
-      state: 'active',
-      senderId: me.id,
-      senderName: me.displayName,
-    );
+    // Step 1: Send the exact passphrase into the group (no reply_to, matching server SQL check).
+    try {
+      final sent = await ref.read(jinhuanApiClientProvider).sendGroupMessage(
+            groupId,
+            body: phrase,
+          );
+      if (!ref.mounted) {
+        return const RedPacketOpenOutcome(success: true, message: '已发送复读口令');
+      }
+      if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
+        final existing = List<ChatMessage>.from(
+          state.groupMessages[groupId] ?? const [],
+        );
+        if (!existing.any((m) => m.id == sent.id)) {
+          existing.add(sent);
+        }
+        final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+        nextMap[groupId] = existing;
+        state = state.copyWith(groupMessages: nextMap);
+        reportGroupRead(groupId, sent.id);
+      }
+    } on JinhuanApiException catch (e) {
+      return RedPacketOpenOutcome(success: false, message: e.message);
+    } catch (_) {
+      return const RedPacketOpenOutcome(
+        success: false,
+        message: '发送复读口令失败，请重试',
+      );
+    }
 
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final nextFloor = list.isEmpty ? 1 : (list.last.floor + 1);
-    final msg = ChatMessage(
-      id: ++_nextMsgId,
-      floor: nextFloor,
-      groupId: groupId,
-      body: '[红包] ${rp.prompt}',
-      createdAt: DateTime.now(),
-      sender: me,
-      redPacket: rp,
-      mine: true,
-    );
-    list.add(msg);
-    _commitGroupMessages(
-      groupId,
-      list,
-      latestBy: me.displayName,
-      latestText: '[红包] ${rp.prompt}',
-    );
-    return RedPacketOpenResult(
+    // Step 2: Immediately open/claim the red packet if still openable!
+    if (rp != null && !rp.claimedByMe && !rp.isExpired && !rp.isExhausted) {
+      final openOutcome = await openRedPacketAsync(
+        groupId: groupId,
+        messageId: messageId,
+      );
+      if (openOutcome.success) {
+        return RedPacketOpenOutcome(
+          success: true,
+          message: openOutcome.amount > 0
+              ? '已复读「$phrase」并领到 ${openOutcome.amount} D币 🎉'
+              : '已一键复读「$phrase」并拆开红包 🎉',
+          amount: openOutcome.amount,
+          packet: openOutcome.packet,
+        );
+      }
+      return RedPacketOpenOutcome(
+        success: true,
+        message: '已复读「$phrase」（${openOutcome.message}）',
+      );
+    }
+
+    return RedPacketOpenOutcome(
       success: true,
-      message: '已发出 $totalAmount D币红包（$count 份）',
-      amount: totalAmount,
+      message: '已一键复读「$phrase」',
     );
   }
 
-  /// Open a Red Packet: verifies phrase if needed, performs random/fixed D币 split,
-  /// assigns 手气王/手气亡 when exhausted, and credits wallet!
-  RedPacketOpenResult openRedPacket({
+  /// Kept for backward compatibility; prefer [openRedPacketAsync].
+  RedPacketOpenOutcome openRedPacket({
     required int groupId,
     required int messageId,
     String? phraseAnswer,
   }) {
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final idx = list.indexWhere((m) => m.id == messageId);
-    if (idx < 0 || list[idx].redPacket == null) {
-      return const RedPacketOpenResult(success: false, message: '红包不存在');
-    }
+    openRedPacketAsync(
+      groupId: groupId,
+      messageId: messageId,
+      phraseAnswer: phraseAnswer,
+    );
+    return const RedPacketOpenOutcome(success: true, message: '已尝试拆开红包');
+  }
 
-    final rp = list[idx].redPacket!;
-    final me = ref.read(sessionProvider).currentUser;
-
-    if (rp.claimedByMe) {
-      return RedPacketOpenResult(
-        success: true,
-        message: '你已经领过 ${rp.myClaimAmount ?? 0} D币啦',
-        amount: rp.myClaimAmount ?? 0,
-        secret: rp.secret,
+  Future<void> sendDmMessage(int threadId, String rawBody) async {
+    final body = rawBody.trim();
+    if (body.isEmpty) return;
+    try {
+      final sent = await ref.read(jinhuanApiClientProvider).sendDmMessage(
+            threadId,
+            body: body,
+            nonce: 'dm_${DateTime.now().microsecondsSinceEpoch}',
+          );
+      if (sent != null && ref.mounted) {
+        final existing =
+            List<DmMessage>.from(state.dmMessages[threadId] ?? const []);
+        existing.add(sent);
+        final nextMap = Map<int, List<DmMessage>>.from(state.dmMessages);
+        nextMap[threadId] = existing;
+        state = state.copyWith(dmMessages: nextMap);
+      } else {
+        await loadDmMessages(threadId);
+      }
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        lastNotice: e is JinhuanApiException ? e.message : '发送私信失败',
       );
     }
-    if (rp.isExhausted || rp.isExpired) {
-      return const RedPacketOpenResult(
-        success: false,
-        message: '手慢了，红包已被抢完或已过期',
-      );
-    }
-    if (rp.mode == 'phrase' && rp.phrase != null) {
-      final ans = (phraseAnswer ?? '').trim();
-      if (ans != rp.phrase!.trim()) {
-        return RedPacketOpenResult(
-          success: false,
-          message: '口令不对哦，请输入「${rp.phrase}」',
-        );
-      }
-    }
-
-    final int amount;
-    if (rp.remainingCount == 1) {
-      amount = rp.remainingAmount;
-    } else if (rp.kind == 'fixed') {
-      amount = (rp.remainingAmount ~/ rp.remainingCount).clamp(1, rp.remainingAmount);
-    } else {
-      // Double-average random red packet split (微信/尽欢同款算法)
-      final maxShare = max(
-        1,
-        min(
-          rp.remainingAmount - (rp.remainingCount - 1),
-          ((rp.remainingAmount / rp.remainingCount) * 2).floor(),
-        ),
-      );
-      amount = 1 + _rng.nextInt(maxShare);
-    }
-
-    final nextRemainingCount = rp.remainingCount - 1;
-    final nextRemainingAmount = (rp.remainingAmount - amount).clamp(0, rp.totalAmount);
-    var nextClaims = [
-      ...rp.claims,
-      RedPacketClaim(
-        userId: me.id,
-        username: me.username,
-        name: me.displayName,
-        avatar: me.avatar,
-        amount: amount,
-        claimedAt: DateTime.now(),
-      ),
-    ];
-
-    // If exhausted, settle 手气王 (king) & 手气亡 (last).
-    if (nextRemainingCount == 0 && nextClaims.length >= 2) {
-      var kingIdx = 0;
-      var lastIdx = 0;
-      for (var i = 1; i < nextClaims.length; i++) {
-        if (nextClaims[i].amount > nextClaims[kingIdx].amount) kingIdx = i;
-        if (nextClaims[i].amount < nextClaims[lastIdx].amount) lastIdx = i;
-      }
-      nextClaims = [
-        for (var i = 0; i < nextClaims.length; i++)
-          nextClaims[i].copyWith(
-            isKing: i == kingIdx,
-            isLast: i == lastIdx && lastIdx != kingIdx,
-          ),
-      ];
-    }
-
-    final updatedRp = rp.copyWith(
-      remainingCount: nextRemainingCount,
-      remainingAmount: nextRemainingAmount,
-      state: nextRemainingCount == 0 ? 'exhausted' : 'active',
-      claimedByMe: true,
-      myClaimAmount: amount,
-      claims: nextClaims,
-    );
-
-    list[idx] = list[idx].copyWith(redPacket: updatedRp);
-    state = state.copyWith(
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
-    ref.read(sessionProvider.notifier).adjustCoins(amount);
-
-    return RedPacketOpenResult(
-      success: true,
-      message: '恭喜抢到 $amount D币！已存入钱包',
-      amount: amount,
-      secret: rp.secret,
-    );
   }
 
-  /// Convert a group chat message into a Gallery post (`/to-post`).
-  int convertMessageToGalleryPost(int groupId, int msgId) {
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final idx = list.indexWhere((m) => m.id == msgId);
-    if (idx < 0) return 0;
-    final msg = list[idx];
-    final post = ref.read(galleryProvider.notifier).addPostFromChat(
-      title: '来自迷友群 · ${msg.sender.displayName} 的神发言',
-      body: msg.body,
-      artworkKey: msg.artworkKey,
-    );
-    list[idx] = msg.copyWith(memeId: post.id);
-    state = state.copyWith(
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
-    return post.id;
+  void clearNotice() {
+    state = state.copyWith(clearNotice: true);
   }
 
-  void togglePin(int groupId) {
-    final next = state.groups.map((g) {
-      return g.id == groupId ? g.copyWith(pinned: !g.pinned) : g;
-    }).toList();
-    state = state.copyWith(groups: next);
-  }
-
-  void toggleMute(int groupId) {
-    final next = state.groups.map((g) {
-      return g.id == groupId ? g.copyWith(muted: !g.muted) : g;
-    }).toList();
-    state = state.copyWith(groups: next);
-  }
-
-  void recallMessage(int groupId, int msgId) {
-    final list = [...(state.messagesByGroup[groupId] ?? const <ChatMessage>[])];
-    final idx = list.indexWhere((m) => m.id == msgId);
-    if (idx < 0 || !list[idx].mine || list[idx].hasRedPacket) return;
-    list[idx] = list[idx].copyWith(deleted: true, body: '该消息已撤回');
-    state = state.copyWith(
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
-  }
-
-  // ==================== Direct Messages ====================
-
-  void markDmRead(int threadId) {
-    final next = state.dmThreads.map((t) {
-      return t.id == threadId ? t.copyWith(unread: 0) : t;
-    }).toList();
-    state = state.copyWith(dmThreads: next);
-  }
-
-  DmMessage? sendDmMessage(int threadId, String body) {
-    final clean = body.trim();
-    if (clean.isEmpty) return null;
-    final me = ref.read(sessionProvider).currentUser;
-    final msg = DmMessage(
-      id: ++_nextDmId,
-      threadId: threadId,
-      senderId: me.id,
-      senderName: me.displayName,
-      senderAvatar: me.avatar,
-      body: clean,
-      createdAt: DateTime.now(),
-      mine: true,
-    );
-
-    final list = [...(state.dmMessagesByThread[threadId] ?? const <DmMessage>[]), msg];
-    final nextThreads = state.dmThreads.map((t) {
-      if (t.id == threadId) {
-        return t.copyWith(
-          lastMessageId: msg.id,
-          lastBody: clean,
-          lastAt: msg.createdAt,
-          unread: 0,
-        );
-      }
-      return t;
-    }).toList();
-
-    state = state.copyWith(
-      dmThreads: nextThreads,
-      dmMessagesByThread: {...state.dmMessagesByThread, threadId: list},
-    );
-    return msg;
-  }
-
-  void _commitGroupMessages(
-    int groupId,
-    List<ChatMessage> list, {
-    required String latestBy,
-    required String latestText,
-  }) {
-    final nextGroups = state.groups.map((g) {
-      if (g.id == groupId) {
-        return g.copyWith(
-          latestBy: latestBy,
-          latestText: latestText,
-          latestAt: DateTime.now(),
-        );
-      }
-      return g;
-    }).toList();
-
-    state = state.copyWith(
-      groups: nextGroups,
-      messagesByGroup: {...state.messagesByGroup, groupId: list},
-    );
+  void _replaceMessage(int groupId, ChatMessage updated) {
+    final list = (state.groupMessages[groupId] ?? const [])
+        .map((m) => m.id == updated.id ? updated : m)
+        .toList();
+    final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+    nextMap[groupId] = list;
+    state = state.copyWith(groupMessages: nextMap);
   }
 }
 

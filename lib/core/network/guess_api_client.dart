@@ -109,7 +109,7 @@ class GuessApiClient {
           final cookie = sessionCookie;
           if (cookie != null && cookie.isNotEmpty) {
             options.headers['Cookie'] =
-                cookie.contains('=') ? cookie : 'cc_local_sid=$cookie';
+                cookie.contains('=') ? cookie : 'sid=$cookie';
           }
 
           final method = options.method.toUpperCase();

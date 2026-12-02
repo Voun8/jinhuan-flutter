@@ -2,24 +2,42 @@ class SkinComponentSpec {
   const SkinComponentSpec({
     required this.kind,
     this.file,
+    this.sha256,
+    this.mimeType,
     this.slice,
     this.styleCss,
   });
 
   final String kind; // 'bubble' | 'title' | 'badge' | 'reply' | 'frame'
   final String? file;
+  final String? sha256;
+  final String? mimeType;
   final List<int>? slice; // [top, right, bottom, left] for 9-slice
   final String? styleCss;
+
+  /// Resolves live 52dmeme.com image URL when this component is an image asset.
+  String? get imageUrl {
+    if (sha256 != null &&
+        sha256!.isNotEmpty &&
+        (mimeType == null || mimeType!.startsWith('image/'))) {
+      return 'https://52dmeme.com/api/community-skins/image/$sha256';
+    }
+    return null;
+  }
 
   SkinComponentSpec copyWith({
     String? kind,
     String? file,
+    String? sha256,
+    String? mimeType,
     List<int>? slice,
     String? styleCss,
   }) {
     return SkinComponentSpec(
       kind: kind ?? this.kind,
       file: file ?? this.file,
+      sha256: sha256 ?? this.sha256,
+      mimeType: mimeType ?? this.mimeType,
       slice: slice ?? this.slice,
       styleCss: styleCss ?? this.styleCss,
     );
@@ -30,6 +48,8 @@ class SkinComponentSpec {
     return SkinComponentSpec(
       kind: kind,
       file: json['file']?.toString(),
+      sha256: json['sha256']?.toString(),
+      mimeType: json['type']?.toString(),
       slice: rawSlice is List
           ? rawSlice.whereType<num>().map((e) => e.toInt()).toList()
           : null,

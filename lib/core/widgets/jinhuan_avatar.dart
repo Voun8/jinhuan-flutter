@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
 
@@ -313,11 +314,9 @@ class _AvatarCore extends StatelessWidget {
     [Color(0xFF2D7A78), Color(0xFF5FB2A9)], // Jade Mint
   ];
 
-  bool get _hasNetworkImage {
-    final u = imageUrl?.trim();
-    if (u == null || u.isEmpty) return false;
-    return u.startsWith('http://') || u.startsWith('https://');
-  }
+  String? get _resolvedImageUrl => resolveJinhuanMediaUrl(imageUrl);
+
+  bool get _hasNetworkImage => _resolvedImageUrl != null;
 
   String get _initials {
     final trimmed = name.trim();
@@ -367,7 +366,7 @@ class _AvatarCore extends StatelessWidget {
     if (!_hasNetworkImage) return fallback;
 
     return Image.network(
-      imageUrl!,
+      _resolvedImageUrl!,
       width: size,
       height: size,
       fit: BoxFit.cover,

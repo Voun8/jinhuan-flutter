@@ -1,0 +1,863 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../storage/app_preferences.dart';
+import '../theme/jinhuan_theme.dart';
+
+/// Official `52dmeme.com` sticker extension table (from live `app.js`).
+const Map<String, String> kJinhuanStickerExt = {
+  'bb': 'png',
+  'bm': 'png',
+  'tieba': 'png',
+  'weibo': 'png',
+  'qq': 'gif',
+  'alu': 'png',
+  'ld': 'png',
+  'muscle': 'webp',
+  'heartgif': 'webp',
+  'touhou': 'webp',
+  'nga': 'png',
+  'ac': 'png',
+};
+
+const Map<String, String> kJinhuanFluentEmojiImg = {
+  '❤️': 'heart',
+  '👍': 'thumbsup',
+  '😆': 'laughing',
+  '😮': 'open_mouth',
+  '👏': 'clap',
+  '🎊': 'confetti_ball',
+  '🤗': 'hugs',
+};
+
+/// Official Linux.DO / 52dmeme.com 10 picked reactions.
+const List<String> kJinhuanPickedEmojis = [
+  '❤️',
+  '👍',
+  '😆',
+  '😮',
+  '👏',
+  '🎊',
+  '🤗',
+  'ld:distorted_face',
+  'ld:tieba_087',
+  'ld:bili_057',
+];
+
+/// Official 13 art-text quick one-line reply presets (`BOOST_PRESETS`).
+const List<String> kJinhuanBoostPresets = [
+  '善',
+  '甚好',
+  '欢欢',
+  '妈妈',
+  '666',
+  '太地狱了',
+  '神！',
+  '挂！',
+  '我去~',
+  '大大大',
+  '电！！',
+  '不讲不讲',
+  '魔了',
+];
+
+const Map<String, String> _kPackMerge = {
+  'ld-bili': 'B站',
+  'bb': 'B站',
+  'bm': 'B站',
+  'ld-tieba': '贴吧',
+  'tieba': '贴吧',
+  'ld-lark': '飞书',
+  'ld-xhs': '小红书',
+};
+
+String jinhuanStickerUrl(
+  String pack,
+  String name, {
+  String? extOverride,
+  bool thumb = false,
+}) {
+  final origin = AppPreferencesState.defaultMainServerUrl;
+  if (thumb && (pack == 'heartgif' || pack == 'touhou')) {
+    return '$origin/stickers/$pack/thumbs/$name.webp';
+  }
+  final ext = extOverride ?? kJinhuanStickerExt[pack] ?? 'png';
+  return '$origin/stickers/$pack/$name.$ext';
+}
+
+class EmojiTabGroup {
+  const EmojiTabGroup({
+    required this.key,
+    required this.label,
+    required this.items,
+    required this.isPack,
+  });
+
+  final String key;
+  final String label;
+  final List<String> items;
+  final bool isPack;
+}
+
+class EmojiCatalogData {
+  const EmojiCatalogData({
+    required this.unicodeTabs,
+    required this.packTabs,
+    required this.extMap,
+  });
+
+  final List<EmojiTabGroup> unicodeTabs;
+  final List<EmojiTabGroup> packTabs;
+  final Map<String, String> extMap;
+}
+
+/// Loads live `52dmeme.com` Unicode emoji groups + sticker packs
+/// (`/api/me`, `/stickers/packs.json`, `/stickers/dupes.json`).
+final emojiCatalogProvider = FutureProvider<EmojiCatalogData>((ref) async {
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: AppPreferencesState.defaultMainServerUrl,
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 12),
+    ),
+  );
+
+  final extMap = Map<String, String>.from(kJinhuanStickerExt);
+  final unicodeTabs = <EmojiTabGroup>[
+    const EmojiTabGroup(
+      key: 'recent',
+      label: '常用',
+      items: [
+        '🤗',
+        '😆',
+        'ld:distorted_face',
+        '😮',
+        'ld:tieba_087',
+        '⬆️',
+        '⬇️',
+        '⬅️',
+        '➡️',
+        '❤️',
+        '👍',
+        '👏',
+        '🎊',
+        'ld:bili_057',
+        'bm:doge',
+      ],
+      isPack: false,
+    ),
+    const EmojiTabGroup(
+      key: 'picked',
+      label: '精选',
+      items: kJinhuanPickedEmojis,
+      isPack: false,
+    ),
+  ];
+
+  try {
+    final meRes = await dio.get<dynamic>('/api/me');
+    if (meRes.data is Map<String, dynamic>) {
+      final groups = (meRes.data as Map<String, dynamic>)['emoji_groups'];
+      if (groups is List) {
+        for (final g in groups.whereType<Map<String, dynamic>>()) {
+          final label = (g['label'] ?? '').toString();
+          final items = (g['items'] is List)
+              ? (g['items'] as List).map((e) => e.toString()).toList()
+              : const <String>[];
+          if (label.isNotEmpty && items.isNotEmpty) {
+            unicodeTabs.add(
+              EmojiTabGroup(
+                key: 'u:$label',
+                label: label,
+                items: items,
+                isPack: false,
+              ),
+            );
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  final packTabs = <EmojiTabGroup>[];
+  try {
+    final results = await Future.wait<Response<dynamic>>([
+      dio.get<dynamic>('/stickers/packs.json'),
+      dio.get<dynamic>('/stickers/dupes.json').catchError(
+            (_) => Response<dynamic>(
+              requestOptions: RequestOptions(path: '/stickers/dupes.json'),
+              data: const <String, dynamic>{},
+            ),
+          ),
+    ]);
+
+    final dupes = results[1].data is Map<String, dynamic>
+        ? results[1].data as Map<String, dynamic>
+        : const <String, dynamic>{};
+
+    if (results[0].data is List) {
+      final rawPacks = (results[0].data as List)
+          .whereType<Map<String, dynamic>>();
+      final merged = <String, List<Map<String, dynamic>>>{};
+
+      for (final p in rawPacks) {
+        if (p['hidden'] == true) continue;
+        final key = (p['key'] ?? '').toString();
+        final ext = p['ext']?.toString();
+        if (key.isNotEmpty && ext != null && ext.isNotEmpty) {
+          extMap.putIfAbsent(key, () => ext);
+        }
+        final tabKey = (p['tab'] ?? key).toString();
+        final rawLabel = (p['label'] ?? key).toString();
+        final label = key == 'muscle'
+            ? '💗'
+            : (_kPackMerge[tabKey] ?? rawLabel.replaceFirst(RegExp(r'^L站·'), ''));
+        merged.putIfAbsent(label, () => []).add(p);
+      }
+
+      final entries = merged.entries.toList()
+        ..sort((a, b) {
+          if (a.key == '💗') return -1;
+          if (b.key == '💗') return 1;
+          return 0;
+        });
+
+      for (final e in entries) {
+        final seen = <String>{};
+        final items = <String>[];
+        for (final p in e.value) {
+          final key = (p['key'] ?? '').toString();
+          final rawItems = p['items'];
+          if (rawItems is List) {
+            for (final item in rawItems) {
+              final token = '$key:$item';
+              if (!dupes.containsKey(token) && seen.add(token)) {
+                items.add(token);
+              }
+            }
+          }
+        }
+        if (items.isNotEmpty) {
+          packTabs.add(
+            EmojiTabGroup(
+              key: 'p:${e.key}',
+              label: e.key,
+              items: items,
+              isPack: true,
+            ),
+          );
+        }
+      }
+    }
+  } catch (_) {}
+
+  return EmojiCatalogData(
+    unicodeTabs: unicodeTabs,
+    packTabs: packTabs,
+    extMap: extMap,
+  );
+});
+
+/// Renders either a Unicode emoji, a Fluent emoji PNG, or a `52dmeme.com`
+/// sticker image (`pack:name`) with automatic format fallback.
+class JinhuanEmojiGlyph extends StatelessWidget {
+  const JinhuanEmojiGlyph({
+    super.key,
+    required this.emojiKey,
+    this.size = 28,
+    this.extMap,
+    this.thumb = true,
+  });
+
+  final String emojiKey;
+  final double size;
+  final Map<String, String>? extMap;
+  final bool thumb;
+
+  @override
+  Widget build(BuildContext context) {
+    final colonIdx = emojiKey.indexOf(':');
+    if (colonIdx > 0) {
+      final pack = emojiKey.substring(0, colonIdx);
+      final name = emojiKey.substring(colonIdx + 1);
+      final primaryExt = extMap?[pack] ?? kJinhuanStickerExt[pack] ?? 'png';
+      return _FallbackStickerImage(
+        pack: pack,
+        name: name,
+        primaryExt: primaryExt,
+        size: size,
+        thumb: thumb,
+      );
+    }
+
+    final fluentName = kJinhuanFluentEmojiImg[emojiKey];
+    if (fluentName != null) {
+      return Image.network(
+        '${AppPreferencesState.defaultMainServerUrl}/emoji/$fluentName.png',
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => Text(
+          emojiKey,
+          style: TextStyle(fontSize: size * 0.82, height: 1.0),
+        ),
+      );
+    }
+
+    return Text(
+      emojiKey,
+      style: TextStyle(fontSize: size * 0.82, height: 1.05),
+    );
+  }
+}
+
+class _FallbackStickerImage extends StatefulWidget {
+  const _FallbackStickerImage({
+    required this.pack,
+    required this.name,
+    required this.primaryExt,
+    required this.size,
+    required this.thumb,
+  });
+
+  final String pack;
+  final String name;
+  final String primaryExt;
+  final double size;
+  final bool thumb;
+
+  @override
+  State<_FallbackStickerImage> createState() => _FallbackStickerImageState();
+}
+
+class _FallbackStickerImageState extends State<_FallbackStickerImage> {
+  int _attempt = 0;
+
+  List<String> get _urls {
+    final alts = ['png', 'webp', 'gif']
+        .where((e) => e != widget.primaryExt)
+        .toList();
+    return [
+      if (widget.thumb &&
+          (widget.pack == 'heartgif' || widget.pack == 'touhou'))
+        jinhuanStickerUrl(widget.pack, widget.name, thumb: true),
+      jinhuanStickerUrl(
+        widget.pack,
+        widget.name,
+        extOverride: widget.primaryExt,
+      ),
+      for (final ext in alts)
+        jinhuanStickerUrl(widget.pack, widget.name, extOverride: ext),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final urls = _urls;
+    if (_attempt >= urls.length) {
+      return Text(
+        widget.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 10, color: context.jinhuan.text3),
+      );
+    }
+    return Image.network(
+      urls[_attempt],
+      width: widget.size,
+      height: widget.size,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) {
+        if (_attempt + 1 < urls.length) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _attempt += 1);
+          });
+        }
+        return SizedBox(width: widget.size, height: widget.size);
+      },
+    );
+  }
+}
+
+/// Renders text containing inline `[pack:name]` stickers AND styled official
+/// `BOOST_PRESETS` art typography (matching `52dmeme.com`!).
+class JinhuanReplyText extends StatelessWidget {
+  const JinhuanReplyText({
+    super.key,
+    required this.text,
+    this.style,
+    this.stickerSize = 20,
+    this.maxLines,
+  });
+
+  final String text;
+  final TextStyle? style;
+  final double stickerSize;
+  final int? maxLines;
+
+  static final RegExp _stickerRe = RegExp(r'\[([a-z]+):([a-z0-9_]+)\]');
+
+  @override
+  Widget build(BuildContext context) {
+    final presetIdx = kJinhuanBoostPresets.indexOf(text.trim());
+    if (presetIdx >= 0) {
+      return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
+    }
+
+    final matches = _stickerRe.allMatches(text).toList();
+    if (matches.isEmpty) {
+      return Text(
+        text,
+        maxLines: maxLines,
+        overflow: maxLines != null ? TextOverflow.ellipsis : null,
+        style: style,
+      );
+    }
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final m in matches) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, m.start)));
+      }
+      final pack = m.group(1)!;
+      final name = m.group(2)!;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 1.5),
+            child: JinhuanEmojiGlyph(
+              emojiKey: '$pack:$name',
+              size: stickerSize,
+              thumb: false,
+            ),
+          ),
+        ),
+      );
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+
+    return Text.rich(
+      TextSpan(style: style, children: spans),
+      maxLines: maxLines,
+      overflow: maxLines != null ? TextOverflow.ellipsis : TextOverflow.clip,
+    );
+  }
+}
+
+/// Authentic `52dmeme.com` art-text preset styles (`.bz-0` ~ `.bz-12`).
+class JinhuanBoostArtText extends StatelessWidget {
+  const JinhuanBoostArtText({
+    super.key,
+    required this.text,
+    required this.presetIndex,
+    this.fontSize = 14.5,
+  });
+
+  final String text;
+  final int presetIndex;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (presetIndex) {
+      // 0: 善 (Red seal stamp)
+      0 => Transform.rotate(
+          angle: -0.08,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFE03131), width: 1.6),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFFE03131),
+                height: 1.1,
+              ),
+            ),
+          ),
+        ),
+      // 1: 甚好 (Warm antique amber)
+      1 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFFD97706),
+            fontFamilyFallback: const ['Songti SC', 'serif'],
+          ),
+        ),
+      // 2: 欢欢 (3D layered pink/white)
+      2 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w900,
+            color: const Color(0xFFFF66B2),
+            shadows: const [
+              Shadow(color: Colors.white, offset: Offset(-1.5, -1)),
+              Shadow(color: Color(0xFFFF2E93), offset: Offset(1.5, 1)),
+            ],
+          ),
+        ),
+      // 3: 妈妈 (Warm glowing coral-orange)
+      3 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFFFF8A4C),
+            shadows: [
+              Shadow(
+                color: const Color(0xFFFF6B35).withValues(alpha: 0.55),
+                blurRadius: 6,
+              ),
+            ],
+          ),
+        ),
+      // 4: 666 (Gradient bold italic)
+      4 => ShaderMask(
+          shaderCallback: (bounds) => const LinearGradient(
+            colors: [Color(0xFFFF4D4F), Color(0xFFF59E0B), Color(0xFF22C55E)],
+          ).createShader(bounds),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: fontSize + 1,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      // 5: 太地狱了 (Soft coral pink)
+      5 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFFF28B82),
+          ),
+        ),
+      // 6: 神！ (Golden italic glow)
+      6 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize + 0.5,
+            fontWeight: FontWeight.w900,
+            fontStyle: FontStyle.italic,
+            color: const Color(0xFFFACC15),
+            shadows: [
+              Shadow(
+                color: const Color(0xFFEAB308).withValues(alpha: 0.45),
+                blurRadius: 6,
+              ),
+            ],
+          ),
+        ),
+      // 7: 挂！ (Yellow-black caution badge)
+      7 => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFACC15),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(color: Colors.black87, width: 1.2),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: fontSize - 0.5,
+              fontWeight: FontWeight.w900,
+              color: Colors.black87,
+              height: 1.1,
+            ),
+          ),
+        ),
+      // 8: 我去~ (Sky blue italic)
+      8 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w800,
+            fontStyle: FontStyle.italic,
+            color: const Color(0xFF38BDF8),
+          ),
+        ),
+      // 9: 大大大 (Green double shadow)
+      9 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize + 1,
+            fontWeight: FontWeight.w900,
+            color: const Color(0xFF4ADE80),
+            shadows: const [
+              Shadow(color: Color(0xFF15803D), offset: Offset(2, 1.5)),
+            ],
+          ),
+        ),
+      // 10: 电！！ (Electric cyan italic)
+      10 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w800,
+            fontStyle: FontStyle.italic,
+            color: const Color(0xFF67E8F9),
+          ),
+        ),
+      // 11: 不讲不讲 (Purple wavy strikethrough)
+      11 => Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w600,
+            color: const Color(0xFF9CA3AF),
+            decoration: TextDecoration.lineThrough,
+            decorationColor: const Color(0xFFA855F7),
+            decorationStyle: TextDecorationStyle.wavy,
+            decorationThickness: 2.0,
+          ),
+        ),
+      // 12: 魔了 (Purple-blue gradient)
+      _ => ShaderMask(
+          shaderCallback: (bounds) => const LinearGradient(
+            colors: [Color(0xFFA855F7), Color(0xFF38BDF8)],
+          ).createShader(bounds),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+            ),
+          ),
+        ),
+    };
+  }
+}
+
+/// Authentic `52dmeme.com` 2-row Emoji & Sticker Pack Picker
+/// (表情: 常用/精选/笑脸/手势/动物/吃喝/符号 + 表情包: 💗/东方/B站/贴吧/飞书/小红书/微博/QQ/阿鲁/AC娘).
+class JinhuanEmojiPickerBoard extends ConsumerStatefulWidget {
+  const JinhuanEmojiPickerBoard({
+    super.key,
+    required this.onPick,
+    this.height = 290,
+  });
+
+  /// Returns raw Unicode emoji OR `[pack:name]` token for site stickers.
+  final ValueChanged<String> onPick;
+  final double height;
+
+  @override
+  ConsumerState<JinhuanEmojiPickerBoard> createState() =>
+      _JinhuanEmojiPickerBoardState();
+}
+
+class _JinhuanEmojiPickerBoardState
+    extends ConsumerState<JinhuanEmojiPickerBoard> {
+  final _searchCtrl = TextEditingController();
+  String _selectedTabKey = 'recent';
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    final asyncCatalog = ref.watch(emojiCatalogProvider);
+
+    return SizedBox(
+      height: widget.height,
+      child: asyncCatalog.when(
+        loading: () => const Center(child: CupertinoActivityIndicator()),
+        error: (_, _) => const Center(child: Text('表情库加载失败')),
+        data: (catalog) {
+          final allTabs = [...catalog.unicodeTabs, ...catalog.packTabs];
+          final activeTab = allTabs
+              .where((t) => t.key == _selectedTabKey)
+              .firstOrNull ??
+              catalog.unicodeTabs.first;
+
+          List<String> displayed;
+          if (_query.trim().isNotEmpty) {
+            final q = _query.trim().toLowerCase();
+            final seen = <String>{};
+            displayed = [
+              for (final t in allTabs)
+                for (final item in t.items)
+                  if ((item.toLowerCase().contains(q) ||
+                          t.label.toLowerCase().contains(q)) &&
+                      seen.add(item))
+                    item,
+            ].take(120).toList();
+          } else {
+            displayed = activeTab.items.take(120).toList();
+          }
+
+          final isBigGrid = _query.trim().isEmpty && activeTab.isPack;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Search input
+              CupertinoSearchTextField(
+                controller: _searchCtrl,
+                placeholder: '搜索表情或表情包（如 bili / doge / 贴吧）',
+                style: TextStyle(color: p.text, fontSize: 13.5),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+              const SizedBox(height: 8),
+
+              // Row 1: Unicode tabs (表情)
+              _TabRow(
+                prefix: '表情',
+                tabs: catalog.unicodeTabs,
+                selectedKey: _selectedTabKey,
+                onSelect: (k) => setState(() {
+                  _selectedTabKey = k;
+                  _query = '';
+                  _searchCtrl.clear();
+                }),
+              ),
+              const SizedBox(height: 5),
+
+              // Row 2: Sticker packs (表情包)
+              if (catalog.packTabs.isNotEmpty)
+                _TabRow(
+                  prefix: '表情包',
+                  tabs: catalog.packTabs,
+                  selectedKey: _selectedTabKey,
+                  onSelect: (k) => setState(() {
+                    _selectedTabKey = k;
+                    _query = '';
+                    _searchCtrl.clear();
+                  }),
+                ),
+              const SizedBox(height: 6),
+              Divider(height: 0.5, thickness: 0.5, color: p.line),
+
+              // Grid
+              Expanded(
+                child: GridView.builder(
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: isBigGrid ? 6 : 8,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                  ),
+                  itemCount: displayed.length,
+                  itemBuilder: (ctx, i) {
+                    final key = displayed[i];
+                    return GestureDetector(
+                      onTap: () {
+                        final token = key.contains(':') ? '[$key]' : key;
+                        widget.onPick(token);
+                      },
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        alignment: Alignment.center,
+                        child: JinhuanEmojiGlyph(
+                          emojiKey: key,
+                          size: isBigGrid ? 36 : 26,
+                          extMap: catalog.extMap,
+                          thumb: true,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _TabRow extends StatelessWidget {
+  const _TabRow({
+    required this.prefix,
+    required this.tabs,
+    required this.selectedKey,
+    required this.onSelect,
+  });
+
+  final String prefix;
+  final List<EmojiTabGroup> tabs;
+  final String selectedKey;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    return SizedBox(
+      height: 28,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 42,
+            child: Text(
+              prefix,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: p.text3,
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: tabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (ctx, i) {
+                final t = tabs[i];
+                final active = t.key == selectedKey;
+                return GestureDetector(
+                  onTap: () => onSelect(t.key),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: active ? p.primarySoft : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      t.label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                        color: active ? p.primary : p.text2,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

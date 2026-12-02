@@ -5,6 +5,9 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
+import 'liquid_glass.dart';
+
+export 'liquid_glass.dart';
 
 /// Refined pill tag/filter chip matching Jinhuan's warm paper aesthetic.
 class JinhuanTagChip extends StatelessWidget {
@@ -271,16 +274,21 @@ class JinhuanEmptyState extends StatelessWidget {
   }
 }
 
-/// Frosted glass container for top headers, floating search bars, or chat bars.
+/// iOS 26 Liquid Glass container for top headers, floating search bars, or chat bars.
+///
+/// Upgraded to multi-layer Liquid Glass optics while keeping full backward
+/// compatibility with existing callers.
 class JinhuanGlassBar extends StatelessWidget {
   const JinhuanGlassBar({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
     this.borderRadius,
-    this.blurSigma = 14,
+    this.blurSigma = 24,
     this.showBottomBorder = false,
     this.showTopBorder = false,
+    this.tintColor,
+    this.elevation = 0.0,
   });
 
   final Widget child;
@@ -289,31 +297,63 @@ class JinhuanGlassBar extends StatelessWidget {
   final double blurSigma;
   final bool showBottomBorder;
   final bool showTopBorder;
+  final Color? tintColor;
+  final double elevation;
 
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final radius = borderRadius ?? BorderRadius.zero;
+    final sigma = blurSigma.clamp(0.0, 40.0);
 
-    return ClipRRect(
-      borderRadius: radius,
+    // Floating rounded bars delegate directly to full LiquidGlassSurface optics.
+    if (borderRadius != null) {
+      return LiquidGlassSurface(
+        borderRadius: borderRadius,
+        padding: padding,
+        blurSigma: sigma,
+        tintColor: tintColor,
+        elevation: elevation > 0 ? elevation : 0.85,
+        child: child,
+      );
+    }
+
+    // Edge-to-edge top/bottom glass bars with subtle top caustic sheen + hairline rim.
+    return ClipRect(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+        filter: ImageFilter.blur(
+          sigmaX: sigma,
+          sigmaY: sigma,
+          tileMode: TileMode.mirror,
+        ),
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
-            color: p.surface.withValues(alpha: p.isDark ? 0.78 : 0.84),
-            borderRadius: borderRadius,
-            border: borderRadius != null
-                ? Border.all(color: p.line.withValues(alpha: 0.8), width: 1)
-                : Border(
-                    top: showTopBorder
-                        ? BorderSide(color: p.line, width: 1)
-                        : BorderSide.none,
-                    bottom: showBottomBorder
-                        ? BorderSide(color: p.line, width: 1)
-                        : BorderSide.none,
-                  ),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: p.isDark
+                  ? [
+                      const Color(0xFF243E32).withValues(alpha: 0.78),
+                      const Color(0xFF192E24).withValues(alpha: 0.72),
+                    ]
+                  : [
+                      Colors.white.withValues(alpha: 0.80),
+                      JinhuanColors.lightBg.withValues(alpha: 0.70),
+                    ],
+            ),
+            border: Border(
+              top: showTopBorder
+                  ? BorderSide(color: p.glassRimBright, width: 1)
+                  : BorderSide.none,
+              bottom: showBottomBorder
+                  ? BorderSide(
+                      color: p.isDark
+                          ? p.line.withValues(alpha: 0.75)
+                          : p.glassRimSoft,
+                      width: 1,
+                    )
+                  : BorderSide.none,
+            ),
           ),
           child: child,
         ),

@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 
 import 'jinhuan_colors.dart';
@@ -31,6 +32,10 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     required this.info,
     required this.infoSoft,
     required this.cardShadow,
+    required this.glassFill,
+    required this.glassRimBright,
+    required this.glassRimSoft,
+    required this.glassShadow,
     required this.isDark,
   });
 
@@ -59,6 +64,10 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
   final Color info;
   final Color infoSoft;
   final BoxShadow cardShadow;
+  final Color glassFill;
+  final Color glassRimBright;
+  final Color glassRimSoft;
+  final BoxShadow glassShadow;
   final bool isDark;
 
   static const JinhuanPalette light = JinhuanPalette(
@@ -87,6 +96,15 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     info: JinhuanColors.lightInfo,
     infoSoft: JinhuanColors.lightInfoSoft,
     cardShadow: JinhuanColors.cardShadowLight,
+    glassFill: Color(0x9EFFFFFF), // Luminous pearl-warm glaze (alpha ~0.62)
+    glassRimBright: Color(0xD9FFFFFF), // Bright top-left specular rim (alpha ~0.85)
+    glassRimSoft: Color(0x4D1F6B4F), // Pine-refracted bottom-right edge (alpha ~0.30)
+    glassShadow: BoxShadow(
+      color: Color(0x1A172D25),
+      blurRadius: 24,
+      spreadRadius: -2,
+      offset: Offset(0, 10),
+    ),
     isDark: false,
   );
 
@@ -116,6 +134,15 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     info: JinhuanColors.darkInfo,
     infoSoft: JinhuanColors.darkInfoSoft,
     cardShadow: JinhuanColors.cardShadowDark,
+    glassFill: Color(0xA61D3329), // Smoky luminous forest-obsidian glaze
+    glassRimBright: Color(0x73E8EFEA), // Crisp luminous top-left rim
+    glassRimSoft: Color(0x4DB7CE78), // Subtle apple-green refracted edge
+    glassShadow: BoxShadow(
+      color: Color(0x52040A07),
+      blurRadius: 28,
+      spreadRadius: -2,
+      offset: Offset(0, 12),
+    ),
     isDark: true,
   );
 
@@ -146,6 +173,10 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     Color? info,
     Color? infoSoft,
     BoxShadow? cardShadow,
+    Color? glassFill,
+    Color? glassRimBright,
+    Color? glassRimSoft,
+    BoxShadow? glassShadow,
     bool? isDark,
   }) {
     return JinhuanPalette(
@@ -174,6 +205,10 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
       info: info ?? this.info,
       infoSoft: infoSoft ?? this.infoSoft,
       cardShadow: cardShadow ?? this.cardShadow,
+      glassFill: glassFill ?? this.glassFill,
+      glassRimBright: glassRimBright ?? this.glassRimBright,
+      glassRimSoft: glassRimSoft ?? this.glassRimSoft,
+      glassShadow: glassShadow ?? this.glassShadow,
       isDark: isDark ?? this.isDark,
     );
   }
@@ -207,6 +242,11 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
       info: Color.lerp(info, other.info, t)!,
       infoSoft: Color.lerp(infoSoft, other.infoSoft, t)!,
       cardShadow: BoxShadow.lerp(cardShadow, other.cardShadow, t) ?? cardShadow,
+      glassFill: Color.lerp(glassFill, other.glassFill, t)!,
+      glassRimBright: Color.lerp(glassRimBright, other.glassRimBright, t)!,
+      glassRimSoft: Color.lerp(glassRimSoft, other.glassRimSoft, t)!,
+      glassShadow:
+          BoxShadow.lerp(glassShadow, other.glassShadow, t) ?? glassShadow,
       isDark: t < 0.5 ? isDark : other.isDark,
     );
   }
@@ -405,18 +445,25 @@ abstract final class JinhuanTheme {
       textTheme: textTheme,
       extensions: [p],
       splashFactory: InkSparkle.splashFactory,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+        },
+      ),
       dividerTheme: DividerThemeData(
         color: p.line,
-        thickness: 1,
-        space: 1,
+        thickness: 0.5,
+        space: 0.5,
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: p.bg.withValues(alpha: 0.94),
+        backgroundColor: p.bg,
         foregroundColor: p.text,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        scrolledUnderElevation: 0.5,
-        shadowColor: p.line,
+        scrolledUnderElevation: 0,
+        shadowColor: Colors.transparent,
         centerTitle: false,
         titleSpacing: 16,
         titleTextStyle: textTheme.titleLarge,
@@ -428,8 +475,7 @@ abstract final class JinhuanTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(JinhuanColors.radiusCard),
-          side: BorderSide(color: p.line, width: 1),
+          borderRadius: BorderRadius.circular(16),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -437,8 +483,7 @@ abstract final class JinhuanTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: p.line, width: 1),
+          borderRadius: BorderRadius.circular(22),
         ),
         titleTextStyle: textTheme.titleLarge,
         contentTextStyle: textTheme.bodyMedium,
@@ -448,10 +493,10 @@ abstract final class JinhuanTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         showDragHandle: true,
-        dragHandleColor: p.line,
-        dragHandleSize: const Size(38, 4),
+        dragHandleColor: p.text3.withValues(alpha: 0.4),
+        dragHandleSize: const Size(36, 4.5),
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
@@ -482,22 +527,22 @@ abstract final class JinhuanTheme {
         filled: true,
         fillColor: p.surface2,
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         hintStyle: textTheme.bodyMedium?.copyWith(color: p.text3),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(JinhuanColors.radiusSm),
-          borderSide: BorderSide(color: p.line, width: 1),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(JinhuanColors.radiusSm),
-          borderSide: BorderSide(color: p.line.withValues(alpha: 0.7), width: 1),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(JinhuanColors.radiusSm),
-          borderSide: BorderSide(color: p.primary, width: 1.5),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: p.primary, width: 1.4),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(JinhuanColors.radiusSm),
+          borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: p.err, width: 1.2),
         ),
       ),

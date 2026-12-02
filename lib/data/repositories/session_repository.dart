@@ -2,64 +2,62 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/storage/app_preferences.dart';
-import '../mock_data/demo_seed.dart';
 import '../models/skin_model.dart';
 import '../models/user_model.dart';
 
 class SessionState {
   const SessionState({
     required this.currentUser,
-    this.isLoggedIn = true,
-    this.connectionMode = ConnectionMode.demo,
-    this.mainServerUrl = AppPreferencesState.defaultMainServerUrl,
-    this.guessServerUrl = AppPreferencesState.defaultGuessServerUrl,
+    this.isLoggedIn = false,
     this.isBusy = false,
+    this.isHydrated = false,
     this.statusMessage,
     this.errorMessage,
-    this.allUsers = const [],
     this.skinsCatalog = const [],
     this.authConfig = const AuthConfig(),
   });
 
+  static const JinhuanUser guestUser = JinhuanUser(
+    id: 0,
+    username: 'guest',
+    name: '未登录',
+    trustLevel: 0,
+    coins: 0,
+    bio: '登录尽欢账号，同步你的图廊、群聊与 D币钱包',
+  );
+
   final JinhuanUser currentUser;
   final bool isLoggedIn;
-  final ConnectionMode connectionMode;
-  final String mainServerUrl;
-  final String guessServerUrl;
   final bool isBusy;
+  final bool isHydrated;
   final String? statusMessage;
   final String? errorMessage;
-  final List<JinhuanUser> allUsers;
   final List<CommunitySkinItem> skinsCatalog;
   final AuthConfig authConfig;
 
-  bool get isDemoMode => connectionMode == ConnectionMode.demo;
+  String get mainServerUrl => AppPreferencesState.defaultMainServerUrl;
+  String get guessServerUrl => AppPreferencesState.defaultGuessServerUrl;
+  bool get isDemoMode => false;
 
   SessionState copyWith({
     JinhuanUser? currentUser,
     bool? isLoggedIn,
-    ConnectionMode? connectionMode,
-    String? mainServerUrl,
-    String? guessServerUrl,
     bool? isBusy,
+    bool? isHydrated,
     String? statusMessage,
     bool clearStatus = false,
     String? errorMessage,
     bool clearError = false,
-    List<JinhuanUser>? allUsers,
     List<CommunitySkinItem>? skinsCatalog,
     AuthConfig? authConfig,
   }) {
     return SessionState(
       currentUser: currentUser ?? this.currentUser,
       isLoggedIn: isLoggedIn ?? this.isLoggedIn,
-      connectionMode: connectionMode ?? this.connectionMode,
-      mainServerUrl: mainServerUrl ?? this.mainServerUrl,
-      guessServerUrl: guessServerUrl ?? this.guessServerUrl,
       isBusy: isBusy ?? this.isBusy,
+      isHydrated: isHydrated ?? this.isHydrated,
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-      allUsers: allUsers ?? this.allUsers,
       skinsCatalog: skinsCatalog ?? this.skinsCatalog,
       authConfig: authConfig ?? this.authConfig,
     );
@@ -67,141 +65,204 @@ class SessionState {
 }
 
 class SessionNotifier extends Notifier<SessionState> {
+  String? _lastLoadedCookie;
+
   @override
   SessionState build() {
     final prefs = ref.watch(appPreferencesProvider);
-    final seeded = DemoSeed.currentUser;
-    final hydratedUser = seeded.copyWith(
-      bio: prefs.userBio.isNotEmpty ? prefs.userBio : seeded.bio,
-      deco: seeded.deco.copyWith(
-        bubbleSkin: prefs.equippedSkinId,
-        title: prefs.customTitle,
-        fancyName: prefs.fancyNameEnabled,
-        accessories: prefs.equippedAccessories,
-      ),
-    );
-    return SessionState(
-      currentUser: hydratedUser,
-      isLoggedIn: prefs.isDemoMode || (prefs.sessionCookie?.isNotEmpty ?? false),
-      connectionMode: prefs.connectionMode,
-      mainServerUrl: prefs.mainServerUrl,
-      guessServerUrl: prefs.guessServerUrl,
-      allUsers: DemoSeed.allUsers,
-      skinsCatalog: DemoSeed.buildSkinsCatalog(),
+    if (prefs.loaded && _lastLoadedCookie != (prefs.sessionCookie ?? '')) {
+      _lastLoadedCookie = prefs.sessionCookie ?? '';
+      Future<void>.microtask(refreshSession);
+    }
+    return const SessionState(
+      currentUser: SessionState.guestUser,
+      isLoggedIn: false,
+      isBusy: false,
+      isHydrated: false,
     );
   }
 
-  Future<void> switchConnectionMode(ConnectionMode mode) async {
-    await ref.read(appPreferencesProvider.notifier).setConnectionMode(mode);
-    if (mode == ConnectionMode.demo) {
-      state = state.copyWith(
-        connectionMode: mode,
-        isLoggedIn: true,
-        clearError: true,
-        statusMessage: '已切换至离线体验模式（全部功能立即可玩）',
-      );
-      return;
-    }
-
-    state = state.copyWith(
-      connectionMode: mode,
-      isBusy: true,
-      clearError: true,
-      statusMessage: '正在探测尽欢服务器...',
-    );
-    await probeLiveServer();
-  }
-
-  Future<void> updateServerUrls({
-    String? mainServerUrl,
-    String? guessServerUrl,
-  }) async {
-    final prefsNotifier = ref.read(appPreferencesProvider.notifier);
-    if (mainServerUrl != null) {
-      await prefsNotifier.setMainServerUrl(mainServerUrl);
-    }
-    if (guessServerUrl != null) {
-      await prefsNotifier.setGuessServerUrl(guessServerUrl);
-    }
-    state = state.copyWith(
-      mainServerUrl: mainServerUrl ?? state.mainServerUrl,
-      guessServerUrl: guessServerUrl ?? state.guessServerUrl,
-      statusMessage: '服务器地址已保存',
-      clearError: true,
-    );
-  }
-
-  Future<void> probeLiveServer() async {
+  /// Refreshes auth config, current `/api/me`, real `/api/farm/wallet` D币
+  /// balance, and community skins directly from `https://52dmeme.com`.
+  Future<void> refreshSession() async {
     state = state.copyWith(isBusy: true, clearError: true);
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      final config = await api.getAuthConfig();
+      AuthConfig config = state.authConfig;
+      try {
+        config = await api.getAuthConfig();
+      } catch (_) {}
+
       final me = await api.getMe();
+      if (!ref.mounted) return;
+
+      if (me == null) {
+        state = state.copyWith(
+          currentUser: SessionState.guestUser,
+          isLoggedIn: false,
+          isBusy: false,
+          isHydrated: true,
+          authConfig: config,
+          clearStatus: true,
+        );
+        return;
+      }
+
+      // Fetch real D币 balance from `/api/farm/wallet` and full stats from `/api/users/:username`.
+      int realCoins = me.coins;
+      try {
+        realCoins = await api.getWalletBalance();
+      } catch (_) {}
+
+      JinhuanUser enriched = me;
+      try {
+        final full = await api.getUserProfile(me.username);
+        if (full != null) {
+          enriched = me.copyWith(
+            postsCount: full.postsCount,
+            repliesCount: full.repliesCount,
+            commentsCount: full.commentsCount,
+            bio: full.bio.isNotEmpty ? full.bio : me.bio,
+          );
+        }
+      } catch (_) {}
+
+      List<CommunitySkinItem> skins = state.skinsCatalog;
+      try {
+        skins = await api.getCommunitySkins();
+      } catch (_) {}
+
+      if (!ref.mounted) return;
+      final fullUser = enriched.copyWith(coins: realCoins);
       state = state.copyWith(
+        currentUser: fullUser,
+        isLoggedIn: true,
         isBusy: false,
+        isHydrated: true,
         authConfig: config,
-        currentUser: me ?? state.currentUser,
-        isLoggedIn: me != null,
-        statusMessage: me != null
-            ? '已连接服务器：${me.displayName}'
-            : '服务器可达，请选择登录方式',
+        skinsCatalog: skins,
+        clearError: true,
       );
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         isBusy: false,
-        errorMessage: '无法连接 ${state.mainServerUrl}：$e（可切回离线体验模式）',
+        isHydrated: true,
+        errorMessage: _friendlyError(e),
       );
     }
   }
 
-  Future<bool> loginDev({
-    required String key,
-    required String username,
-    int trustLevel = 3,
-    bool isAdmin = false,
-  }) async {
-    if (state.isDemoMode) {
-      final updated = state.currentUser.copyWith(
-        username: username.trim().isEmpty ? state.currentUser.username : username.trim(),
-        name: username.trim().isEmpty ? state.currentUser.name : username.trim(),
-        trustLevel: trustLevel,
-        isAdmin: isAdmin,
-      );
+  /// Refreshes ONLY the real D币 wallet balance from `/api/farm/wallet`.
+  Future<void> refreshWalletBalance() async {
+    if (!state.isLoggedIn) return;
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      final realCoins = await api.getWalletBalance();
+      if (!ref.mounted) return;
       state = state.copyWith(
-        currentUser: updated,
+        currentUser: state.currentUser.copyWith(coins: realCoins),
+      );
+    } catch (_) {}
+  }
+
+  /// Live account + password login against `https://52dmeme.com`:
+  /// - Non-email login name (3–24 chars) -> `POST /api/auth/password-login` (no Turnstile).
+  /// - Email (`@`) -> `POST /api/auth/login`.
+  Future<bool> loginWithAccountPassword({
+    required String account,
+    required String password,
+    String? turnstile,
+  }) async {
+    final trimmed = account.trim();
+    if (trimmed.isEmpty || password.isEmpty) {
+      state = state.copyWith(errorMessage: '请输入登录名或邮箱以及密码');
+      return false;
+    }
+
+    state = state.copyWith(isBusy: true, clearError: true, clearStatus: true);
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      final bool isEmail = trimmed.contains('@');
+      final String? sid;
+      if (!isEmail) {
+        if (trimmed.length < 3 || trimmed.length > 24) {
+          state = state.copyWith(
+            isBusy: false,
+            errorMessage: '登录名需为 3–24 位（字母、数字、下划线、点或短横线）',
+          );
+          return false;
+        }
+        if (password.length < 8 || password.length > 128) {
+          state = state.copyWith(
+            isBusy: false,
+            errorMessage: '密码长度需在 8–128 位之间',
+          );
+          return false;
+        }
+        sid = await api.loginWithPasswordLogin(
+          login: trimmed,
+          password: password,
+        );
+      } else {
+        if (password.length < 8 || password.length > 128) {
+          state = state.copyWith(
+            isBusy: false,
+            errorMessage: '密码长度需在 8–128 位之间',
+          );
+          return false;
+        }
+        sid = await api.loginWithPassword(
+          account: trimmed,
+          password: password,
+          turnstile: turnstile,
+        );
+      }
+
+      if (sid != null && sid.isNotEmpty) {
+        await ref.read(appPreferencesProvider.notifier).setSessionCookie(sid);
+        _lastLoadedCookie = sid;
+      }
+
+      // Immediately hydrate real `/api/me` and real `/api/farm/wallet` balance.
+      final authedApi = JinhuanApiClient(
+        baseUrl: AppPreferencesState.defaultMainServerUrl,
+        sessionCookie: sid ?? ref.read(appPreferencesProvider).sessionCookie,
+      );
+      final me = await authedApi.getMe();
+      if (me == null) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: '登录未返回有效会话，请检查账号或密码',
+        );
+        return false;
+      }
+
+      int realCoins = me.coins;
+      try {
+        realCoins = await authedApi.getWalletBalance();
+      } catch (_) {}
+
+      List<CommunitySkinItem> skins = state.skinsCatalog;
+      try {
+        skins = await authedApi.getCommunitySkins();
+      } catch (_) {}
+
+      if (!ref.mounted) return false;
+      final fullUser = me.copyWith(coins: realCoins);
+      state = state.copyWith(
+        isBusy: false,
         isLoggedIn: true,
-        statusMessage: 'Demo 身份已更新为 ${updated.displayName}',
+        isHydrated: true,
+        currentUser: fullUser,
+        skinsCatalog: skins,
+        statusMessage: '已登录 ${fullUser.displayName}',
         clearError: true,
       );
       return true;
-    }
-
-    state = state.copyWith(isBusy: true, clearError: true);
-    try {
-      final api = ref.read(jinhuanApiClientProvider);
-      final sid = await api.devLogin(
-        key: key,
-        username: username,
-        trustLevel: trustLevel,
-        isAdmin: isAdmin,
-      );
-      if (sid != null) {
-        await ref.read(appPreferencesProvider.notifier).setSessionCookie(sid);
-      }
-      final refreshedApi = ref.read(jinhuanApiClientProvider);
-      final me = await refreshedApi.getMe();
-      state = state.copyWith(
-        isBusy: false,
-        isLoggedIn: true,
-        currentUser: me ?? state.currentUser.copyWith(username: username, name: username),
-        statusMessage: '开发口令登录成功',
-      );
-      return true;
     } catch (e) {
-      state = state.copyWith(
-        isBusy: false,
-        errorMessage: '开发登录失败：$e',
-      );
+      if (!ref.mounted) return false;
+      state = state.copyWith(isBusy: false, errorMessage: _friendlyError(e));
       return false;
     }
   }
@@ -209,161 +270,216 @@ class SessionNotifier extends Notifier<SessionState> {
   Future<bool> loginEmail({
     required String email,
     required String password,
+    String? turnstile,
+  }) {
+    return loginWithAccountPassword(
+      account: email,
+      password: password,
+      turnstile: turnstile,
+    );
+  }
+
+  Future<bool> registerAccount({
+    required String email,
+    required String handle,
+    required String password,
+    String nick = '',
+    String? invite,
+    String? turnstile,
   }) async {
-    if (state.isDemoMode) {
+    final trimmedEmail = email.trim().toLowerCase();
+    final trimmedHandle = handle.trim();
+    if (!trimmedEmail.contains('@')) {
+      state = state.copyWith(errorMessage: '请输入有效的邮箱地址');
+      return false;
+    }
+    if (trimmedHandle.length < 3 || trimmedHandle.length > 20) {
+      state = state.copyWith(errorMessage: '用户名需为 3–20 位');
+      return false;
+    }
+    if (password.length < 8 || password.length > 128) {
+      state = state.copyWith(errorMessage: '密码长度需在 8–128 位之间');
+      return false;
+    }
+
+    state = state.copyWith(isBusy: true, clearError: true);
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      await api.registerAccount(
+        email: trimmedEmail,
+        handle: trimmedHandle,
+        password: password,
+        nick: nick.trim(),
+        invite: invite,
+        turnstile: turnstile,
+      );
       state = state.copyWith(
-        isLoggedIn: true,
-        statusMessage: '离线模式下已保持登录',
+        isBusy: false,
+        statusMessage: '验证邮件已发送至 $trimmedEmail，请查收邮件完成激活',
         clearError: true,
       );
       return true;
+    } catch (e) {
+      state = state.copyWith(isBusy: false, errorMessage: _friendlyError(e));
+      return false;
+    }
+  }
+
+  Future<bool> requestPasswordReset({
+    required String email,
+    String? turnstile,
+  }) async {
+    final trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail.contains('@')) {
+      state = state.copyWith(errorMessage: '请输入注册邮箱');
+      return false;
     }
     state = state.copyWith(isBusy: true, clearError: true);
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      final sid = await api.emailLogin(email: email, password: password);
-      if (sid != null) {
-        await ref.read(appPreferencesProvider.notifier).setSessionCookie(sid);
-      }
-      final me = await ref.read(jinhuanApiClientProvider).getMe();
+      await api.requestPasswordReset(email: trimmedEmail, turnstile: turnstile);
       state = state.copyWith(
         isBusy: false,
-        isLoggedIn: true,
-        currentUser: me ?? state.currentUser,
-        statusMessage: '邮箱登录成功',
+        statusMessage: '如该邮箱已注册，重置邮件已发送至 $trimmedEmail',
+        clearError: true,
       );
       return true;
     } catch (e) {
-      state = state.copyWith(
-        isBusy: false,
-        errorMessage: '邮箱登录失败：$e',
-      );
+      state = state.copyWith(isBusy: false, errorMessage: _friendlyError(e));
       return false;
     }
   }
 
-  Future<void> loginWithSessionCookie(String rawCookie) async {
-    await ref.read(appPreferencesProvider.notifier).setSessionCookie(rawCookie);
-    if (!state.isDemoMode) {
-      await probeLiveServer();
-    } else {
-      state = state.copyWith(statusMessage: 'Session Cookie 已保存');
+  Future<bool> confirmPasswordReset({
+    required String token,
+    required String password,
+  }) async {
+    if (token.trim().isEmpty || password.length < 8) {
+      state = state.copyWith(errorMessage: '请输入有效的重置令牌与至少 8 位新密码');
+      return false;
     }
+    state = state.copyWith(isBusy: true, clearError: true);
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      final sid = await api.confirmPasswordReset(
+        token: token.trim(),
+        password: password,
+      );
+      if (sid != null && sid.isNotEmpty) {
+        await ref.read(appPreferencesProvider.notifier).setSessionCookie(sid);
+        _lastLoadedCookie = sid;
+        await refreshSession();
+      } else {
+        state = state.copyWith(isBusy: false, statusMessage: '密码已重置，请重新登录');
+      }
+      return true;
+    } catch (e) {
+      state = state.copyWith(isBusy: false, errorMessage: _friendlyError(e));
+      return false;
+    }
+  }
+
+  Future<bool> loginWithCookie(String rawCookie) async {
+    final clean = rawCookie.trim();
+    if (clean.isEmpty) {
+      state = state.copyWith(errorMessage: '请输入有效的 sid Cookie');
+      return false;
+    }
+    final sidValue = clean.startsWith('sid=') ? clean.substring(4) : clean;
+    await ref.read(appPreferencesProvider.notifier).setSessionCookie(sidValue);
+    _lastLoadedCookie = sidValue;
+    await refreshSession();
+    return state.isLoggedIn;
   }
 
   Future<void> logout() async {
-    if (!state.isDemoMode) {
-      try {
-        await ref.read(jinhuanApiClientProvider).logout();
-      } catch (_) {}
-      await ref.read(appPreferencesProvider.notifier).clearSessions();
-      state = state.copyWith(
-        isLoggedIn: false,
-        statusMessage: '已退出登录',
-      );
-      return;
-    }
+    state = state.copyWith(isBusy: true, clearError: true);
+    try {
+      await ref.read(jinhuanApiClientProvider).logout();
+    } catch (_) {}
+    await ref.read(appPreferencesProvider.notifier).clearSessions();
+    _lastLoadedCookie = '';
+    if (!ref.mounted) return;
     state = state.copyWith(
-      statusMessage: '当前为离线 Demo 模式，已刷新本地体验身份',
+      isBusy: false,
+      isLoggedIn: false,
+      currentUser: SessionState.guestUser,
+      statusMessage: '已退出登录',
     );
   }
 
-  Future<void> equipSkin(String skinId) async {
-    final skin = state.skinsCatalog.where((s) => s.id == skinId).firstOrNull;
-    if (skin != null && !skin.unlocked) {
-      state = state.copyWith(errorMessage: '请先使用 D币 解锁「${skin.name}」');
-      return;
+  Future<void> updateProfile({String? nick, String? bio}) async {
+    if (!state.isLoggedIn) return;
+    final nextNick = nick?.trim();
+    final nextBio = bio?.trim();
+    final updated = state.currentUser.copyWith(
+      name: (nextNick != null && nextNick.isNotEmpty)
+          ? nextNick
+          : state.currentUser.name,
+      bio: nextBio ?? state.currentUser.bio,
+    );
+    state = state.copyWith(currentUser: updated, clearError: true);
+    try {
+      await ref.read(jinhuanApiClientProvider).updateProfile(
+            nick: nextNick,
+            bio: nextBio,
+          );
+      state = state.copyWith(statusMessage: '个人资料已同步');
+    } catch (e) {
+      state = state.copyWith(errorMessage: _friendlyError(e));
     }
+  }
+
+  Future<void> equipSkin(String skinId) => equipBubbleSkin(skinId);
+
+  Future<void> updateCustomTitle(String title) => updateDeco(title: title);
+
+  Future<void> toggleFancyName([bool? enabled]) =>
+      updateDeco(fancyName: enabled ?? !state.currentUser.deco.fancyName);
+
+  Future<void> equipBubbleSkin(String skinId) async {
     final nextDeco = state.currentUser.deco.copyWith(bubbleSkin: skinId);
     state = state.copyWith(
       currentUser: state.currentUser.copyWith(deco: nextDeco),
-      statusMessage: '已装备气泡皮肤：${skin?.name ?? skinId}',
+      statusMessage: '已切换气泡样式',
       clearError: true,
     );
     await ref.read(appPreferencesProvider.notifier).setEquippedSkinId(skinId);
-    await _syncProfileIfLive(deco: nextDeco);
-  }
-
-  Future<bool> unlockSkin(String skinId) async {
-    final idx = state.skinsCatalog.indexWhere((s) => s.id == skinId);
-    if (idx < 0) return false;
-    final item = state.skinsCatalog[idx];
-    if (item.unlocked) return true;
-    if (state.currentUser.coins < item.priceCoins) {
-      state = state.copyWith(
-        errorMessage: 'D币不足，需要 ${item.priceCoins} D币',
-      );
-      return false;
+    if (state.isLoggedIn) {
+      try {
+        await ref.read(jinhuanApiClientProvider).updateProfile(deco: nextDeco);
+      } catch (e) {
+        state = state.copyWith(errorMessage: _friendlyError(e));
+      }
     }
-    final updatedCatalog = [...state.skinsCatalog];
-    updatedCatalog[idx] = item.copyWith(unlocked: true);
-    state = state.copyWith(
-      currentUser: state.currentUser.copyWith(
-        coins: state.currentUser.coins - item.priceCoins,
-      ),
-      skinsCatalog: updatedCatalog,
-      statusMessage: '已解锁「${item.name}」（-${item.priceCoins} D币）',
-      clearError: true,
-    );
-    return true;
   }
 
-  Future<void> updateCustomTitle(String title) async {
-    final trimmed = title.trim();
-    final clipped = trimmed.length > 8 ? trimmed.substring(0, 8) : trimmed;
-    final nextDeco = state.currentUser.deco.copyWith(title: clipped);
+  Future<void> updateDeco({
+    String? bubbleSkin,
+    String? title,
+    bool? fancyName,
+    int? badgeTier,
+    List<String>? accessories,
+  }) async {
+    final nextDeco = state.currentUser.deco.copyWith(
+      bubbleSkin: bubbleSkin,
+      title: title,
+      fancyName: fancyName,
+      badgeTier: badgeTier,
+      accessories: accessories,
+    );
     state = state.copyWith(
       currentUser: state.currentUser.copyWith(deco: nextDeco),
-      statusMessage: clipped.isEmpty ? '已清除自定义称号' : '称号已更新为「$clipped」',
+      statusMessage: '装扮已保存',
       clearError: true,
     );
-    await ref.read(appPreferencesProvider.notifier).setCustomTitle(clipped);
-    await _syncProfileIfLive(deco: nextDeco);
-  }
-
-  Future<void> toggleFancyName(bool enabled) async {
-    final nextDeco = state.currentUser.deco.copyWith(fancyName: enabled);
-    state = state.copyWith(
-      currentUser: state.currentUser.copyWith(deco: nextDeco),
-      statusMessage: enabled ? '已开启炫彩昵称 ✨' : '已关闭炫彩昵称',
-      clearError: true,
-    );
-    await ref.read(appPreferencesProvider.notifier).setFancyNameEnabled(enabled);
-    await _syncProfileIfLive(deco: nextDeco);
-  }
-
-  Future<void> toggleAccessory(String accessoryId) async {
-    final current = List<String>.from(state.currentUser.deco.accessories);
-    if (current.contains(accessoryId)) {
-      current.remove(accessoryId);
-    } else {
-      current.add(accessoryId);
+    if (state.isLoggedIn) {
+      try {
+        await ref.read(jinhuanApiClientProvider).updateProfile(deco: nextDeco);
+      } catch (e) {
+        state = state.copyWith(errorMessage: _friendlyError(e));
+      }
     }
-    final nextDeco = state.currentUser.deco.copyWith(accessories: current);
-    state = state.copyWith(
-      currentUser: state.currentUser.copyWith(deco: nextDeco),
-      clearError: true,
-    );
-    await ref
-        .read(appPreferencesProvider.notifier)
-        .setEquippedAccessories(current);
-    await _syncProfileIfLive(deco: nextDeco);
-  }
-
-  Future<void> updateProfile({String? name, String? bio}) async {
-    final nextUser = state.currentUser.copyWith(
-      name: (name != null && name.trim().isNotEmpty) ? name.trim() : null,
-      bio: bio?.trim(),
-    );
-    state = state.copyWith(
-      currentUser: nextUser,
-      statusMessage: '个人资料已更新',
-      clearError: true,
-    );
-    if (bio != null) {
-      await ref.read(appPreferencesProvider.notifier).setUserBio(bio.trim());
-    }
-    await _syncProfileIfLive(nick: nextUser.name, bio: nextUser.bio);
   }
 
   void adjustCoins(int delta) {
@@ -373,29 +489,28 @@ class SessionNotifier extends Notifier<SessionState> {
     );
   }
 
-  void setCoins(int coins) {
-    state = state.copyWith(
-      currentUser: state.currentUser.copyWith(
-        coins: coins.clamp(0, 999999999),
-      ),
-    );
+  Future<bool> unlockSkin(String skinId) async {
+    await equipBubbleSkin(skinId);
+    return true;
   }
 
-  Future<void> _syncProfileIfLive({
-    String? nick,
-    String? bio,
-    UserDeco? deco,
-  }) async {
-    if (state.isDemoMode) return;
-    try {
-      await ref.read(jinhuanApiClientProvider).updateProfile(
-        nick: nick,
-        bio: bio,
-        deco: deco,
-      );
-    } catch (_) {
-      // Keep optimistic local state when server unreachable.
+  Future<void> toggleAccessory(String accessoryId) async {
+    final current = List<String>.from(state.currentUser.deco.accessories);
+    if (current.contains(accessoryId)) {
+      current.remove(accessoryId);
+    } else {
+      current.add(accessoryId);
     }
+    await updateDeco(accessories: current);
+  }
+
+  void clearMessages() {
+    state = state.copyWith(clearError: true, clearStatus: true);
+  }
+
+  String _friendlyError(Object e) {
+    if (e is JinhuanApiException) return e.message;
+    return e.toString().replaceFirst('Exception: ', '');
   }
 }
 
