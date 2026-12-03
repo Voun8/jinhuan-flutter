@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +10,9 @@ import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
-import '../../core/widgets/meme_artwork_card.dart';
+import '../../core/widgets/jinhuan_image_viewer.dart';
+import '../../core/network/jinhuan_api_client.dart';
+import '../../core/storage/app_preferences.dart';
 import '../../data/models/gallery_model.dart';
 import '../../data/repositories/gallery_repository.dart';
 import 'folders_sheet.dart';
@@ -108,51 +112,17 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
     });
   }
 
-  void _openLightbox(BuildContext context, MemePost post) {
-    showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.9),
-      builder: (dialogCtx) {
-        return GestureDetector(
-          onTap: () => Navigator.of(dialogCtx).pop(),
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              backgroundColor: Colors.transparent,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              title: Text(
-                post.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 15),
-              ),
-              leading: IconButton(
-                icon: const Icon(LucideIcons.x, color: Colors.white),
-                onPressed: () => Navigator.of(dialogCtx).pop(),
-              ),
-            ),
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: InteractiveViewer(
-                  minScale: 0.8,
-                  maxScale: 3.5,
-                  child: MemeArtworkBox(
-                    imageUrl: post.imageUrl,
-                    artworkKey: post.artworkKey ?? 'meme_${post.id}',
-                    title: post.title,
-                    subtitle: post.text,
-                    tags: post.tags,
-                    aspectRatio: resolvePostAspectRatio(post, compact: false),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
+  void _openLightbox(MemePost post) {
+    final images = post.viewableImages;
+    final api = ref.read(jinhuanApiClientProvider);
+    showJinhuanImageViewer(
+      context,
+      images: images,
+      allowOriginal: !post.autumnViewOnly,
+      loadMore: post.imageCount > images.length
+          ? () async =>
+                (await api.getPostDetail(post.id))?.viewableImages ?? images
+          : null,
     );
   }
 
@@ -161,24 +131,29 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
     final p = context.jinhuan;
     final textTheme = Theme.of(context).textTheme;
     final gallery = ref.watch(galleryProvider);
-    final post = gallery.posts
-            .where((e) => e.id == widget.postId)
-            .firstOrNull ??
+    final contentMode = ref.watch(
+      appPreferencesProvider.select((prefs) => prefs.galleryContentMode),
+    );
+    final post =
+        gallery.posts.where((e) => e.id == widget.postId).firstOrNull ??
         widget.initialPost;
 
-    if (post == null) {
+    if (post == null || !contentMode.includes(post)) {
       return Scaffold(
         appBar: AppBar(title: const Text('梗图详情')),
-        body: const JinhuanEmptyState(
+        body: JinhuanEmptyState(
           icon: LucideIcons.imageOff,
-          title: '找不到这条梗图',
-          subtitle: '可能已被作者收回，回图廊看看别的快乐吧',
+          title: post == null ? '找不到这条梗图' : '当前内容设置下无法显示',
         ),
       );
     }
 
+    final image = post.viewableImages.firstOrNull;
     final isRevealed = gallery.revealedSpoilerIds.contains(post.id);
-    final showBlur = post.spoiler && !isRevealed;
+    final showBlur =
+        contentMode != GalleryContentMode.show &&
+        post.isSensitive &&
+        !isRevealed;
     final sortedReplies = [...post.oneLineReplies]
       ..sort((a, b) => b.count.compareTo(a.count));
 
@@ -302,7 +277,9 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                           FancyNameText(
                             name: post.authorName,
                             deco: post.authorDeco.toJson(),
-                            style: textTheme.titleSmall?.copyWith(fontSize: 14.5),
+                            style: textTheme.titleSmall?.copyWith(
+                              fontSize: 14.5,
+                            ),
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -352,7 +329,7 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                 const SizedBox(height: 14),
 
                 // Full Artwork Viewer or Editorial Text Post Card
-                if (!post.isTextOnly)
+                if (image != null)
                   GestureDetector(
                     onTap: showBlur
                         ? () {
@@ -361,7 +338,7 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                                 .read(galleryProvider.notifier)
                                 .revealSpoiler(post.id);
                           }
-                        : () => _openLightbox(context, post),
+                        : () => _openLightbox(post),
                     child: Stack(
                       children: [
                         Container(
@@ -372,27 +349,38 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                             border: Border.all(color: p.line),
                             boxShadow: [p.cardShadow],
                           ),
-                          child: MemeArtworkBox(
-                            imageUrl: post.imageUrl,
-                            artworkKey: post.artworkKey ?? 'meme_${post.id}',
-                            title: post.title,
-                            subtitle: post.text,
-                            tags: post.tags,
-                            aspectRatio: resolvePostAspectRatio(
-                              post,
-                              compact: false,
-                            ),
+                          child: ClipRRect(
                             borderRadius: BorderRadius.circular(
                               JinhuanColors.radiusCard - 1,
                             ),
-                            blurred: showBlur,
-                            blurLabel: '高能防剧透遮罩 · 点击揭开原图',
-                            onRevealBlur: () {
-                              HapticFeedback.lightImpact();
-                              ref
-                                  .read(galleryProvider.notifier)
-                                  .revealSpoiler(post.id);
-                            },
+                            child: AspectRatio(
+                              aspectRatio: resolvePostAspectRatio(
+                                post,
+                                compact: false,
+                              ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ImageFiltered(
+                                    imageFilter: ImageFilter.blur(
+                                      sigmaX: showBlur ? 20 : 0,
+                                      sigmaY: showBlur ? 20 : 0,
+                                    ),
+                                    child: JinhuanMediaImage(
+                                      sources: [
+                                        image.url,
+                                        image.thumbnail,
+                                        post.imageUrl,
+                                        post.thumbnail,
+                                      ],
+                                      allowHtml: !showBlur,
+                                    ),
+                                  ),
+                                  if (showBlur)
+                                    const Center(child: Text('剧透 · 点击查看')),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                         if (!showBlur)
@@ -719,12 +707,7 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                               },
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 160),
-                                padding: const EdgeInsets.fromLTRB(
-                                  12,
-                                  7,
-                                  8,
-                                  7,
-                                ),
+                                padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
                                 decoration: BoxDecoration(
                                   color: agreed ? p.primarySoft : p.surface2,
                                   borderRadius: BorderRadius.circular(

@@ -370,11 +370,10 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
       height: widget.size,
       fit: BoxFit.contain,
       errorBuilder: (_, _, _) {
-        if (_attempt + 1 < urls.length) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) setState(() => _attempt += 1);
-          });
-        }
+        final failed = _attempt;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _attempt == failed) setState(() => _attempt += 1);
+        });
         return SizedBox(width: widget.size, height: widget.size);
       },
     );
@@ -390,19 +389,21 @@ class JinhuanReplyText extends StatelessWidget {
     this.style,
     this.stickerSize = 20,
     this.maxLines,
+    this.stylePresets = true,
   });
 
   final String text;
   final TextStyle? style;
   final double stickerSize;
   final int? maxLines;
+  final bool stylePresets;
 
   static final RegExp _stickerRe = RegExp(r'\[([a-z]+):([a-z0-9_]+)\]');
 
   @override
   Widget build(BuildContext context) {
     final presetIdx = kJinhuanBoostPresets.indexOf(text.trim());
-    if (presetIdx >= 0) {
+    if (stylePresets && presetIdx >= 0) {
       return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
     }
 

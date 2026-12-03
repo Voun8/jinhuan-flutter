@@ -69,9 +69,13 @@ class SessionNotifier extends Notifier<SessionState> {
 
   @override
   SessionState build() {
-    final prefs = ref.watch(appPreferencesProvider);
-    if (prefs.loaded && _lastLoadedCookie != (prefs.sessionCookie ?? '')) {
-      _lastLoadedCookie = prefs.sessionCookie ?? '';
+    final auth = ref.watch(
+      appPreferencesProvider.select(
+        (prefs) => (loaded: prefs.loaded, cookie: prefs.sessionCookie ?? ''),
+      ),
+    );
+    if (auth.loaded && _lastLoadedCookie != auth.cookie) {
+      _lastLoadedCookie = auth.cookie;
       Future<void>.microtask(refreshSession);
     }
     return const SessionState(
@@ -420,10 +424,9 @@ class SessionNotifier extends Notifier<SessionState> {
     );
     state = state.copyWith(currentUser: updated, clearError: true);
     try {
-      await ref.read(jinhuanApiClientProvider).updateProfile(
-            nick: nextNick,
-            bio: nextBio,
-          );
+      await ref
+          .read(jinhuanApiClientProvider)
+          .updateProfile(nick: nextNick, bio: nextBio);
       state = state.copyWith(statusMessage: '个人资料已同步');
     } catch (e) {
       state = state.copyWith(errorMessage: _friendlyError(e));

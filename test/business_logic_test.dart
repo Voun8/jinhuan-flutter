@@ -2,31 +2,61 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/core/storage/app_preferences.dart';
 import 'package:jinhuan_app/data/models/chat_model.dart';
+import 'package:jinhuan_app/data/models/gallery_model.dart';
 import 'package:jinhuan_app/data/models/guess_model.dart';
 import 'package:jinhuan_app/data/repositories/guess_repository.dart';
 
 void main() {
   group('Chat & RedPacket Parsing', () {
-    test('parses live native phrase red packet summary without marking exhausted', () {
-      final rp = RedPacketInfo.fromJson(
-        {
-          'mode': 'phrase',
-          'provider': 'native',
-          'prompt': '一起来复读',
-          'solved': false,
-          'opened': 4,
-        },
-        fallbackSenderId: 42,
-        fallbackSenderName: '站长',
+    test('reads image attachments and preserves legacy chat images', () {
+      final message = ChatMessage.fromJson({
+        'media': [
+          {
+            'u': '/img/chat/a.webp',
+            't': '/img/chat/thumb.webp',
+            'w': 300,
+            'h': 100,
+            'b': true,
+          },
+          {'u': '/img/chat/notes.txt', 'k': 'f'},
+        ],
+      });
+      final images = message.viewableImages;
+      expect(images.single.url, '/img/chat/a.webp');
+      expect(images.single.thumbnail, '/img/chat/thumb.webp');
+      expect(images.single.blurred, isTrue);
+      expect(message.copyWith(mediaExpired: true).viewableImages, isEmpty);
+      expect(
+        ChatMessage.fromJson({'image': '/img/chat/legacy.png'})
+            .viewableImages
+            .single
+            .url,
+        '/img/chat/legacy.png',
       );
-      expect(rp.mode, 'phrase');
-      expect(rp.typeBadge, '复读红包');
-      expect(rp.hasCountLimit, isFalse);
-      expect(rp.isExhausted, isFalse);
-      expect(rp.isOpenable, isTrue);
-      expect(rp.openedCount, 4);
-      expect(rp.senderName, '站长');
     });
+    test(
+      'parses live native phrase red packet summary without marking exhausted',
+      () {
+        final rp = RedPacketInfo.fromJson(
+          {
+            'mode': 'phrase',
+            'provider': 'native',
+            'prompt': '一起来复读',
+            'solved': false,
+            'opened': 4,
+          },
+          fallbackSenderId: 42,
+          fallbackSenderName: '站长',
+        );
+        expect(rp.mode, 'phrase');
+        expect(rp.typeBadge, '复读红包');
+        expect(rp.hasCountLimit, isFalse);
+        expect(rp.isExhausted, isFalse);
+        expect(rp.isOpenable, isTrue);
+        expect(rp.openedCount, 4);
+        expect(rp.senderName, '站长');
+      },
+    );
 
     test('parses ChatGroup last_read and latest.id for unread anchor', () {
       final g = ChatGroup.fromJson({
@@ -53,6 +83,38 @@ void main() {
         'https://cdn.example.com/a.jpg',
       );
       expect(resolveJinhuanMediaUrl(''), isNull);
+      expect(
+        resolveJinhuanMediaUrl('//cdn.example.com/test.webp'),
+        'https://cdn.example.com/test.webp',
+      );
+    });
+
+    test('preserves gallery thumbnails, originals and album counts', () {
+      final post = MemePost.fromJson({
+        'image': '',
+        'thumb': '/img/gallery/cover.webp',
+        'image_count': 3,
+        'images': [
+          {
+            'u': '/img/gallery/first.webp',
+            't': '/img/gallery/first-thumb.webp',
+            'o': '/img/gallery/raw.webp',
+          },
+        ],
+      });
+      expect(post.imageCount, 3);
+      expect(
+        post.viewableImages.single.thumbnail,
+        '/img/gallery/first-thumb.webp',
+      );
+      expect(post.viewableImages.single.original, '/img/gallery/raw.webp');
+      expect(
+        MemePost.fromJson({'image': '', 'thumb': '/img/gallery/cover.webp'})
+            .viewableImages
+            .single
+            .thumbnail,
+        '/img/gallery/cover.webp',
+      );
     });
   });
 

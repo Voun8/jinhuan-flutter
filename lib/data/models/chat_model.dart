@@ -1,3 +1,4 @@
+import 'gallery_model.dart';
 import 'user_model.dart';
 
 class RedPacketClaim {
@@ -205,46 +206,61 @@ class RedPacketInfo {
         : const <String, dynamic>{};
     final provider = (json['provider'] ?? 'coin52').toString();
     final mode = (json['mode'] ?? 'open').toString();
-    final expRaw = (coin52['expires_at'] ??
-        reward['ends_at'] ??
-        ldc['ends_at'] ??
-        snapshot['expires_at'] ??
-        json['expires_at']) as num?;
+    final expRaw =
+        (coin52['expires_at'] ??
+                reward['ends_at'] ??
+                ldc['ends_at'] ??
+                snapshot['expires_at'] ??
+                json['expires_at'])
+            as num?;
     final rawClaims =
-        coin52['recipients'] ?? reward['claims'] ?? ldc['claims'] ?? json['claims'];
-    final remainingRaw = snapshot['remaining'] ??
+        coin52['recipients'] ??
+        reward['claims'] ??
+        ldc['claims'] ??
+        json['claims'];
+    final remainingRaw =
+        snapshot['remaining'] ??
         coin52['remaining_count'] ??
         reward['remaining'] ??
         ldc['remaining'] ??
         json['remaining_count'];
-    final totalCountRaw = snapshot['total'] ??
+    final totalCountRaw =
+        snapshot['total'] ??
         coin52['count'] ??
         reward['count'] ??
         ldc['count'] ??
         json['ldc_count'] ??
         json['total_count'];
-    final totalAmountRaw = coin52['total'] ??
+    final totalAmountRaw =
+        coin52['total'] ??
         reward['total'] ??
         ldc['total'] ??
         json['ldc_total'] ??
         json['total_amount'];
-    final hasCountLimit = remainingRaw != null ||
-        (provider == 'coin52' && totalCountRaw != null);
+    final hasCountLimit =
+        remainingRaw != null || (provider == 'coin52' && totalCountRaw != null);
     final totalCount = (totalCountRaw as num?)?.toInt() ?? 0;
-    final remainingCount = (remainingRaw as num?)?.toInt() ??
-        (hasCountLimit ? totalCount : 0);
-    final myClaimRaw = coin52['mine'] ??
+    final remainingCount =
+        (remainingRaw as num?)?.toInt() ?? (hasCountLimit ? totalCount : 0);
+    final myClaimRaw =
+        coin52['mine'] ??
         reward['my_amount'] ??
         ldc['my_amount'] ??
         json['my_claim_amount'];
-    final solved = json['solved'] == true ||
+    final solved =
+        json['solved'] == true ||
         snapshot['claimed'] == true ||
         json['claimed_by_me'] == true ||
         myClaimRaw != null ||
         reward['claimed'] == true ||
         ldc['claimed'] == true;
     final rawState =
-        (snapshot['state'] ?? coin52['state'] ?? reward['state'] ?? ldc['state'] ?? json['state'] ?? 'active')
+        (snapshot['state'] ??
+                coin52['state'] ??
+                reward['state'] ??
+                ldc['state'] ??
+                json['state'] ??
+                'active')
             .toString();
     final normalizedState = rawState == 'open' ? 'active' : rawState;
     return RedPacketInfo(
@@ -252,12 +268,13 @@ class RedPacketInfo {
           .toString(),
       provider: provider,
       mode: mode,
-      kind: (snapshot['kind'] ??
-              coin52['mode'] ??
-              json['ldc_mode'] ??
-              json['kind'] ??
-              'random')
-          .toString(),
+      kind:
+          (snapshot['kind'] ??
+                  coin52['mode'] ??
+                  json['ldc_mode'] ??
+                  json['kind'] ??
+                  'random')
+              .toString(),
       prompt: (json['prompt'] ?? '恭喜发财，大吉大利').toString(),
       phrase: json['phrase']?.toString(),
       clue: json['clue'] is Map
@@ -268,7 +285,8 @@ class RedPacketInfo {
       totalCount: totalCount,
       remainingCount: remainingCount,
       remainingAmount:
-          ((coin52['remaining'] ?? json['remaining_amount'] ?? 0) as num).toInt(),
+          ((coin52['remaining'] ?? json['remaining_amount'] ?? 0) as num)
+              .toInt(),
       openedCount: (json['opened'] as num?)?.toInt() ?? 0,
       hasCountLimit: hasCountLimit,
       hasExpiry: expRaw != null,
@@ -281,15 +299,15 @@ class RedPacketInfo {
           : DateTime.now().add(const Duration(hours: 24)),
       state: normalizedState,
       senderId: (json['sender_id'] as num?)?.toInt() ?? fallbackSenderId ?? 0,
-      senderName:
-          (json['sender_name'] ?? fallbackSenderName ?? '热心群友').toString(),
+      senderName: (json['sender_name'] ?? fallbackSenderName ?? '热心群友')
+          .toString(),
       claimedByMe: solved,
       myClaimAmount: (myClaimRaw as num?)?.toInt(),
       claims: rawClaims is List
           ? rawClaims
-              .whereType<Map<String, dynamic>>()
-              .map(RedPacketClaim.fromJson)
-              .toList()
+                .whereType<Map<String, dynamic>>()
+                .map(RedPacketClaim.fromJson)
+                .toList()
           : const [],
     );
   }
@@ -391,7 +409,7 @@ class ChatBoost {
     return ChatBoost(
       text: (json['text'] ?? '').toString(),
       username: (json['username'] ?? 'huanhuan').toString(),
-      name: (json['name'] ?? '欢欢').toString(),
+      name: (json['name'] ?? json['username'] ?? '欢欢').toString(),
       avatar: json['avatar']?.toString(),
       isAi: json['ai'] == true || json['is_ai'] == true,
       mine: json['mine'] == true,
@@ -451,7 +469,10 @@ class ChatReplyPreview {
       username: (json['username'] ?? '').toString(),
       name: (json['name'] ?? json['username'] ?? '').toString(),
       text: (json['text'] ?? '').toString(),
-      hasImage: json['image'] == true || json['hasImage'] == true,
+      hasImage:
+          json['image'] == true ||
+          json['hasImage'] == true ||
+          json['thumb'] is String,
       deleted: json['deleted'] == true,
     );
   }
@@ -508,6 +529,10 @@ class ChatGroup {
   final String? latestText;
   final String? latestBy;
   final DateTime? latestAt;
+
+  static List<ChatGroup> listFromJson(Object? raw) => raw is List
+      ? raw.whereType<Map<String, dynamic>>().map(ChatGroup.fromJson).toList()
+      : const [];
 
   ChatGroup copyWith({
     int? id,
@@ -609,18 +634,44 @@ class ChatGroup {
   }
 }
 
+typedef ChatRealtimeCursor = ({int cursor, String? generation});
+
 class ChatMessagesPage {
   const ChatMessagesPage({
     required this.items,
     this.more = false,
     this.moreAfter = false,
     this.total = 0,
+    this.lastRead,
+    this.changed = const [],
+    this.now,
+    this.realtimeCursor,
   });
 
   final List<ChatMessage> items;
   final bool more;
   final bool moreAfter;
   final int total;
+  final int? lastRead;
+  final List<ChatMessage> changed;
+  final int? now;
+  final ChatRealtimeCursor? realtimeCursor;
+}
+
+class ChatRealtimeUpdate {
+  const ChatRealtimeUpdate({
+    required this.cursor,
+    this.now,
+    this.ready = false,
+    this.items = const [],
+    this.changed = const [],
+  });
+
+  final int cursor;
+  final int? now;
+  final bool ready;
+  final List<ChatMessage> items;
+  final List<ChatMessage> changed;
 }
 
 class ChatMessage {
@@ -630,6 +681,9 @@ class ChatMessage {
     required this.groupId,
     required this.body,
     this.imageUrl,
+    this.media = const [],
+    this.width = 240,
+    this.height = 180,
     this.artworkKey,
     this.mediaExpired = false,
     this.deleted = false,
@@ -651,6 +705,9 @@ class ChatMessage {
   final int groupId;
   final String body;
   final String? imageUrl;
+  final List<MemeMediaItem> media;
+  final int width;
+  final int height;
   final String? artworkKey;
   final bool mediaExpired;
   final bool deleted;
@@ -668,6 +725,31 @@ class ChatMessage {
 
   bool get isSystem => systemKind != null;
   bool get hasRedPacket => redPacket != null;
+  String? get linkedImage {
+    for (final match in RegExp(r'https?://[^\s<>"\]]+').allMatches(body)) {
+      final url = match[0]!.replaceFirst(RegExp(r'[.,，。!！?？;；:：]+$'), '');
+      final parsed = Uri.tryParse(url);
+      if (parsed != null &&
+          RegExp(
+            r'\.(png|jpe?g|gif|webp)$',
+            caseSensitive: false,
+          ).hasMatch(parsed.path)) {
+        return url;
+      }
+    }
+    return null;
+  }
+
+  List<MemeMediaItem> get viewableImages {
+    if (mediaExpired || deleted) return const [];
+    if (media.isNotEmpty) return media.where((item) => item.hasImage).toList();
+    final legacy = MemeMediaItem(
+      url: imageUrl?.trim().isNotEmpty == true ? imageUrl : linkedImage,
+      width: width,
+      height: height,
+    );
+    return legacy.hasImage ? [legacy] : const [];
+  }
 
   ChatMessage copyWith({
     int? id,
@@ -696,6 +778,9 @@ class ChatMessage {
       groupId: groupId ?? this.groupId,
       body: body ?? this.body,
       imageUrl: imageUrl ?? this.imageUrl,
+      media: media,
+      width: width,
+      height: height,
       artworkKey: artworkKey ?? this.artworkKey,
       mediaExpired: mediaExpired ?? this.mediaExpired,
       deleted: deleted ?? this.deleted,
@@ -713,13 +798,21 @@ class ChatMessage {
     );
   }
 
+  static List<ChatMessage> listFromJson(Object? raw) => raw is List
+      ? raw.whereType<Map<String, dynamic>>().map(ChatMessage.fromJson).toList()
+      : const [];
+
+  bool get countsAsUnread => !mine && !deleted && !isSystem;
+
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final ts = (json['created_at'] as num?)?.toInt();
     final editTs = (json['edited_at'] as num?)?.toInt();
-    final rawReactions =
-        json['reactions'] is List ? json['reactions'] as List : const [];
-    final rawBoosts =
-        json['boosts'] is List ? json['boosts'] as List : const [];
+    final rawReactions = json['reactions'] is List
+        ? json['reactions'] as List
+        : const [];
+    final rawBoosts = json['boosts'] is List
+        ? json['boosts'] as List
+        : const [];
     final rawUser = json['user'] is Map<String, dynamic>
         ? json['user'] as Map<String, dynamic>
         : const <String, dynamic>{};
@@ -732,6 +825,12 @@ class ChatMessage {
       groupId: (json['group_id'] as num?)?.toInt() ?? 1,
       body: (json['body'] ?? '').toString(),
       imageUrl: json['image']?.toString(),
+      media: (json['media'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MemeMediaItem.fromJson)
+          .toList(),
+      width: (json['width'] as num?)?.toInt() ?? 240,
+      height: (json['height'] as num?)?.toInt() ?? 180,
       artworkKey: json['artworkKey']?.toString(),
       mediaExpired: json['media_expired'] == true,
       deleted: json['deleted'] == true,
@@ -778,12 +877,17 @@ class ChatMessage {
       'group_id': groupId,
       'body': body,
       'image': imageUrl,
+      if (media.isNotEmpty)
+        'media': media.map((item) => item.toJson()).toList(),
+      'width': width,
+      'height': height,
       if (artworkKey != null) 'artworkKey': artworkKey,
       'media_expired': mediaExpired,
       'deleted': deleted,
       'system_kind': systemKind,
       'created_at': createdAt.millisecondsSinceEpoch ~/ 1000,
-      if (editedAt != null) 'edited_at': editedAt!.millisecondsSinceEpoch ~/ 1000,
+      if (editedAt != null)
+        'edited_at': editedAt!.millisecondsSinceEpoch ~/ 1000,
       'user': sender.toJson(),
       if (replyTo != null) 'reply_to': replyTo!.toJson(),
       'reply_count': replyCount,

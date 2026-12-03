@@ -1,21 +1,24 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../data/models/gallery_model.dart';
+
 /// Resolves relative media paths returned by 52dmeme.com (e.g. `/img/m/...`)
 /// into full HTTPS URLs.
 String? resolveJinhuanMediaUrl(String? raw, {String? baseUrl}) {
   if (raw == null) return null;
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    return trimmed;
-  }
-  final origin = (baseUrl ?? AppPreferencesState.defaultMainServerUrl)
-      .replaceAll(RegExp(r'/+$'), '');
-  if (trimmed.startsWith('/')) {
-    return '$origin$trimmed';
-  }
-  return '$origin/$trimmed';
+  final base = Uri.tryParse(
+    baseUrl ?? AppPreferencesState.defaultMainServerUrl,
+  );
+  final path = Uri.tryParse(trimmed);
+  if (base == null || path == null) return null;
+  final resolved = base.resolveUri(path);
+  return (resolved.scheme == 'http' || resolved.scheme == 'https') &&
+          resolved.host.isNotEmpty
+      ? resolved.toString()
+      : null;
 }
 
 enum ConnectionMode { live }
@@ -32,6 +35,7 @@ class AppPreferencesState {
     this.fancyNameEnabled = false,
     this.userBio = '',
     this.equippedAccessories = const [],
+    this.galleryContentMode = GalleryContentMode.hide,
     this.loaded = false,
   });
 
@@ -49,6 +53,7 @@ class AppPreferencesState {
   final bool fancyNameEnabled;
   final String userBio;
   final List<String> equippedAccessories;
+  final GalleryContentMode galleryContentMode;
   final bool loaded;
 
   bool get isDemoMode => false;
@@ -67,6 +72,7 @@ class AppPreferencesState {
     bool? fancyNameEnabled,
     String? userBio,
     List<String>? equippedAccessories,
+    GalleryContentMode? galleryContentMode,
     bool? loaded,
   }) {
     return AppPreferencesState(
@@ -84,6 +90,7 @@ class AppPreferencesState {
       fancyNameEnabled: fancyNameEnabled ?? this.fancyNameEnabled,
       userBio: userBio ?? this.userBio,
       equippedAccessories: equippedAccessories ?? this.equippedAccessories,
+      galleryContentMode: galleryContentMode ?? this.galleryContentMode,
       loaded: loaded ?? this.loaded,
     );
   }
@@ -97,6 +104,7 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
   static const _kFancyNameEnabled = 'jh_fancy_name_enabled';
   static const _kUserBio = 'jh_user_bio';
   static const _kEquippedAccessories = 'jh_equipped_accessories';
+  static const _kGalleryContentMode = 'jh_gallery_content_mode';
 
   @override
   AppPreferencesState build() {
@@ -120,6 +128,13 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
         userBio: prefs.getString(_kUserBio) ?? '',
         equippedAccessories:
             prefs.getStringList(_kEquippedAccessories) ?? const [],
+        galleryContentMode:
+            GalleryContentMode.values
+                .where(
+                  (mode) => mode.name == prefs.getString(_kGalleryContentMode),
+                )
+                .firstOrNull ??
+            GalleryContentMode.hide,
         loaded: true,
       );
     } catch (_) {
@@ -168,6 +183,12 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     state = state.copyWith(equippedSkinId: skinId);
     final prefs = await _safePrefs();
     await prefs?.setString(_kEquippedSkinId, skinId);
+  }
+
+  Future<void> setGalleryContentMode(GalleryContentMode mode) async {
+    state = state.copyWith(galleryContentMode: mode);
+    final prefs = await _safePrefs();
+    await prefs?.setString(_kGalleryContentMode, mode.name);
   }
 
   Future<void> setCustomTitle(String title) async {

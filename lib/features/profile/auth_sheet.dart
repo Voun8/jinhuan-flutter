@@ -9,6 +9,19 @@ import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/session_repository.dart';
 
 Future<void> showJinhuanAuthSheet(BuildContext context, {int initialTab = 0}) {
+  if (Theme.of(context).platform == TargetPlatform.iOS) {
+    return Navigator.of(context, rootNavigator: true).push<void>(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: SafeArea(
+            child: Center(child: JinhuanAuthSheet(initialTab: initialTab)),
+          ),
+        ),
+      ),
+    );
+  }
   return showModalBottomSheet<void>(
     context: context,
     useRootNavigator: true,
@@ -196,17 +209,32 @@ class _JinhuanAuthSheetState extends ConsumerState<JinhuanAuthSheet> {
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: LiquidGlassSegmentedControl<int>(
-                  selected: _activeTab,
-                  onChanged: (v) => setState(() {
-                    _activeTab = v;
-                    _inlineError = null;
-                  }),
-                  segments: const [
-                    LiquidGlassSegment(value: 0, label: '账号密码'),
-                    LiquidGlassSegment(value: 1, label: 'OAuth'),
-                    LiquidGlassSegment(value: 2, label: 'Cookie'),
-                  ],
+                child: SizedBox(
+                  width: double.infinity,
+                  child: CupertinoSlidingSegmentedControl<int>(
+                    groupValue: _activeTab,
+                    backgroundColor: p.surface2,
+                    thumbColor: p.surface,
+                    onValueChanged: (value) {
+                      if (value == null) return;
+                      FocusScope.of(context).unfocus();
+                      setState(() {
+                        _activeTab = value;
+                        _inlineError = null;
+                      });
+                    },
+                    children: {
+                      for (final (index, label) in [
+                        '账号密码',
+                        'OAuth',
+                        'Cookie',
+                      ].indexed)
+                        index: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text(label, style: TextStyle(color: p.text)),
+                        ),
+                    },
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -336,6 +364,7 @@ class _JinhuanAuthSheetState extends ConsumerState<JinhuanAuthSheet> {
         const SizedBox(height: 14),
         TextField(
           controller: _accountCtrl,
+          autofillHints: const [AutofillHints.username],
           textInputAction: TextInputAction.next,
           decoration: const InputDecoration(
             hintText: '登录名（推荐）或邮箱',
@@ -345,6 +374,7 @@ class _JinhuanAuthSheetState extends ConsumerState<JinhuanAuthSheet> {
         const SizedBox(height: 10),
         TextField(
           controller: _passwordCtrl,
+          autofillHints: const [AutofillHints.password],
           obscureText: _obscureLoginPwd,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _submitLogin(),

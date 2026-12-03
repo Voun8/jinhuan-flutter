@@ -5,17 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/network/jinhuan_api_client.dart';
 import '../../core/storage/app_preferences.dart';
 import '../../core/theme/jinhuan_theme.dart';
+import '../../core/widgets/jinhuan_image_viewer.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_emoji_picker.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
-import '../../core/widgets/meme_artwork_card.dart';
 import '../../data/models/gallery_model.dart';
 import '../../data/repositories/gallery_repository.dart';
 import '../../data/repositories/session_repository.dart';
 import '../profile/auth_sheet.dart';
 import 'folders_sheet.dart';
+import 'gallery_filter_sheet.dart';
 import 'meme_detail_screen.dart';
 import 'publish_meme_sheet.dart';
 
@@ -35,7 +37,8 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
 
-  bool _compactGrid = false; // Default: full-width uncropped single-column feed!
+  bool _compactGrid =
+      false; // Default: full-width uncropped single-column feed!
   bool _showSearch = false;
 
   @override
@@ -62,19 +65,55 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
     ref.read(galleryProvider.notifier).markSeen(post.id);
     Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute<void>(
-        builder: (_) => MemeDetailScreen(postId: post.id),
+        builder: (_) => MemeDetailScreen(
+          postId: post.id,
+          initialPost: post,
+          onTapTag: (tag) {
+            if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+            ref.read(galleryProvider.notifier).selectTag(tag);
+          },
+        ),
       ),
     );
   }
 
-  void _openLightbox(String imageUrl) {
-    Navigator.of(context, rootNavigator: true).push(
-      PageRouteBuilder<void>(
-        opaque: false,
-        barrierColor: Colors.black.withValues(alpha: 0.94),
-        pageBuilder: (_, _, _) => _MemeLightboxViewer(imageUrl: imageUrl),
+  void _openLightbox(MemePost post) {
+    final images = post.viewableImages;
+    final api = ref.read(jinhuanApiClientProvider);
+    ref.read(galleryProvider.notifier).markSeen(post.id);
+    showJinhuanImageViewer(
+      context,
+      images: images,
+      allowOriginal: !post.autumnViewOnly,
+      loadMore: post.imageCount > images.length
+          ? () async =>
+                (await api.getPostDetail(post.id))?.viewableImages ?? images
+          : null,
+    );
+  }
+
+  Future<void> _openFilters(GalleryState state) async {
+    final result = await showModalBottomSheet<GalleryFilters>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => GalleryFilterSheet(
+        tags: state.selectedTag?.split(',').toSet() ?? {},
+        onlyUnseen: state.onlyUnseen,
+        text: state.textFilter,
       ),
     );
+    if (result == null || !mounted) return;
+    if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+    await ref
+        .read(galleryProvider.notifier)
+        .applyFilters(
+          tags: result.tags,
+          onlyUnseen: result.onlyUnseen,
+          text: result.text,
+          contentMode: result.contentMode,
+        );
   }
 
   void _openPublish() {
@@ -116,10 +155,8 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
       useSafeArea: true,
       showDragHandle: false,
       backgroundColor: Colors.transparent,
-      builder: (_) => _QuickOneLineReplySheet(
-        postId: post.id,
-        initialPanel: initialPanel,
-      ),
+      builder: (_) =>
+          _QuickOneLineReplySheet(postId: post.id, initialPanel: initialPanel),
     );
   }
 
@@ -212,7 +249,10 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
     final p = context.jinhuan;
     final state = ref.watch(galleryProvider);
     final notifier = ref.read(galleryProvider.notifier);
-    final posts = state.filteredPosts;
+    final contentMode = ref.watch(
+      appPreferencesProvider.select((prefs) => prefs.galleryContentMode),
+    );
+    final posts = state.filteredPosts.where(contentMode.includes).toList();
     final bottomPad = MediaQuery.paddingOf(context).bottom + 94;
 
     return Scaffold(
@@ -256,7 +296,9 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                 ),
                 const SizedBox(width: 8),
                 LiquidGlassIconButton(
-                  icon: _showSearch ? CupertinoIcons.xmark : CupertinoIcons.search,
+                  icon: _showSearch
+                      ? CupertinoIcons.xmark
+                      : CupertinoIcons.search,
                   size: 36,
                   iconSize: 17,
                   onPressed: () {
@@ -308,12 +350,10 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                   children: [
                     _MinimalFilterPill(
                       label: '最新',
-                      selected: state.sortMode == GallerySortMode.newest &&
+                      selected:
+                          state.sortMode == GallerySortMode.newest &&
                           state.selectedDay == null,
-                      onTap: () {
-                        notifier.selectDay(null);
-                        notifier.setSortMode(GallerySortMode.newest);
-                      },
+                      onTap: () => notifier.setSortMode(GallerySortMode.newest),
                     ),
                     _MinimalFilterPill(
                       label: '最热',
@@ -323,7 +363,16 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                     _MinimalFilterPill(
                       label: '精选',
                       selected: state.sortMode == GallerySortMode.featured,
-                      onTap: () => notifier.setSortMode(GallerySortMode.featured),
+                      onTap: () =>
+                          notifier.setSortMode(GallerySortMode.featured),
+                    ),
+                    _MinimalFilterPill(
+                      label: '筛选',
+                      selected:
+                          state.selectedTag != null ||
+                          state.onlyUnseen ||
+                          state.textFilter != null,
+                      onTap: () => _openFilters(state),
                     ),
                     for (final d in state.days.take(7))
                       _MinimalFilterPill(
@@ -338,7 +387,7 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
 
             const SliverToBoxAdapter(child: SizedBox(height: 8)),
 
-            if (state.isLoading && posts.isEmpty)
+            if (state.isLoading)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(child: CupertinoActivityIndicator(radius: 13)),
@@ -385,6 +434,7 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                   child: _CleanMasonryGrid(
                     posts: posts,
                     revealedIds: state.revealedSpoilerIds,
+                    blurSensitive: contentMode != GalleryContentMode.show,
                     onTapPost: _openDetail,
                     onRevealSpoiler: notifier.revealSpoiler,
                     onToggleLike: _handleLike,
@@ -402,9 +452,12 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                     final post = posts[i];
                     return _SingleColumnMemeCard(
                       post: post,
-                      spoilerRevealed: state.revealedSpoilerIds.contains(post.id),
+                      isBlurred:
+                          contentMode != GalleryContentMode.show &&
+                          post.isSensitive &&
+                          !state.revealedSpoilerIds.contains(post.id),
                       onRevealSpoiler: () => notifier.revealSpoiler(post.id),
-                      onTapImage: (url) => _openLightbox(url),
+                      onTapImage: () => _openLightbox(post),
                       onTapDetail: () => _openDetail(post),
                       onLike: () => _handleLike(post),
                       onOpenComments: () => _openQuickComments(post),
@@ -453,7 +506,7 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
 class _SingleColumnMemeCard extends StatefulWidget {
   const _SingleColumnMemeCard({
     required this.post,
-    required this.spoilerRevealed,
+    required this.isBlurred,
     required this.onRevealSpoiler,
     required this.onTapImage,
     required this.onTapDetail,
@@ -467,9 +520,9 @@ class _SingleColumnMemeCard extends StatefulWidget {
   });
 
   final MemePost post;
-  final bool spoilerRevealed;
+  final bool isBlurred;
   final VoidCallback onRevealSpoiler;
-  final ValueChanged<String> onTapImage;
+  final VoidCallback onTapImage;
   final VoidCallback onTapDetail;
   final VoidCallback onLike;
   final VoidCallback onOpenComments;
@@ -523,12 +576,8 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
   Widget build(BuildContext context) {
     final p = context.jinhuan;
     final post = widget.post;
-    final rawImg = post.imageUrl?.isNotEmpty == true
-        ? post.imageUrl
-        : post.images.firstOrNull?.url;
-    final imgUrl = resolveJinhuanMediaUrl(rawImg);
-    final hasImage = imgUrl != null && imgUrl.isNotEmpty;
-    final isBlurred = post.spoiler && !widget.spoilerRevealed;
+    final image = post.viewableImages.firstOrNull;
+    final isBlurred = widget.isBlurred;
     final isSaved = post.favFolderIds.isNotEmpty;
 
     final title = post.title.trim();
@@ -605,7 +654,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
           ),
 
           // Optional caption above media (compact 3-line clamp so image + actions stay crisp)
-          if (title.isNotEmpty || (bodyText.isNotEmpty && hasImage))
+          if (title.isNotEmpty || (bodyText.isNotEmpty && image != null))
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
               child: GestureDetector(
@@ -625,11 +674,9 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
             ),
 
           // 2. 100% Uncropped Full-Width Media (tap for pinch-zoom lightbox, double-tap to Like)
-          if (hasImage)
+          if (image != null)
             GestureDetector(
-              onTap: isBlurred
-                  ? widget.onRevealSpoiler
-                  : () => widget.onTapImage(imgUrl),
+              onTap: isBlurred ? widget.onRevealSpoiler : widget.onTapImage,
               onDoubleTap: isBlurred ? null : _onDoubleTap,
               child: Container(
                 color: p.isDark
@@ -646,24 +693,14 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                           sigmaX: isBlurred ? 26 : 0,
                           sigmaY: isBlurred ? 26 : 0,
                         ),
-                        child: Image.network(
-                          imgUrl,
-                          fit: BoxFit.contain,
-                          width: double.infinity,
-                          height: double.infinity,
-                          loadingBuilder: (_, child, progress) {
-                            if (progress == null) return child;
-                            return const Center(
-                              child: CupertinoActivityIndicator(),
-                            );
-                          },
-                          errorBuilder: (_, _, _) => Center(
-                            child: Icon(
-                              CupertinoIcons.photo,
-                              color: p.text3,
-                              size: 36,
-                            ),
-                          ),
+                        child: JinhuanMediaImage(
+                          sources: [
+                            image.thumbnail,
+                            post.thumbnail,
+                            image.url,
+                            post.imageUrl,
+                          ],
+                          allowHtml: !isBlurred,
                         ),
                       ),
                       if (isBlurred)
@@ -704,12 +741,15 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                           animation: _heartCtrl,
                           builder: (_, _) {
                             final v = _heartCtrl.value;
-                            if (v == 0 || v == 1) return const SizedBox.shrink();
+                            if (v == 0 || v == 1) {
+                              return const SizedBox.shrink();
+                            }
                             final scale = v < 0.35
                                 ? 0.5 + (v / 0.35) * 0.7
                                 : 1.2 - ((v - 0.35) / 0.65) * 0.2;
-                            final opacity =
-                                v < 0.7 ? 1.0 : (1.0 - (v - 0.7) / 0.3);
+                            final opacity = v < 0.7
+                                ? 1.0
+                                : (1.0 - (v - 0.7) / 0.3);
                             return Opacity(
                               opacity: opacity.clamp(0.0, 1.0),
                               child: Transform.scale(
@@ -741,11 +781,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                 ),
                 child: Text(
                   bodyText.isNotEmpty ? bodyText : title,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    height: 1.55,
-                    color: p.text,
-                  ),
+                  style: TextStyle(fontSize: 15.5, height: 1.55, color: p.text),
                 ),
               ),
             ),
@@ -926,7 +962,8 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                 children: [
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => widget.onOpenQuickReply(1), // 😊 Emoji/Sticker packs
+                    onTap: () =>
+                        widget.onOpenQuickReply(1), // 😊 Emoji/Sticker packs
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Icon(
@@ -939,7 +976,8 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                   const SizedBox(width: 6),
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => widget.onOpenQuickReply(0), // 🚀 13 Art-Text presets
+                    onTap: () =>
+                        widget.onOpenQuickReply(0), // 🚀 13 Art-Text presets
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Icon(
@@ -1014,58 +1052,12 @@ class _CardActionBtn extends StatelessWidget {
 // Interactive Full-Screen Pinch-to-Zoom Lightbox
 // =============================================================================
 
-class _MemeLightboxViewer extends StatelessWidget {
-  const _MemeLightboxViewer({required this.imageUrl});
-
-  final String imageUrl;
-
-  @override
-  Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            GestureDetector(
-              onTap: () => Navigator.of(context).pop(),
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 4.5,
-                child: Center(
-                  child: Image.network(imageUrl, fit: BoxFit.contain),
-                ),
-              ),
-            ),
-            Positioned(
-              top: MediaQuery.paddingOf(context).top + 10,
-              right: 16,
-              child: LiquidGlassIconButton(
-                icon: CupertinoIcons.xmark,
-                size: 38,
-                iconSize: 18,
-                iconColor: Colors.white,
-                tintColor: Colors.black.withValues(alpha: 0.4),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // =============================================================================
 // Quick One-Line Reply Sheet (😊 52dmeme.com Sticker Packs + 🚀 13 Art Presets)
 // =============================================================================
 
 class _QuickOneLineReplySheet extends ConsumerStatefulWidget {
-  const _QuickOneLineReplySheet({
-    required this.postId,
-    this.initialPanel = 0,
-  });
+  const _QuickOneLineReplySheet({required this.postId, this.initialPanel = 0});
 
   final int postId;
   final int initialPanel;
@@ -1181,9 +1173,7 @@ class _QuickOneLineReplySheetState
                 Expanded(
                   child: TextField(
                     controller: _ctrl,
-                    decoration: const InputDecoration(
-                      hintText: '一句回应，12 字以内',
-                    ),
+                    decoration: const InputDecoration(hintText: '一句回应，12 字以内'),
                     onSubmitted: _send,
                   ),
                 ),
@@ -1459,8 +1449,9 @@ class _QuickCommentsSheetState extends ConsumerState<_QuickCommentsSheet> {
                             width: 38,
                             height: 38,
                             decoration: BoxDecoration(
-                              color:
-                                  _showEmojiBoard ? p.primarySoft : p.surface2,
+                              color: _showEmojiBoard
+                                  ? p.primarySoft
+                                  : p.surface2,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Icon(
@@ -1488,8 +1479,10 @@ class _QuickCommentsSheetState extends ConsumerState<_QuickCommentsSheet> {
                           ),
                           borderRadius: BorderRadius.circular(12),
                           onPressed: _sendComment,
-                          child:
-                              const Text('发送', style: TextStyle(fontSize: 14)),
+                          child: const Text(
+                            '发送',
+                            style: TextStyle(fontSize: 14),
+                          ),
                         ),
                       ],
                     ),
@@ -1559,6 +1552,7 @@ class _CleanMasonryGrid extends StatelessWidget {
   const _CleanMasonryGrid({
     required this.posts,
     required this.revealedIds,
+    required this.blurSensitive,
     required this.onTapPost,
     required this.onRevealSpoiler,
     required this.onToggleLike,
@@ -1567,6 +1561,7 @@ class _CleanMasonryGrid extends StatelessWidget {
 
   final List<MemePost> posts;
   final Set<int> revealedIds;
+  final bool blurSensitive;
   final ValueChanged<MemePost> onTapPost;
   final ValueChanged<int> onRevealSpoiler;
   final ValueChanged<MemePost> onToggleLike;
@@ -1603,7 +1598,10 @@ class _CleanMasonryGrid extends StatelessWidget {
               for (final post in left) ...[
                 _CompactGridCard(
                   post: post,
-                  spoilerRevealed: revealedIds.contains(post.id),
+                  isBlurred:
+                      blurSensitive &&
+                      post.isSensitive &&
+                      !revealedIds.contains(post.id),
                   onTap: () => onTapPost(post),
                   onRevealSpoiler: () => onRevealSpoiler(post.id),
                   onToggleLike: () => onToggleLike(post),
@@ -1621,7 +1619,10 @@ class _CleanMasonryGrid extends StatelessWidget {
               for (final post in right) ...[
                 _CompactGridCard(
                   post: post,
-                  spoilerRevealed: revealedIds.contains(post.id),
+                  isBlurred:
+                      blurSensitive &&
+                      post.isSensitive &&
+                      !revealedIds.contains(post.id),
                   onTap: () => onTapPost(post),
                   onRevealSpoiler: () => onRevealSpoiler(post.id),
                   onToggleLike: () => onToggleLike(post),
@@ -1640,7 +1641,7 @@ class _CleanMasonryGrid extends StatelessWidget {
 class _CompactGridCard extends StatelessWidget {
   const _CompactGridCard({
     required this.post,
-    required this.spoilerRevealed,
+    required this.isBlurred,
     required this.onTap,
     required this.onRevealSpoiler,
     required this.onToggleLike,
@@ -1648,7 +1649,7 @@ class _CompactGridCard extends StatelessWidget {
   });
 
   final MemePost post;
-  final bool spoilerRevealed;
+  final bool isBlurred;
   final VoidCallback onTap;
   final VoidCallback onRevealSpoiler;
   final VoidCallback onToggleLike;
@@ -1657,14 +1658,10 @@ class _CompactGridCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final imgUrl = post.imageUrl?.isNotEmpty == true
-        ? post.imageUrl
-        : post.images.firstOrNull?.url;
-    final hasImage = imgUrl != null && imgUrl.isNotEmpty;
+    final image = post.viewableImages.firstOrNull;
     final rawRatio = (post.width > 0 && post.height > 0)
         ? post.width / post.height
         : 4 / 3;
-    final isBlurred = post.spoiler && !spoilerRevealed;
     final caption = post.title.trim().isNotEmpty
         ? post.title.trim()
         : post.text.trim();
@@ -1681,15 +1678,25 @@ class _CompactGridCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (hasImage)
-              MemeArtworkBox(
-                imageUrl: imgUrl,
-                title: post.title,
+            if (image != null)
+              AspectRatio(
                 aspectRatio: rawRatio.clamp(0.65, 1.55),
-                borderRadius: BorderRadius.zero,
-                blurred: isBlurred,
-                blurLabel: '剧透 · 点击查看',
-                onRevealBlur: onRevealSpoiler,
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: isBlurred ? 18 : 0,
+                    sigmaY: isBlurred ? 18 : 0,
+                  ),
+                  child: JinhuanMediaImage(
+                    sources: [
+                      image.thumbnail,
+                      post.thumbnail,
+                      image.url,
+                      post.imageUrl,
+                    ],
+                    fit: BoxFit.cover,
+                    allowHtml: !isBlurred,
+                  ),
+                ),
               )
             else
               Container(

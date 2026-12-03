@@ -209,9 +209,10 @@ class JinhuanUser {
       name: (json['name'] ?? json['nick'] ?? json['username'] ?? '摸鱼友')
           .toString(),
       avatar: json['avatar']?.toString(),
-      trustLevel: (json['trust_level'] ?? json['trustLevel'] ?? 1) is num
-          ? ((json['trust_level'] ?? json['trustLevel']) as num).toInt()
-          : 1,
+      trustLevel: switch (json['trust_level'] ?? json['trustLevel']) {
+        final num value => value.toInt(),
+        _ => 1,
+      },
       isAdmin: json['is_admin'] == true || json['isAdmin'] == true,
       coins: (json['coins'] as num?)?.toInt() ?? 0,
       bio: (json['bio'] ?? '').toString(),

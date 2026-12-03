@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
+import '../../core/storage/app_preferences.dart';
 import '../models/gallery_model.dart';
 import 'session_repository.dart';
 
@@ -18,6 +19,7 @@ class GalleryState {
     this.searchQuery = '',
     this.sortMode = GallerySortMode.newest,
     this.onlyUnseen = false,
+    this.textFilter,
     this.isMasonry = true,
     this.isLoading = false,
     this.isLoadingMore = false,
@@ -36,6 +38,7 @@ class GalleryState {
   final String searchQuery;
   final GallerySortMode sortMode;
   final bool onlyUnseen;
+  final String? textFilter;
   final bool isMasonry;
   final bool isLoading;
   final bool isLoadingMore;
@@ -61,9 +64,6 @@ class GalleryState {
       list = list
           .where((p) => p.favFolderIds.contains(selectedFolderId))
           .toList();
-    }
-    if (selectedSeries != null && selectedSeries!.isNotEmpty) {
-      list = list.where((p) => p.series == selectedSeries).toList();
     }
     if (onlyUnseen) {
       list = list.where((p) => !p.seen).toList();
@@ -93,6 +93,8 @@ class GalleryState {
     String? searchQuery,
     GallerySortMode? sortMode,
     bool? onlyUnseen,
+    String? textFilter,
+    bool clearTextFilter = false,
     bool? isMasonry,
     bool? isLoading,
     bool? isLoadingMore,
@@ -116,6 +118,7 @@ class GalleryState {
       searchQuery: searchQuery ?? this.searchQuery,
       sortMode: sortMode ?? this.sortMode,
       onlyUnseen: onlyUnseen ?? this.onlyUnseen,
+      textFilter: clearTextFilter ? null : textFilter ?? this.textFilter,
       isMasonry: isMasonry ?? this.isMasonry,
       isLoading: isLoading ?? this.isLoading,
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
@@ -129,10 +132,45 @@ class GalleryState {
 class GalleryNotifier extends Notifier<GalleryState> {
   static const int _pageSize = 30;
   bool? _lastLoggedIn;
+  int _requestId = 0;
+  final _guestSeen = <int>{};
+  final _seenWrites = <int, Future<void>>{};
+
+  Future<List<MemePost>> _loadPosts(JinhuanApiClient api, int offset) async {
+    final loggedIn = ref.read(sessionProvider).isLoggedIn;
+    final filters = state;
+    if (filters.onlyUnseen && loggedIn) {
+      await Future.wait(_seenWrites.values.toList());
+    }
+    return api.getPosts(
+      sort: filters.sortMode == GallerySortMode.hot ? 'hot' : 'new',
+      limit: _pageSize,
+      offset: offset,
+      query: filters.searchQuery.trim(),
+      tag: filters.selectedTag,
+      day: filters.selectedDay,
+      series: filters.selectedSeries,
+      featured: filters.sortMode == GallerySortMode.featured,
+      unseen: filters.onlyUnseen,
+      text: filters.textFilter,
+      nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
+      guestSeen: !loggedIn && filters.onlyUnseen ? _guestSeen : const {},
+    );
+  }
 
   @override
   GalleryState build() {
     final isLoggedIn = ref.watch(sessionProvider.select((s) => s.isLoggedIn));
+    ref.listen(
+      appPreferencesProvider.select(
+        (prefs) => (prefs.loaded, prefs.galleryContentMode),
+      ),
+      (previous, next) {
+        if (previous?.$1 == false && next.$1 && previous?.$2 != next.$2) {
+          refresh();
+        }
+      },
+    );
     if (_lastLoggedIn != isLoggedIn) {
       _lastLoggedIn = isLoggedIn;
       Future<void>.microtask(refresh);
@@ -141,42 +179,41 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   Future<void> refresh() async {
-    state = state.copyWith(isLoading: true, clearError: true);
+    final requestId = ++_requestId;
+    state = state.copyWith(
+      isLoading: true,
+      isLoadingMore: false,
+      clearError: true,
+    );
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      final sort = state.sortMode == GallerySortMode.hot ? 'hot' : 'new';
       final results = await Future.wait<dynamic>([
-        api.getPosts(
-          sort: sort,
-          limit: _pageSize,
-          offset: 0,
-          query: state.searchQuery.trim().isEmpty
-              ? null
-              : state.searchQuery.trim(),
-          tag: state.selectedTag,
-          day: state.selectedDay,
-          featured: state.sortMode == GallerySortMode.featured,
-        ),
-        api.getDays().catchError((_) => const <DaySummary>[]),
+        _loadPosts(api, 0),
+        api
+            .getDays(
+              nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
+            )
+            .catchError((_) => const <DaySummary>[]),
         ref.read(sessionProvider).isLoggedIn
             ? api.getFolders().catchError((_) => const <MemeFolder>[])
             : Future.value(const <MemeFolder>[]),
       ]);
-      if (!ref.mounted) return;
+      if (!ref.mounted || requestId != _requestId) return;
       final items = results[0] as List<MemePost>;
       final days = results[1] as List<DaySummary>;
       final folders = results[2] as List<MemeFolder>;
       state = state.copyWith(
         posts: items,
-        days: days.isNotEmpty ? days : state.days,
+        days: days,
         folders: folders,
         isLoading: false,
         hasMore: items.length >= _pageSize,
         clearError: true,
       );
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || requestId != _requestId) return;
       state = state.copyWith(
+        posts: const [],
         isLoading: false,
         errorMessage: e is JinhuanApiException ? e.message : '加载图廊失败，请下拉重试',
       );
@@ -186,21 +223,14 @@ class GalleryNotifier extends Notifier<GalleryState> {
   Future<void> loadMore() async {
     if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
     state = state.copyWith(isLoadingMore: true);
+    final requestId = _requestId;
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      final sort = state.sortMode == GallerySortMode.hot ? 'hot' : 'new';
-      final more = await api.getPosts(
-        sort: sort,
-        limit: _pageSize,
-        offset: state.posts.length,
-        query: state.searchQuery.trim().isEmpty
-            ? null
-            : state.searchQuery.trim(),
-        tag: state.selectedTag,
-        day: state.selectedDay,
-        featured: state.sortMode == GallerySortMode.featured,
-      );
-      if (!ref.mounted) return;
+      final offset = state.onlyUnseen
+          ? state.posts.where((post) => !post.seen).length
+          : state.posts.length;
+      final more = await _loadPosts(api, offset);
+      if (!ref.mounted || requestId != _requestId) return;
       final existingIds = state.posts.map((p) => p.id).toSet();
       final merged = [
         ...state.posts,
@@ -212,7 +242,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
         hasMore: more.length >= _pageSize,
       );
     } catch (_) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || requestId != _requestId) return;
       state = state.copyWith(isLoadingMore: false);
     }
   }
@@ -235,6 +265,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
     state = series == null || series == state.selectedSeries
         ? state.copyWith(clearSeries: true)
         : state.copyWith(selectedSeries: series);
+    refresh();
   }
 
   void selectFolder(int? folderId) {
@@ -249,13 +280,38 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   void setSortMode(GallerySortMode mode) {
-    if (state.sortMode == mode) return;
-    state = state.copyWith(sortMode: mode);
+    if (state.sortMode == mode && state.selectedDay == null) return;
+    state = state.copyWith(sortMode: mode, clearDay: true);
     refresh();
   }
 
   void toggleOnlyUnseen() {
     state = state.copyWith(onlyUnseen: !state.onlyUnseen);
+    refresh();
+  }
+
+  Future<void> applyFilters({
+    required Set<String> tags,
+    required bool onlyUnseen,
+    required String? text,
+    GalleryContentMode? contentMode,
+  }) async {
+    state = state.copyWith(
+      selectedTag: tags.join(','),
+      clearTag: tags.isEmpty,
+      onlyUnseen: onlyUnseen,
+      textFilter: text,
+      clearTextFilter: text == null,
+    );
+    final prefs = ref.read(appPreferencesProvider);
+    final saveContentMode =
+        contentMode != null && contentMode != prefs.galleryContentMode
+        ? ref
+              .read(appPreferencesProvider.notifier)
+              .setGalleryContentMode(contentMode)
+        : null;
+    await refresh();
+    await saveContentMode;
   }
 
   void toggleLayout() {
@@ -270,6 +326,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
       clearFolder: true,
       searchQuery: '',
       onlyUnseen: false,
+      clearTextFilter: true,
       sortMode: GallerySortMode.newest,
     );
     refresh();
@@ -282,12 +339,36 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   void markSeen(int postId) {
+    if (state.postById(postId)?.seen == true ||
+        _seenWrites.containsKey(postId)) {
+      return;
+    }
+    final session = ref.read(sessionProvider);
     _updatePost(postId, (p) => p.copyWith(seen: true));
+    if (!session.isLoggedIn) {
+      _guestSeen.add(postId);
+      return;
+    }
+    _seenWrites[postId] = _saveSeen(postId, session.currentUser.id);
+  }
+
+  Future<void> _saveSeen(int postId, int userId) async {
+    try {
+      await ref.read(jinhuanApiClientProvider).markPostSeen(postId);
+    } catch (_) {
+      if (ref.mounted && ref.read(sessionProvider).currentUser.id == userId) {
+        _updatePost(postId, (p) => p.copyWith(seen: false));
+      }
+    } finally {
+      _seenWrites.remove(postId);
+    }
   }
 
   Future<void> loadComments(int postId) async {
     try {
-      final comments = await ref.read(jinhuanApiClientProvider).getComments(postId);
+      final comments = await ref
+          .read(jinhuanApiClientProvider)
+          .getComments(postId);
       if (!ref.mounted) return;
       _updatePost(postId, (p) => p.copyWith(comments: comments));
     } catch (_) {}
@@ -305,7 +386,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
       ),
     );
     try {
-      final updated = await ref.read(jinhuanApiClientProvider).toggleLike(postId);
+      final updated = await ref
+          .read(jinhuanApiClientProvider)
+          .toggleLike(postId);
       if (updated != null && ref.mounted) {
         _replacePost(updated);
       }
@@ -363,7 +446,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
   Future<void> toggleOneLineAgree(int postId, String replyId) async {
     final post = state.postById(postId);
     if (post == null) return;
-    final target = post.oneLineReplies.where((r) => r.id == replyId).firstOrNull;
+    final target = post.oneLineReplies
+        .where((r) => r.id == replyId)
+        .firstOrNull;
     if (target == null) return;
     await addOneLineReply(postId, target.text);
   }
@@ -379,11 +464,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
     final body = rawBody.trim();
     if (body.isEmpty) return;
     try {
-      final comment = await ref.read(jinhuanApiClientProvider).addComment(
-            postId,
-            body,
-            replyTo: replyTo?.id ?? replyToId,
-          );
+      final comment = await ref
+          .read(jinhuanApiClientProvider)
+          .addComment(postId, body, replyTo: replyTo?.id ?? replyToId);
       if (comment != null && ref.mounted) {
         _updatePost(
           postId,
@@ -439,7 +522,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
       final effectiveKind = (imageUrl != null && imageUrl.trim().isNotEmpty)
           ? kind
           : 'text';
-      final id = await ref.read(jinhuanApiClientProvider).createPost(
+      final id = await ref
+          .read(jinhuanApiClientProvider)
+          .createPost(
             kind: effectiveKind,
             title: title.trim(),
             content: text.trim(),
@@ -466,12 +551,16 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   void _updatePost(int postId, MemePost Function(MemePost) transform) {
-    final next = state.posts.map((p) => p.id == postId ? transform(p) : p).toList();
+    final next = state.posts
+        .map((p) => p.id == postId ? transform(p) : p)
+        .toList();
     state = state.copyWith(posts: next);
   }
 
   void _replacePost(MemePost updated) {
-    final next = state.posts.map((p) => p.id == updated.id ? updated : p).toList();
+    final next = state.posts
+        .map((p) => p.id == updated.id ? updated : p)
+        .toList();
     state = state.copyWith(posts: next);
   }
 }

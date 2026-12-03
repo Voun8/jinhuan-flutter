@@ -6,6 +6,7 @@ import '../../data/models/gallery_model.dart';
 import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../storage/app_preferences.dart';
+import 'chat_realtime_client.dart';
 
 class JinhuanApiException implements Exception {
   const JinhuanApiException({
@@ -31,11 +32,8 @@ class JinhuanApiException implements Exception {
 }
 
 class JinhuanApiClient {
-  JinhuanApiClient({
-    required this.baseUrl,
-    this.sessionCookie,
-    Dio? dio,
-  }) : _dio = dio ?? Dio() {
+  JinhuanApiClient({required this.baseUrl, this.sessionCookie, Dio? dio})
+    : _dio = dio ?? Dio() {
     _dio.options = BaseOptions(
       baseUrl: baseUrl,
       connectTimeout: const Duration(seconds: 12),
@@ -52,10 +50,9 @@ class JinhuanApiClient {
               ? '${uri.scheme}://${uri.authority}'
               : baseUrl;
 
-          final cookie = sessionCookie;
-          if (cookie != null && cookie.isNotEmpty) {
-            options.headers['Cookie'] =
-                cookie.contains('=') ? cookie : 'sid=$cookie';
+          final cookie = _cookieHeader;
+          if (cookie != null) {
+            options.headers['Cookie'] = cookie;
           }
 
           final method = options.method.toUpperCase();
@@ -78,6 +75,12 @@ class JinhuanApiClient {
   final String? sessionCookie;
   final Dio _dio;
 
+  String? get _cookieHeader {
+    final cookie = sessionCookie;
+    if (cookie == null || cookie.isEmpty) return null;
+    return cookie.contains('=') ? cookie : 'sid=$cookie';
+  }
+
   String get serverOrigin {
     final uri = Uri.tryParse(baseUrl);
     if (uri != null && uri.hasScheme && uri.hasAuthority) {
@@ -91,9 +94,8 @@ class JinhuanApiClient {
       'next': next,
       if (invite != null && invite.isNotEmpty) 'invite': invite,
     };
-    return Uri.parse('$serverOrigin/auth/login').replace(
-      queryParameters: query,
-    );
+    return Uri.parse('$serverOrigin/auth/login')
+        .replace(queryParameters: query);
   }
 
   Uri buildGoogleOAuthUrl({String next = '/', String? invite}) {
@@ -101,9 +103,8 @@ class JinhuanApiClient {
       'next': next,
       if (invite != null && invite.isNotEmpty) 'invite': invite,
     };
-    return Uri.parse('$serverOrigin/auth/google/start').replace(
-      queryParameters: query,
-    );
+    return Uri.parse('$serverOrigin/auth/google/start')
+        .replace(queryParameters: query);
   }
 
   Uri buildGitHubOAuthUrl({String next = '/', String? invite}) {
@@ -111,9 +112,8 @@ class JinhuanApiClient {
       'next': next,
       if (invite != null && invite.isNotEmpty) 'invite': invite,
     };
-    return Uri.parse('$serverOrigin/auth/github/start').replace(
-      queryParameters: query,
-    );
+    return Uri.parse('$serverOrigin/auth/github/start')
+        .replace(queryParameters: query);
   }
 
   Future<AuthConfig> getAuthConfig() async {
@@ -161,11 +161,7 @@ class JinhuanApiClient {
   }) async {
     final res = await _dio.post<dynamic>(
       '/api/auth/password-login',
-      data: {
-        'login': login.trim(),
-        'password': password,
-        'next': next,
-      },
+      data: {'login': login.trim(), 'password': password, 'next': next},
     );
     if ((res.statusCode ?? 500) >= 400) {
       throw _errorFromResponse(res);
@@ -271,10 +267,7 @@ class JinhuanApiClient {
   }) async {
     final res = await _dio.post<dynamic>(
       '/api/auth/reset/confirm',
-      data: {
-        'token': token.trim().toLowerCase(),
-        'password': password,
-      },
+      data: {'token': token.trim().toLowerCase(), 'password': password},
     );
     if ((res.statusCode ?? 500) >= 400) {
       throw _errorFromResponse(res);
@@ -347,20 +340,35 @@ class JinhuanApiClient {
     String? query,
     String? tag,
     String? day,
+    String? series,
     bool featured = false,
+    bool unseen = false,
+    String? text,
+    String? nsfw,
+    Set<int> guestSeen = const {},
   }) async {
-    final data = await _getJson(
-      '/api/memes',
-      queryParameters: {
-        'sort': sort,
-        'limit': limit,
-        'offset': offset,
-        if (query != null && query.isNotEmpty) 'q': query,
-        if (tag != null && tag.isNotEmpty) 'tag': tag,
-        if (day != null && day.isNotEmpty) 'day': day,
-        if (featured) 'featured': 1,
-      },
-    );
+    final filters = {
+      'sort': sort,
+      'limit': limit,
+      'offset': offset,
+      if (query != null && query.isNotEmpty) 'q': query,
+      if (tag != null && tag.isNotEmpty) 'tag': tag,
+      if (day != null && day.isNotEmpty) 'day': day,
+      'series': ?series,
+      if (featured) 'featured': 1,
+      if (unseen) 'unseen': 1,
+      'text': ?text,
+      'nsfw': ?nsfw,
+    };
+    final data = guestSeen.isEmpty
+        ? await _getJson('/api/memes', queryParameters: filters)
+        : _unwrapJson(
+            await _dio.post<dynamic>(
+              '/api/browse/memes',
+              queryParameters: filters,
+              data: {'seen': guestSeen.toList()},
+            ),
+          );
     final raw = data['items'];
     if (raw is List) {
       return raw
@@ -371,8 +379,19 @@ class JinhuanApiClient {
     return const [];
   }
 
-  Future<List<DaySummary>> getDays() async {
-    final data = await _getJson('/api/days');
+  Future<void> markPostSeen(int postId) async {
+    final data = await _postJson('/api/views', {
+      'visits': [
+        {'id': postId, 'at': DateTime.now().millisecondsSinceEpoch ~/ 1000},
+      ],
+    });
+    if (data['recorded'] != true) {
+      throw const JinhuanApiException(message: '已看记录尚未同步');
+    }
+  }
+
+  Future<List<DaySummary>> getDays({String? nsfw}) async {
+    final data = await _getJson('/api/days', queryParameters: {'nsfw': ?nsfw});
     final raw = data['days'];
     if (raw is List) {
       return raw
@@ -382,6 +401,24 @@ class JinhuanApiClient {
     }
     return const [];
   }
+
+  Future<List<String>> getGalleryTags({String? nsfw}) async {
+    final data = await _getJson('/api/tags', queryParameters: {'nsfw': ?nsfw});
+    return (data['tags'] as List)
+        .whereType<Map<String, dynamic>>()
+        .map((row) => row['tag'])
+        .whereType<String>()
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> getGroupActivity(
+    int groupId, {
+    required String period,
+    required String metric,
+  }) => _getJson(
+    '/api/chat/groups/$groupId/activity-stats',
+    queryParameters: {'period': period, 'metric': metric},
+  );
 
   Future<Map<String, dynamic>> getGalleryFeed({
     String view = 'unread',
@@ -484,23 +521,14 @@ class JinhuanApiClient {
   }
 
   Future<void> toggleFavorite(int memeId, {int? folderId}) async {
-    await _postJson('/api/memes/$memeId/fav', {
-      'folder_id': ?folderId,
-    });
+    await _postJson('/api/memes/$memeId/fav', {'folder_id': ?folderId});
   }
 
   // ==================== Chat & DM APIs ====================
 
   Future<List<ChatGroup>> getChatGroups() async {
     final data = await _getJson('/api/chat/groups');
-    final raw = data['groups'];
-    if (raw is List) {
-      return raw
-          .whereType<Map<String, dynamic>>()
-          .map(ChatGroup.fromJson)
-          .toList();
-    }
-    return const [];
+    return ChatGroup.listFromJson(data['groups']);
   }
 
   Future<ChatMessagesPage> getGroupMessagesPage(
@@ -521,18 +549,58 @@ class JinhuanApiClient {
         'include_total': includeTotal ? 1 : 0,
       },
     );
-    final raw = data['items'];
-    final items = raw is List
-        ? raw
-            .whereType<Map<String, dynamic>>()
-            .map(ChatMessage.fromJson)
-            .toList()
-        : const <ChatMessage>[];
+    final cursor = data['realtime_cursor'];
+    final generation = data['realtime_generation'];
     return ChatMessagesPage(
-      items: items,
+      items: ChatMessage.listFromJson(data['items']),
+      changed: ChatMessage.listFromJson(data['changed']),
       more: data['more'] == true,
       moreAfter: data['more_after'] == true,
       total: (data['total'] as num?)?.toInt() ?? 0,
+      lastRead: (data['last_read'] as num?)?.toInt(),
+      now: (data['now'] as num?)?.toInt(),
+      realtimeCursor:
+          cursor is int && cursor >= 0 && data['realtime_mode'] != 'shadow'
+          ? (
+              cursor: cursor,
+              generation: generation is String ? generation : null,
+            )
+          : null,
+    );
+  }
+
+  Uri get _chatSocketUri {
+    final origin = Uri.parse(serverOrigin);
+    return origin.replace(
+      scheme: origin.scheme == 'https' ? 'wss' : 'ws',
+      path: '/api/chat/ws',
+    );
+  }
+
+  Map<String, String> get _chatSocketHeaders => {
+    'Origin': serverOrigin,
+    'Cookie': ?_cookieHeader,
+  };
+
+  Stream<List<ChatGroup>> watchGroupsRealtime() =>
+      watchChatInbox(uri: _chatSocketUri, headers: _chatSocketHeaders);
+
+  Stream<ChatRealtimeUpdate> watchGroupRealtime(
+    int groupId,
+    ChatRealtimeCursor position,
+  ) {
+    return watchChatGroup(
+      uri: _chatSocketUri,
+      headers: _chatSocketHeaders,
+      groupId: groupId,
+      position: position,
+      fetchMessages: (ids, generation) async {
+        final data = await _getJson(
+          '/api/chat/groups/$groupId/realtime-messages',
+          queryParameters: {'ids': ids.join(','), 'generation': generation},
+        );
+        return ChatMessage.listFromJson(data['items']);
+      },
     );
   }
 
@@ -554,9 +622,16 @@ class JinhuanApiClient {
     return page.items;
   }
 
-  Future<void> markGroupRead(int groupId, int messageId) async {
+  Future<void> markGroupRead(
+    int groupId,
+    int messageId, {
+    int? readerId,
+  }) async {
     if (messageId <= 0) return;
-    await _postJson('/api/chat/groups/$groupId/read', {'id': messageId});
+    await _postJson('/api/chat/groups/$groupId/read', {
+      'id': messageId,
+      'reader_id': ?readerId,
+    });
   }
 
   Future<ChatMessage?> sendGroupMessage(
@@ -622,7 +697,10 @@ class JinhuanApiClient {
   }
 
   Future<Map<String, dynamic>> claimCoin52RedPacket(int msgId) async {
-    return _postJson('/api/chat/messages/$msgId/redpack/coin52-claim', const {});
+    return _postJson(
+      '/api/chat/messages/$msgId/redpack/coin52-claim',
+      const {},
+    );
   }
 
   Future<Map<String, dynamic>> openNativeRedPacket(
@@ -653,10 +731,7 @@ class JinhuanApiClient {
   }) async {
     final data = await _getJson(
       '/api/dm/threads/$threadId/messages',
-      queryParameters: {
-        'after': ?after,
-        'since': ?since,
-      },
+      queryParameters: {'after': ?after, 'since': ?since},
     );
     final raw = data['messages'];
     if (raw is List) {
@@ -827,9 +902,10 @@ class JinhuanApiClient {
 }
 
 final jinhuanApiClientProvider = Provider<JinhuanApiClient>((ref) {
-  final prefs = ref.watch(appPreferencesProvider);
-  return JinhuanApiClient(
-    baseUrl: prefs.mainServerUrl,
-    sessionCookie: prefs.sessionCookie,
+  final config = ref.watch(
+    appPreferencesProvider.select(
+      (prefs) => (url: prefs.mainServerUrl, cookie: prefs.sessionCookie),
+    ),
   );
+  return JinhuanApiClient(baseUrl: config.url, sessionCookie: config.cookie);
 });

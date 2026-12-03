@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../core/theme/jinhuan_colors.dart';
 import '../../core/theme/jinhuan_theme.dart';
@@ -11,12 +14,16 @@ import '../../core/widgets/bubble_skin_box.dart';
 import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
-import '../../core/widgets/meme_artwork_card.dart';
+import '../../core/network/jinhuan_api_client.dart';
+import '../../core/widgets/jinhuan_emoji_picker.dart';
+import '../../core/widgets/jinhuan_image_viewer.dart';
 import '../../core/widgets/red_packet_card.dart';
 import '../../data/models/chat_model.dart';
+import '../../data/models/gallery_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
 import 'chat_formatters.dart';
+import 'chat_rank_sheet.dart';
 import 'red_packet_widgets.dart';
 
 /// Saved viewport anchor pushed before jumping to a quoted message or unread anchor.
@@ -34,10 +41,7 @@ class _JumpBackAnchor {
 
 /// Full-featured Jinhuan Group Chat Room screen.
 class ChatRoomScreen extends ConsumerStatefulWidget {
-  const ChatRoomScreen({
-    super.key,
-    required this.groupId,
-  });
+  const ChatRoomScreen({super.key, required this.groupId});
 
   final int groupId;
 
@@ -51,60 +55,63 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   final _scrollController = ScrollController();
   final _historyScrollController = ScrollController();
 
-  final Map<int, GlobalKey> _msgKeys = {};
-  final Map<int, GlobalKey> _historyMsgKeys = {};
+  final _messageList = ListController();
+  final Map<int, GlobalKey> _messageRows = {};
+  final _historyList = ListController();
   final List<_JumpBackAnchor> _backStack = [];
   final Set<int> _quickRepeatingIds = {};
 
   ChatMessage? _replyTarget;
   bool _showStickerDrawer = false;
   bool _noticeDismissed = false;
-  int _lastKnownMsgCount = 0;
+  int? _lastMessageId;
+  bool _lastWindowHadMore = false;
+  bool _positioning = false;
 
   // Initial unread positioning & pagination flags
   bool _initialPositioned = false;
   bool _loadingOlder = false;
   bool _loadingNewer = false;
   bool _isNearBottom = true;
-  int _initialUnreadCount = 0;
-  int? _unreadDividerMsgId;
 
   // Quote jump highlight & history overlay (`?around=<id>`, matching web `historyView`)
   int? _highlightedMsgId;
   Timer? _highlightTimer;
   Timer? _readReportTimer;
+  Timer? _latestPoll;
+  late final AppLifecycleListener _appLifecycle;
+  StreamSubscription<bool>? _liveUpdates;
+  int? _liveWindow;
+  int _liveFailures = 0;
+  DateTime? _liveRetryAt;
   List<ChatMessage>? _historyMessages;
   bool _historyLoading = false;
   String? _historyError;
   int? _historyTargetId;
 
-  static const _quickEmojis = ['👍', '😂', '🔥', '❤️', '🎉', '☕', '🧧', '👀'];
-  static const _moreEmojis = [
-    '👍', '😂', '🤣', '🔥', '❤️', '🎉', '☕', '🧧',
-    '👀', '🐟', '🐱', '🌸', '✨', '🫡', '💀', '🙏',
-  ];
-  static const _boostPresets = [
-    '含梗量 100%，建议直接收录图廊 🔥',
-    '神发言 +1，带薪摸鱼天花板 🐟',
-    '今日最佳，笑到工位都在抖 😂',
-    '站长看了直呼内行 ✨',
-  ];
-
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onMainScroll);
+    _appLifecycle = AppLifecycleListener(
+      onInactive: _reportVisibleRead,
+      onHide: _stopLiveUpdates,
+      onResume: () {
+        _liveRetryAt = null;
+        _syncLiveMessages();
+        _scheduleReadReport();
+      },
+    );
+    _latestPoll = Timer.periodic(const Duration(seconds: 3), (_) {
+      _syncLiveMessages();
+      _scheduleReadReport();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      final group = ref
-          .read(chatProvider)
-          .groups
-          .where((g) => g.id == widget.groupId)
-          .firstOrNull;
-      _initialUnreadCount = group?.unread ?? 0;
-
-      await ref.read(chatProvider.notifier).selectGroup(widget.groupId);
-      if (!mounted) return;
+      final page = await ref
+          .read(chatProvider.notifier)
+          .selectGroup(widget.groupId);
+      if (!mounted || page == null) return;
       await _positionOnInitialLoad();
     });
   }
@@ -114,64 +121,111 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     _scrollController.removeListener(_onMainScroll);
     _highlightTimer?.cancel();
     _readReportTimer?.cancel();
+    _latestPoll?.cancel();
+    _appLifecycle.dispose();
+    _stopLiveUpdates();
     _inputController.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
     _historyScrollController.dispose();
+    _messageList.dispose();
+    _historyList.dispose();
     super.dispose();
   }
 
-  GlobalKey _keyForMessage(int id, {bool history = false}) {
-    final map = history ? _historyMsgKeys : _msgKeys;
-    return map.putIfAbsent(id, () => GlobalKey(debugLabel: 'msg_${history ? 'h' : 'm'}_$id'));
+  void _stopLiveUpdates() {
+    final updates = _liveUpdates;
+    _liveUpdates = null;
+    unawaited(updates?.cancel());
+  }
+
+  void _liveDisconnected() {
+    _stopLiveUpdates();
+    final delays = [1, 2, 4, 8, 16, 30];
+    _liveRetryAt = DateTime.now().add(Duration(seconds: delays[_liveFailures]));
+    if (_liveFailures < delays.length - 1) _liveFailures++;
+    _syncLiveMessages();
+  }
+
+  void _syncLiveMessages({bool poll = true}) {
+    if (!mounted ||
+        !_initialPositioned ||
+        _positioning ||
+        _loadingNewer ||
+        !ref.read(sessionProvider).isLoggedIn) {
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null &&
+        lifecycle != AppLifecycleState.resumed &&
+        lifecycle != AppLifecycleState.inactive) {
+      return;
+    }
+    final chat = ref.read(chatProvider.notifier);
+    final window = chat.groupWindowVersion(widget.groupId);
+    if (window == null) return;
+    if (window != _liveWindow) {
+      _stopLiveUpdates();
+      _liveWindow = window;
+      _liveRetryAt = null;
+      _liveFailures = 0;
+    }
+    if (_liveUpdates != null) return;
+    final retryAt = _liveRetryAt;
+    if (retryAt == null || !DateTime.now().isBefore(retryAt)) {
+      final stream = chat.watchGroupRealtime(widget.groupId);
+      if (stream != null) {
+        _liveUpdates = stream.listen(
+          (ready) {
+            if (ready) _liveFailures = 0;
+          },
+          onDone: _liveDisconnected,
+          onError: (Object error) => _liveDisconnected(),
+          cancelOnError: true,
+        );
+        return;
+      }
+    }
+    if (poll) unawaited(_loadNewerMessages(poll: true));
+  }
+
+  int? _firstUnread(List<ChatMessage> messages, ChatGroup? group) {
+    if (group == null || group.unread <= 0 || messages.isEmpty) return null;
+    final after = group.lastRead;
+    if (after > 0 &&
+        messages.first.id > after &&
+        ref.read(chatProvider).hasMoreOlder(widget.groupId)) {
+      return null;
+    }
+    return messages
+        .where((m) => m.id > after && m.countsAsUnread)
+        .firstOrNull
+        ?.id;
   }
 
   Future<void> _positionOnInitialLoad() async {
-    if (_initialPositioned || !mounted) return;
-    final chatState = ref.read(chatProvider);
-    final messages = chatState.messagesForGroup(widget.groupId);
-    if (messages.isEmpty) {
-      _initialPositioned = true;
-      return;
-    }
-
-    final unreadAfter = chatState.unreadAfterId(widget.groupId);
-    int? firstUnreadId;
-    if (unreadAfter != null && unreadAfter > 0) {
-      final firstUnread = messages
-          .where((m) => m.id > unreadAfter && !m.mine)
-          .firstOrNull;
-      firstUnreadId = firstUnread?.id;
-    }
-
-    setState(() {
-      _unreadDividerMsgId = firstUnreadId;
-      _initialPositioned = true;
-    });
-
-    if (firstUnreadId != null) {
-      // Match 52dmeme.com web: land directly on the first unread message!
-      await _scrollToMessageId(
-        firstUnreadId,
-        messages: messages,
-        controller: _scrollController,
-        keys: _msgKeys,
-        alignment: 0.14,
-        animated: false,
-      );
-      if (mounted) {
-        setState(() {
-          _isNearBottom = _computeNearBottom();
-        });
-      }
-      _scheduleReadReport();
+    final chat = ref.read(chatProvider);
+    final messages = chat.messagesForGroup(widget.groupId);
+    final group = chat.groups.where((g) => g.id == widget.groupId).firstOrNull;
+    _positioning = true;
+    setState(() => _initialPositioned = true);
+    final firstUnread = _firstUnread(messages, group);
+    if (firstUnread != null) {
+      await _scrollToMessageId(firstUnread, alignment: 0.08);
+    } else if (chat.hasMoreNewer(widget.groupId) && messages.isNotEmpty) {
+      await _scrollToMessageId(messages.last.id, alignment: 0.08);
     } else {
-      _scrollToBottom(jump: true);
-      ref.read(chatProvider.notifier).reportGroupRead(
-            widget.groupId,
-            messages.last.id,
-          );
+      await _scrollToBottom(jump: true);
     }
+    _finishPositioning();
+  }
+
+  void _finishPositioning() {
+    if (!mounted) return;
+    _positioning = false;
+    setState(() => _isNearBottom = _computeNearBottom());
+    _scheduleReadReport();
+    _syncLiveMessages(poll: false);
   }
 
   bool _computeNearBottom() {
@@ -181,170 +235,183 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   }
 
   void _onMainScroll() {
-    if (!_scrollController.hasClients || !mounted) return;
-    final pos = _scrollController.position;
-    final nearBottom = pos.maxScrollExtent - pos.pixels < 80;
-    if (nearBottom != _isNearBottom) {
-      setState(() => _isNearBottom = nearBottom);
+    if (!mounted ||
+        !_initialPositioned ||
+        _positioning ||
+        _historyMessages != null ||
+        !_scrollController.hasClients) {
+      return;
     }
+    final pos = _scrollController.position;
+    final nearBottom = _computeNearBottom();
+    if (nearBottom != _isNearBottom) setState(() => _isNearBottom = nearBottom);
 
-    final chatState = ref.read(chatProvider);
-    // Auto-load older messages when approaching top
-    if (pos.pixels < 180 &&
-        !_loadingOlder &&
-        chatState.hasMoreOlder(widget.groupId)) {
+    final chat = ref.read(chatProvider);
+    if (pos.pixels < 180 && chat.hasMoreOlder(widget.groupId)) {
       _loadOlderMessages();
     }
-    // Auto-load newer messages when approaching bottom in an unread/around window
     if (pos.maxScrollExtent - pos.pixels < 180 &&
-        !_loadingNewer &&
-        chatState.hasMoreNewer(widget.groupId)) {
+        chat.hasMoreNewer(widget.groupId)) {
       _loadNewerMessages();
     }
+    _scheduleReadReport();
+  }
 
-    // Report read progress as user reads downward
-    if (nearBottom && !chatState.hasMoreNewer(widget.groupId)) {
-      _scheduleReadReport();
-      // If user scrolled all the way down past a back-stack anchor, clear stale back anchors.
-      if (_backStack.isNotEmpty) {
-        setState(() => _backStack.clear());
-      }
+  (double, double)? _rowGeometry(int messageId) {
+    final box = _messageRows[messageId]?.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    return (
+      RenderAbstractViewport.of(box).getOffsetToReveal(box, 0).offset,
+      box.size.height,
+    );
+  }
+
+  ChatMessage? _visibleMessage({required bool first}) {
+    if (!_messageList.isAttached || !_scrollController.hasClients) return null;
+    final range = _messageList.visibleRange;
+    if (range == null) return null;
+    final chat = ref.read(chatProvider);
+    final messages = chat.messagesForGroup(widget.groupId);
+    final topOffset = chat.hasMoreOlder(widget.groupId) ? 1 : 0;
+    final top = _scrollController.offset;
+    final bottom = top + _scrollController.position.viewportDimension;
+    final low = range.$1.clamp(topOffset, messages.length + topOffset);
+    final high = range.$2.clamp(-1, messages.length + topOffset - 1);
+    for (
+      var index = first ? low : high;
+      index >= low && index <= high;
+      index += first ? 1 : -1
+    ) {
+      final message = messages[index - topOffset];
+      final geometry = _rowGeometry(message.id);
+      if (geometry == null) continue;
+      final (start, height) = geometry;
+      final overlap =
+          (start + height).clamp(top, bottom) - start.clamp(top, bottom);
+      if (overlap >= height.clamp(0.0, 24.0)) return message;
     }
+    return null;
   }
 
   void _scheduleReadReport() {
-    _readReportTimer?.cancel();
-    _readReportTimer = Timer(const Duration(milliseconds: 500), () {
-      if (!mounted) return;
-      final chatState = ref.read(chatProvider);
-      final msgs = chatState.messagesForGroup(widget.groupId);
-      if (msgs.isEmpty) return;
-      if (_computeNearBottom()) {
-        ref.read(chatProvider.notifier).reportGroupRead(
-              widget.groupId,
-              msgs.last.id,
-            );
-      } else {
-        // Estimate the furthest visible message ID by scroll ratio so reading
-        // midway through unread messages still advances `last_read` like web.
-        final pos = _scrollController.position;
-        final ratio = pos.maxScrollExtent <= 0
-            ? 1.0
-            : ((pos.pixels + pos.viewportDimension) /
-                    (pos.maxScrollExtent + pos.viewportDimension))
-                .clamp(0.0, 1.0);
-        final idx = (ratio * (msgs.length - 1)).round().clamp(0, msgs.length - 1);
-        ref.read(chatProvider.notifier).reportGroupRead(
-              widget.groupId,
-              msgs[idx].id,
-            );
-      }
+    _readReportTimer ??= Timer(const Duration(milliseconds: 400), () {
+      _readReportTimer = null;
+      _reportVisibleRead();
     });
+  }
+
+  void _reportVisibleRead({bool leaving = false}) {
+    if (!mounted ||
+        !_initialPositioned ||
+        _positioning ||
+        _historyMessages != null ||
+        (!leaving && ModalRoute.of(context)?.isCurrent != true)) {
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == AppLifecycleState.hidden ||
+        lifecycle == AppLifecycleState.paused) {
+      return;
+    }
+    final visible = _visibleMessage(first: false);
+    if (visible != null) {
+      unawaited(
+        ref
+            .read(chatProvider.notifier)
+            .reportGroupRead(widget.groupId, visible.id),
+      );
+    }
   }
 
   Future<void> _loadOlderMessages() async {
-    if (_loadingOlder) return;
+    if (_loadingOlder || _positioning) return;
     _loadingOlder = true;
-    final prevMaxExtent =
-        _scrollController.hasClients ? _scrollController.position.maxScrollExtent : 0.0;
-    final prevPixels =
-        _scrollController.hasClients ? _scrollController.position.pixels : 0.0;
-    final added = await ref
+    await ref
         .read(chatProvider.notifier)
         .loadOlderGroupMessages(widget.groupId);
-    if (added > 0 && mounted && _scrollController.hasClients) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollController.hasClients) return;
-        final delta = _scrollController.position.maxScrollExtent - prevMaxExtent;
-        if (delta > 0) {
-          _scrollController.jumpTo(
-            (prevPixels + delta).clamp(
-              0.0,
-              _scrollController.position.maxScrollExtent,
-            ),
-          );
-        }
-      });
-    }
     _loadingOlder = false;
   }
 
-  Future<void> _loadNewerMessages() async {
-    if (_loadingNewer) return;
+  Future<void> _loadNewerMessages({bool poll = false}) async {
+    if (_loadingNewer || _positioning) return;
     _loadingNewer = true;
-    await ref
-        .read(chatProvider.notifier)
-        .loadNewerGroupMessages(widget.groupId);
-    _loadingNewer = false;
+    final chat = ref.read(chatProvider.notifier);
+    final window = chat.groupWindowVersion(widget.groupId);
+    try {
+      await chat.loadNewerGroupMessages(widget.groupId, poll: poll);
+    } finally {
+      _loadingNewer = false;
+    }
+    if (mounted && window != chat.groupWindowVersion(widget.groupId)) {
+      _syncLiveMessages();
+    }
   }
 
-  void _scrollToBottom({bool jump = false}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
-      if (jump) {
-        _scrollController.jumpTo(target);
-      } else {
-        _scrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-        );
-      }
-      if (mounted && !_isNearBottom) {
-        setState(() => _isNearBottom = true);
-      }
-    });
+  Future<void> _scrollToBottom({bool jump = false}) async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !_scrollController.hasClients || _historyMessages != null) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (jump) {
+      _scrollController.jumpTo(position.maxScrollExtent);
+    } else {
+      await _scrollController.animateTo(
+        position.maxScrollExtent,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !_scrollController.hasClients) return;
+    if (!_computeNearBottom()) {
+      _scrollController.jumpTo(position.maxScrollExtent);
+    }
+    if (!_positioning) _finishPositioning();
+  }
+
+  int _messageIndex(int messageId, {bool history = false}) {
+    final chat = ref.read(chatProvider);
+    final messages = history
+        ? (_historyMessages ?? const <ChatMessage>[])
+        : chat.messagesForGroup(widget.groupId);
+    final index = messages.indexWhere((m) => m.id == messageId);
+    return index >= 0 && !history && chat.hasMoreOlder(widget.groupId)
+        ? index + 1
+        : index;
   }
 
   Future<bool> _scrollToMessageId(
     int messageId, {
-    required List<ChatMessage> messages,
-    required ScrollController controller,
-    required Map<int, GlobalKey> keys,
-    double alignment = 0.38,
-    bool animated = true,
+    bool history = false,
+    double alignment = 0.25,
+    double? viewportOffset,
   }) async {
-    final idx = messages.indexWhere((m) => m.id == messageId);
-    if (idx < 0) return false;
-
-    for (var attempt = 0; attempt < 5; attempt++) {
-      if (!mounted) return false;
-      final ctx = keys[messageId]?.currentContext;
-      if (ctx != null && ctx.mounted) {
-        await Scrollable.ensureVisible(
-          ctx,
-          alignment: alignment,
-          duration: animated ? const Duration(milliseconds: 280) : Duration.zero,
-          curve: Curves.easeOutCubic,
-        );
-        return true;
-      }
-
-      if (controller.hasClients) {
-        final maxExtent = controller.position.maxScrollExtent;
-        if (maxExtent > 0) {
-          final ratio = messages.length <= 1
-              ? 0.0
-              : (idx / (messages.length - 1)).clamp(0.0, 1.0);
-          final targetOffset = (ratio * maxExtent).clamp(0.0, maxExtent);
-          controller.jumpTo(targetOffset);
-        }
-      }
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return false;
+    final list = history ? _historyList : _messageList;
+    final scroll = history ? _historyScrollController : _scrollController;
+    final index = _messageIndex(messageId, history: history);
+    if (index < 0 || !list.isAttached || !scroll.hasClients) return false;
+    list.jumpToItem(
+      index: index,
+      scrollController: scroll,
+      alignment: alignment,
+    );
+    if (viewportOffset != null) {
       await WidgetsBinding.instance.endOfFrame;
-    }
-
-    final finalCtx = keys[messageId]?.currentContext;
-    if (finalCtx != null && finalCtx.mounted) {
-      await Scrollable.ensureVisible(
-        finalCtx,
-        alignment: alignment,
-        duration: animated ? const Duration(milliseconds: 240) : Duration.zero,
-        curve: Curves.easeOutCubic,
+      if (!mounted || !list.isAttached || !scroll.hasClients) return false;
+      final geometry = _rowGeometry(messageId);
+      if (geometry == null) return false;
+      final position = scroll.position;
+      scroll.jumpTo(
+        (geometry.$1 + viewportOffset).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
       );
-      return true;
     }
-    return false;
+    return true;
   }
 
   void _flashHighlight(int messageId) {
@@ -357,122 +424,68 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     });
   }
 
-  void _pushBackAnchor({int? fromMessageId, String label = '返回原处'}) {
-    final chatState = ref.read(chatProvider);
-    final msgs = chatState.messagesForGroup(widget.groupId);
-    if (msgs.isEmpty) return;
-
-    final offset =
-        _scrollController.hasClients ? _scrollController.position.pixels : 0.0;
-    final anchorId = fromMessageId ?? msgs.last.id;
-    _backStack.removeWhere((a) => a.messageId == anchorId);
+  void _pushBackAnchor({String label = '返回原处'}) {
+    final message = _visibleMessage(first: true);
+    if (message == null) return;
+    final geometry = _rowGeometry(message.id);
+    if (geometry == null) return;
+    _backStack.removeWhere((anchor) => anchor.messageId == message.id);
     _backStack.add(
       _JumpBackAnchor(
-        messageId: anchorId,
-        scrollOffset: offset,
+        messageId: message.id,
+        scrollOffset: _scrollController.offset - geometry.$1,
         label: label,
       ),
     );
-    if (_backStack.length > 10) {
-      _backStack.removeAt(0);
-    }
+    if (_backStack.length > 10) _backStack.removeAt(0);
   }
 
-  /// Jumps to a quoted/replied message:
-  /// - If present in the active message window (or open history overlay), scrolls directly & highlights it.
-  /// - Otherwise opens the web-style History Context Overlay (`?around=<targetId>`) so the user can inspect
-  ///   context around the original message and return to current chat in 1 tap!
-  Future<void> _jumpToMessage(
-    int targetId, {
-    int? fromMessageId,
-    bool recordBack = true,
-  }) async {
-    if (targetId <= 0) return;
+  Future<void> _jumpToMessage(int targetId, {bool recordBack = true}) async {
+    if (targetId <= 0 || _positioning) return;
     HapticFeedback.selectionClick();
 
-    // 1. Check inside currently open History Overlay first
-    if (_historyMessages != null &&
-        _historyMessages!.any((m) => m.id == targetId)) {
-      await _scrollToMessageId(
-        targetId,
-        messages: _historyMessages!,
-        controller: _historyScrollController,
-        keys: _historyMsgKeys,
-        alignment: 0.38,
-      );
-      if (mounted) _flashHighlight(targetId);
-      return;
-    }
-
-    // 2. Check inside main chat message list
-    final mainMessages = ref.read(chatProvider).messagesForGroup(widget.groupId);
-    if (mainMessages.any((m) => m.id == targetId)) {
-      if (_historyMessages != null) {
-        _closeHistoryOverlay();
-      }
-      if (recordBack) {
-        setState(() {
-          _pushBackAnchor(fromMessageId: fromMessageId);
-        });
-      }
-      await _scrollToMessageId(
-        targetId,
-        messages: mainMessages,
-        controller: _scrollController,
-        keys: _msgKeys,
-        alignment: 0.38,
-      );
-      if (mounted) {
+    if (_messageIndex(targetId, history: true) >= 0) {
+      if (await _scrollToMessageId(targetId, history: true) && mounted) {
         _flashHighlight(targetId);
-        setState(() => _isNearBottom = _computeNearBottom());
       }
       return;
     }
-
-    // 3. Message is outside the currently loaded window -> fetch `?around=<targetId>` into History Overlay
-    if (recordBack && _historyMessages == null) {
-      _pushBackAnchor(fromMessageId: fromMessageId);
+    if (_messageIndex(targetId) >= 0) {
+      if (_historyMessages != null) _closeHistoryOverlay();
+      _positioning = true;
+      if (recordBack) setState(_pushBackAnchor);
+      if (await _scrollToMessageId(targetId) && mounted) {
+        _flashHighlight(targetId);
+      }
+      _finishPositioning();
+      return;
     }
+
+    _readReportTimer?.cancel();
     setState(() {
       _historyMessages = const [];
       _historyLoading = true;
       _historyError = null;
       _historyTargetId = targetId;
-      _historyMsgKeys.clear();
     });
-
     final page = await ref
         .read(chatProvider.notifier)
         .fetchMessagesAround(widget.groupId, targetId);
     if (!mounted || _historyTargetId != targetId) return;
-
-    if (page == null || page.items.isEmpty) {
-      setState(() {
-        _historyLoading = false;
-        _historyError = '原消息可能已撤回或超出可查看的历史范围';
-      });
-      return;
-    }
-
+    final found = page?.items.any((m) => m.id == targetId) ?? false;
     setState(() {
-      _historyMessages = page.items;
       _historyLoading = false;
+      if (found) {
+        _historyMessages = page!.items;
+      } else {
+        _historyError = '原消息无法查看';
+      }
     });
-
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    final foundExact = page.items.any((m) => m.id == targetId);
-    final focusId = foundExact ? targetId : page.items.first.id;
-    await _scrollToMessageId(
-      focusId,
-      messages: page.items,
-      controller: _historyScrollController,
-      keys: _historyMsgKeys,
-      alignment: 0.38,
-      animated: false,
-    );
-    if (mounted) {
-      _flashHighlight(focusId);
+    if (found &&
+        await _scrollToMessageId(targetId, history: true) &&
+        mounted &&
+        _historyTargetId == targetId) {
+      _flashHighlight(targetId);
     }
   }
 
@@ -482,95 +495,81 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       _historyLoading = false;
       _historyError = null;
       _historyTargetId = null;
-      _historyMsgKeys.clear();
-      if (_backStack.isNotEmpty) {
-        _backStack.removeLast();
-      }
     });
+    _scheduleReadReport();
   }
 
-  /// Pops the jump-back stack and returns smoothly to the exact message we jumped from.
   Future<void> _returnToPreviousPosition() async {
+    if (_positioning || _backStack.isEmpty) return;
     HapticFeedback.selectionClick();
-    if (_historyMessages != null) {
-      _closeHistoryOverlay();
-      return;
-    }
-    if (_backStack.isEmpty) {
-      await _jumpToLatest();
-      return;
-    }
-
-    final anchor = _backStack.removeLast();
-    setState(() {});
-
-    final mainMessages = ref.read(chatProvider).messagesForGroup(widget.groupId);
-    if (mainMessages.any((m) => m.id == anchor.messageId)) {
-      await _scrollToMessageId(
-        anchor.messageId,
-        messages: mainMessages,
-        controller: _scrollController,
-        keys: _msgKeys,
-        alignment: 0.45,
-      );
-      if (mounted) {
-        _flashHighlight(anchor.messageId);
-        setState(() => _isNearBottom = _computeNearBottom());
+    _positioning = true;
+    final anchor = _backStack.last;
+    if (_messageIndex(anchor.messageId) < 0) {
+      final page = await ref
+          .read(chatProvider.notifier)
+          .loadGroupMessages(widget.groupId, around: anchor.messageId);
+      if (!mounted || page == null) {
+        _finishPositioning();
+        return;
       }
-    } else if (_scrollController.hasClients) {
-      await _scrollController.animateTo(
-        anchor.scrollOffset.clamp(0.0, _scrollController.position.maxScrollExtent),
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
     }
+    final restored = await _scrollToMessageId(
+      anchor.messageId,
+      viewportOffset: anchor.scrollOffset,
+    );
+    if (mounted && restored) setState(() => _backStack.removeLast());
+    _finishPositioning();
   }
 
-  /// Jumps directly to the latest messages (clearing any unread/around window).
   Future<void> _jumpToLatest() async {
+    if (_positioning) return;
     HapticFeedback.selectionClick();
-    if (_historyMessages != null) {
-      _closeHistoryOverlay();
+    if (_historyMessages != null) _closeHistoryOverlay();
+    _positioning = true;
+    final chat = ref.read(chatProvider);
+    if (!chat.hasMoreNewer(widget.groupId)) {
+      setState(() => _backStack.clear());
+      await _scrollToBottom(jump: true);
+      _finishPositioning();
+      return;
     }
-    setState(() => _backStack.clear());
-
-    final chatState = ref.read(chatProvider);
-    if (chatState.hasMoreNewer(widget.groupId)) {
-      await ref
-          .read(chatProvider.notifier)
-          .loadGroupMessages(widget.groupId, forceLatest: true);
-      if (!mounted) return;
-      setState(() => _unreadDividerMsgId = null);
-      _scrollToBottom(jump: true);
-    } else {
-      _scrollToBottom(jump: false);
+    final page = await ref
+        .read(chatProvider.notifier)
+        .loadGroupMessages(widget.groupId, forceLatest: true);
+    if (!mounted) return;
+    if (page != null) {
+      setState(() => _backStack.clear());
+      await _scrollToBottom(jump: true);
     }
-
-    final latestMsgs = ref.read(chatProvider).messagesForGroup(widget.groupId);
-    if (latestMsgs.isNotEmpty) {
-      ref.read(chatProvider.notifier).reportGroupRead(
-            widget.groupId,
-            latestMsgs.last.id,
-          );
-    }
+    _finishPositioning();
   }
 
   Future<void> _jumpToUnreadStart() async {
-    final targetId = _unreadDividerMsgId;
-    if (targetId == null) return;
+    final chat = ref.read(chatProvider);
+    final group = chat.groups.where((g) => g.id == widget.groupId).firstOrNull;
+    if (_positioning || group == null || group.unread <= 0) return;
     HapticFeedback.selectionClick();
-    final msgs = ref.read(chatProvider).messagesForGroup(widget.groupId);
-    if (msgs.any((m) => m.id == targetId)) {
-      _pushBackAnchor(label: '返回当前');
-      setState(() {});
-      await _scrollToMessageId(
-        targetId,
-        messages: msgs,
-        controller: _scrollController,
-        keys: _msgKeys,
-        alignment: 0.14,
-      );
+    _positioning = true;
+    setState(() => _pushBackAnchor(label: '返回当前'));
+    var targetId = _firstUnread(chat.messagesForGroup(widget.groupId), group);
+    if (targetId == null) {
+      final page = await ref
+          .read(chatProvider.notifier)
+          .loadGroupMessages(
+            widget.groupId,
+            around: group.lastRead > 0 ? group.lastRead : 1,
+          );
+      if (mounted && page != null) {
+        final current = ref
+            .read(chatProvider)
+            .groups
+            .where((g) => g.id == widget.groupId)
+            .firstOrNull;
+        targetId = _firstUnread(page.items, current);
+      }
     }
+    if (targetId != null) await _scrollToMessageId(targetId, alignment: 0.08);
+    _finishPositioning();
   }
 
   Future<void> _handleQuickRepeatPacket(ChatMessage msg) async {
@@ -578,10 +577,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     HapticFeedback.mediumImpact();
     setState(() => _quickRepeatingIds.add(msg.id));
 
-    final outcome = await ref.read(chatProvider.notifier).quickRepeatRedPacket(
-          groupId: widget.groupId,
-          messageId: msg.id,
-        );
+    final outcome = await ref
+        .read(chatProvider.notifier)
+        .quickRepeatRedPacket(groupId: widget.groupId, messageId: msg.id);
     if (!mounted) return;
     setState(() => _quickRepeatingIds.remove(msg.id));
     JinhuanToast.show(
@@ -606,11 +604,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       _replyTarget = null;
     });
 
-    await ref.read(chatProvider.notifier).sendGroupMessage(
-          widget.groupId,
-          text,
-          replyTo: reply,
-        );
+    await ref
+        .read(chatProvider.notifier)
+        .sendGroupMessage(widget.groupId, text, replyTo: reply);
     HapticFeedback.lightImpact();
     _scrollToBottom();
   }
@@ -619,10 +615,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final currentText = _inputController.text.trim();
     HapticFeedback.selectionClick();
     if (currentText.isEmpty) {
-      ref.read(chatProvider.notifier).triggerAiHuanhuanReply(
-            widget.groupId,
-            replyTo: _replyTarget,
-          );
+      ref
+          .read(chatProvider.notifier)
+          .triggerAiHuanhuanReply(widget.groupId, replyTo: _replyTarget);
       setState(() => _replyTarget = null);
       JinhuanToast.show(context, '已召唤 欢欢AI 来捧场 ✨');
       _scrollToBottom();
@@ -639,7 +634,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final p = context.jinhuan;
     final session = ref.read(sessionProvider);
     final currentSkinId = session.currentUser.deco.bubbleSkin;
-    final unlockedSkins = session.skinsCatalog.where((s) => s.unlocked).toList();
+    final unlockedSkins = session.skinsCatalog
+        .where((s) => s.unlocked)
+        .toList();
     final skinIds = <String>{
       'default',
       'pine',
@@ -668,9 +665,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   const Spacer(),
                   Text(
                     '发送新消息立即生效',
-                    style: Theme.of(sheetCtx)
-                        .textTheme
-                        .labelSmall
+                    style: Theme.of(sheetCtx).textTheme.labelSmall
                         ?.copyWith(color: p.text3),
                   ),
                 ],
@@ -829,18 +824,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: _quickEmojis.map((emoji) {
-                    final reacted = msg.reactions
-                        .any((r) => r.emoji == emoji && r.mine);
+                  children: kJinhuanPickedEmojis.map((emoji) {
+                    final reacted = msg.reactions.any(
+                      (r) => r.emoji == emoji && r.mine,
+                    );
                     return Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: InkWell(
                         onTap: () {
-                          ref.read(chatProvider.notifier).toggleMessageReaction(
-                                widget.groupId,
-                                msg.id,
-                                emoji,
-                              );
+                          _toggleReaction(msg, emoji);
                           Navigator.of(sheetCtx).pop();
                         },
                         borderRadius: BorderRadius.circular(999),
@@ -855,10 +847,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                             ),
                           ),
                           alignment: Alignment.center,
-                          child: Text(
-                            emoji,
-                            style: const TextStyle(fontSize: 20),
-                          ),
+                          child: JinhuanEmojiGlyph(emojiKey: emoji, size: 26),
                         ),
                       ),
                     );
@@ -901,7 +890,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
               ),
               _ActionSheetTile(
                 icon: LucideIcons.flame,
-                label: '加热 / 顶一下 (Boost)',
+                label: '一句回应',
                 accent: p.warn,
                 onTap: () {
                   Navigator.of(sheetCtx).pop();
@@ -917,10 +906,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 onTap: () {
                   Navigator.of(sheetCtx).pop();
                   if (msg.memeId != null) {
-                    JinhuanToast.show(
-                      context,
-                      '该消息已在图廊收录（#${msg.memeId}）',
-                    );
+                    JinhuanToast.show(context, '该消息已在图廊收录（#${msg.memeId}）');
                     return;
                   }
                   final postId = ref
@@ -965,153 +951,168 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
   }
 
+  Future<void> _updateInteraction(
+    Future<ChatMessage?> Function() request,
+  ) async {
+    try {
+      final updated = await request();
+      if (!mounted || updated == null || _historyMessages == null) return;
+      setState(() {
+        _historyMessages = [
+          for (final item in _historyMessages!)
+            item.id == updated.id ? updated : item,
+        ];
+      });
+    } catch (e) {
+      if (!mounted) return;
+      JinhuanToast.show(
+        context,
+        e is JinhuanApiException ? e.message : '操作失败，请重试',
+        type: JinhuanToastType.error,
+      );
+    }
+  }
+
+  void _toggleReaction(ChatMessage message, String emoji) {
+    HapticFeedback.selectionClick();
+    final key = emoji.startsWith('[') && emoji.endsWith(']')
+        ? emoji.substring(1, emoji.length - 1)
+        : emoji;
+    _updateInteraction(
+      () => ref
+          .read(chatProvider.notifier)
+          .toggleMessageReaction(widget.groupId, message.id, key),
+    );
+  }
+
+  void _insertEmoji(String token) {
+    final value = _inputController.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    _inputController.value = TextEditingValue(
+      text: value.text.replaceRange(start, end, token),
+      selection: TextSelection.collapsed(offset: start + token.length),
+    );
+    setState(() {});
+  }
+
   void _showEmojiPickerDialog(ChatMessage msg) {
-    final p = context.jinhuan;
     showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       useSafeArea: true,
-      builder: (sheetCtx) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '选择表情回应',
-                style: Theme.of(sheetCtx).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 12),
-              GridView.builder(
-                shrinkWrap: true,
-                itemCount: _moreEmojis.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 8,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                ),
-                itemBuilder: (context, idx) {
-                  final emoji = _moreEmojis[idx];
-                  final mine =
-                      msg.reactions.any((r) => r.emoji == emoji && r.mine);
-                  return InkWell(
-                    onTap: () {
-                      ref.read(chatProvider.notifier).toggleMessageReaction(
-                            widget.groupId,
-                            msg.id,
-                            emoji,
-                          );
-                      Navigator.of(sheetCtx).pop();
-                    },
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: mine ? p.primarySoft : p.surface2,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: mine ? p.primary : p.line,
-                        ),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(emoji, style: const TextStyle(fontSize: 21)),
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-        );
-      },
+      isScrollControlled: true,
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          MediaQuery.viewInsetsOf(sheetCtx).bottom + 12,
+        ),
+        child: JinhuanEmojiPickerBoard(
+          onPick: (emoji) {
+            Navigator.of(sheetCtx).pop();
+            _toggleReaction(msg, emoji);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _setBoost(ChatMessage msg, String text) {
+    _updateInteraction(
+      () => ref
+          .read(chatProvider.notifier)
+          .addBoost(widget.groupId, msg.id, text),
     );
   }
 
   void _showBoostDialog(ChatMessage msg) {
-    final controller = TextEditingController();
-    final p = context.jinhuan;
-
+    final old = msg.boosts
+        .where((boost) => boost.mine && !boost.isAi)
+        .firstOrNull;
+    var text = old?.text ?? '';
     showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
-        final inset = MediaQuery.of(sheetCtx).viewInsets.bottom;
+        void submit(String value) {
+          Navigator.of(sheetCtx).pop();
+          _setBoost(msg, value.trim());
+        }
+
         return Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, inset + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(LucideIcons.flame, size: 18, color: p.warn),
-                  const SizedBox(width: 7),
-                  Text(
-                    '给 ${msg.sender.displayName} 加热顶一下',
-                    style: Theme.of(sheetCtx).textTheme.titleMedium,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _boostPresets.map((preset) {
-                  return JinhuanTagChip(
-                    label: preset,
-                    color: p.warn,
-                    onTap: () {
-                      ref
-                          .read(chatProvider.notifier)
-                          .addBoost(widget.groupId, msg.id, preset);
-                      Navigator.of(sheetCtx).pop();
-                      JinhuanToast.show(
-                        context,
-                        '加热成功 🔥',
-                        type: JinhuanToastType.success,
-                      );
-                    },
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: controller,
-                      maxLength: 40,
-                      decoration: const InputDecoration(
-                        counterText: '',
-                        hintText: '或者写一句自定义热评吐槽...',
+          padding: EdgeInsets.fromLTRB(
+            16,
+            10,
+            16,
+            MediaQuery.viewInsetsOf(sheetCtx).bottom + 20,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('一句回应', style: Theme.of(sheetCtx).textTheme.titleMedium),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final (index, preset) in kJinhuanBoostPresets.indexed)
+                      ActionChip(
+                        label: JinhuanBoostArtText(
+                          text: preset,
+                          presetIndex: index,
+                        ),
+                        onPressed: () => submit(preset),
                       ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: text,
+                  maxLength: 12,
+                  textInputAction: TextInputAction.send,
+                  decoration: const InputDecoration(labelText: '自己写一句'),
+                  onChanged: (value) => text = value,
+                  onFieldSubmitted: (value) {
+                    if (value.trim().isNotEmpty) submit(value);
+                  },
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (old != null)
+                      TextButton(
+                        onPressed: () => submit(''),
+                        child: const Text('撤掉我的'),
+                      ),
+                    FilledButton(
+                      onPressed: () {
+                        if (text.trim().isNotEmpty) submit(text);
+                      },
+                      child: Text(old == null ? '发送回应' : '修改回应'),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () {
-                      final text = controller.text.trim();
-                      if (text.isEmpty) return;
-                      ref
-                          .read(chatProvider.notifier)
-                          .addBoost(widget.groupId, msg.id, text);
-                      Navigator.of(sheetCtx).pop();
-                      JinhuanToast.show(
-                        context,
-                        '已附加热评 🔥',
-                        type: JinhuanToastType.success,
-                      );
-                    },
-                    child: const Text('加热'),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       },
-    ).whenComplete(controller.dispose);
+    );
+  }
+
+  void _openRank(ChatGroup group) {
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => ChatRankSheet(group: group),
+    );
   }
 
   @override
@@ -1119,42 +1120,68 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final p = context.jinhuan;
     final chatState = ref.watch(chatProvider);
     final session = ref.watch(sessionProvider);
+    ref.listen(jinhuanApiClientProvider, (_, _) {
+      _stopLiveUpdates();
+      _liveWindow = null;
+    });
     final me = session.currentUser;
-    final group = chatState.groups
-            .where((g) => g.id == widget.groupId)
-            .firstOrNull ??
+    final group =
+        chatState.groups.where((g) => g.id == widget.groupId).firstOrNull ??
         ChatGroup(id: widget.groupId, name: '迷友群');
     final messages = chatState.messagesForGroup(widget.groupId);
     final hasMoreOlder = chatState.hasMoreOlder(widget.groupId);
     final hasMoreNewer = chatState.hasMoreNewer(widget.groupId);
 
-    // Only auto-follow new messages when already positioned at bottom & at latest window
+    final lastMessageId = messages.lastOrNull?.id;
     if (_initialPositioned &&
-        messages.length > _lastKnownMsgCount &&
-        _lastKnownMsgCount > 0 &&
-        _isNearBottom &&
-        !hasMoreNewer &&
-        _historyMessages == null) {
-      _scrollToBottom();
+        !_positioning &&
+        lastMessageId != null &&
+        lastMessageId > (_lastMessageId ?? 0)) {
+      if (_isNearBottom &&
+          !_lastWindowHadMore &&
+          !hasMoreNewer &&
+          _historyMessages == null &&
+          _backStack.isEmpty) {
+        unawaited(_scrollToBottom());
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _positioning) return;
+          final nearBottom = _computeNearBottom();
+          if (nearBottom != _isNearBottom) {
+            setState(() => _isNearBottom = nearBottom);
+          }
+        });
+      }
     }
-    _lastKnownMsgCount = messages.length;
+    _lastMessageId = lastMessageId;
+    _lastWindowHadMore = hasMoreNewer;
 
     final openablePacketsCount = messages
         .where((m) => m.redPacket != null && m.redPacket!.isOpenable)
         .length;
     final currentSkinMeta = BubbleSkinCatalog.resolve(me.deco.bubbleSkin);
 
+    final unreadDivider = _firstUnread(messages, group);
     final showReturnPill = _backStack.isNotEmpty && _historyMessages == null;
     final showGoBottomPill =
-        _historyMessages == null && (!_isNearBottom || hasMoreNewer);
-    final showGoUnreadPill = _historyMessages == null &&
-        _unreadDividerMsgId != null &&
+        _historyMessages == null &&
+        !showReturnPill &&
+        (!_isNearBottom || hasMoreNewer);
+    final showGoUnreadPill =
+        _historyMessages == null &&
+        !showReturnPill &&
+        group.unread > 0 &&
         _isNearBottom &&
         !hasMoreNewer &&
-        _initialUnreadCount > 0 &&
-        messages.any((m) => m.id == _unreadDividerMsgId);
+        (unreadDivider == null || messages.length > 1);
+    final messageIndices = {
+      for (final (index, message) in messages.indexed)
+        message.id: index + (hasMoreOlder ? 1 : 0),
+    };
 
-    return Scaffold(
+    _messageRows.removeWhere((id, _) => !messageIndices.containsKey(id));
+
+    final page = Scaffold(
       backgroundColor: p.bg,
       appBar: AppBar(
         titleSpacing: 0,
@@ -1174,8 +1201,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 if (group.isAnonymous) ...[
                   const SizedBox(width: 6),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
                     decoration: BoxDecoration(
                       color: p.infoSoft,
                       borderRadius: BorderRadius.circular(999),
@@ -1207,9 +1236,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 Text(
                   '${group.online} 人在线 · ${group.members} 成员',
                   style: JinhuanTheme.tabular(
-                    Theme.of(context)
-                        .textTheme
-                        .labelSmall!
+                    Theme.of(context).textTheme.labelSmall!
                         .copyWith(color: p.text3),
                   ),
                 ),
@@ -1218,6 +1245,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           ],
         ),
         actions: [
+          TextButton(
+            onPressed: () => _openRank(group),
+            child: const Text('水群榜'),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: Center(
@@ -1225,10 +1256,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 onTap: _openQuickSkinSheet,
                 isInteractive: true,
                 elevation: 0.65,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 6,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1274,8 +1302,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     : null,
                 iconColor: openablePacketsCount > 0
                     ? (p.isDark
-                        ? JinhuanColors.redPacketGold
-                        : JinhuanColors.redPacketInk)
+                          ? JinhuanColors.redPacketGold
+                          : JinhuanColors.redPacketInk)
                     : p.text,
                 onPressed: () => RedPacketBagSheet.show(
                   context,
@@ -1347,103 +1375,61 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     }
                   },
                   child: chatState.isLoadingMessages && messages.isEmpty
-                      ? const Center(child: CircularProgressIndicator.adaptive())
+                      ? const Center(
+                          child: CircularProgressIndicator.adaptive(),
+                        )
                       : messages.isEmpty
-                          ? const JinhuanEmptyState(
-                              icon: LucideIcons.messageCircleHeart,
-                              title: '群里还很安静',
-                              subtitle: '发第一条消息，或者 @欢欢 活跃一下气氛吧~',
-                            )
-                          : ListView.builder(
-                              controller: _scrollController,
-                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-                              itemCount: messages.length +
-                                  (hasMoreOlder ? 1 : 0) +
-                                  (hasMoreNewer ? 1 : 0),
-                              itemBuilder: (context, index) {
-                                final topOffset = hasMoreOlder ? 1 : 0;
-                                if (hasMoreOlder && index == 0) {
-                                  return _buildPageBoundaryButton(
-                                    label: '加载更早的消息',
-                                    icon: LucideIcons.chevronUp,
-                                    onTap: _loadOlderMessages,
-                                  );
-                                }
-                                final msgIndex = index - topOffset;
-                                if (msgIndex >= messages.length) {
-                                  return _buildPageBoundaryButton(
-                                    label: '加载更新的消息',
-                                    icon: LucideIcons.chevronDown,
-                                    onTap: _loadNewerMessages,
-                                  );
-                                }
-                                final msg = messages[msgIndex];
-                                final isUnreadAnchor =
-                                    _unreadDividerMsgId == msg.id;
-                                return KeyedSubtree(
-                                  key: _keyForMessage(msg.id),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (isUnreadAnchor)
-                                        _UnreadDividerBanner(
-                                          count: _initialUnreadCount,
-                                        ),
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.only(bottom: 14),
-                                        child: _GroupMessageTile(
-                                          message: msg,
-                                          isAnonymousGroup: group.isAnonymous,
-                                          highlighted:
-                                              _highlightedMsgId == msg.id,
-                                          isQuickRepeating:
-                                              _quickRepeatingIds.contains(msg.id),
-                                          onOpenActions: () =>
-                                              _showMessageActionSheet(msg),
-                                          onJumpToReply: msg.replyTo != null &&
-                                                  msg.replyTo!.id > 0 &&
-                                                  !msg.replyTo!.deleted
-                                              ? () => _jumpToMessage(
-                                                    msg.replyTo!.id,
-                                                    fromMessageId: msg.id,
-                                                  )
-                                              : null,
-                                          onToggleReaction: (emoji) {
-                                            HapticFeedback.selectionClick();
-                                            ref
-                                                .read(chatProvider.notifier)
-                                                .toggleMessageReaction(
-                                                  widget.groupId,
-                                                  msg.id,
-                                                  emoji,
-                                                );
-                                          },
-                                          onTapRedPacket: msg.redPacket == null
-                                              ? null
-                                              : () => RedPacketOpenDialog.show(
-                                                    context,
-                                                    groupId: widget.groupId,
-                                                    messageId: msg.id,
-                                                  ),
-                                          onQuickRepeatRedPacket:
-                                              msg.redPacket != null &&
-                                                      msg.redPacket!.mode ==
-                                                          'phrase' &&
-                                                      msg.redPacket!.isOpenable
-                                                  ? () =>
-                                                      _handleQuickRepeatPacket(
-                                                        msg,
-                                                      )
-                                                  : null,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                      ? const JinhuanEmptyState(
+                          icon: LucideIcons.messageCircleHeart,
+                          title: '群里还很安静',
+                          subtitle: '发第一条消息，或者 @欢欢 活跃一下气氛吧~',
+                        )
+                      : SuperListView.builder(
+                          controller: _scrollController,
+                          listController: _messageList,
+                          findChildIndexCallback: (key) => key is ValueKey<int>
+                              ? messageIndices[key.value]
+                              : null,
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+                          itemCount:
+                              messages.length +
+                              (hasMoreOlder ? 1 : 0) +
+                              (hasMoreNewer ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            final topOffset = hasMoreOlder ? 1 : 0;
+                            if (hasMoreOlder && index == 0) {
+                              return _buildPageBoundaryButton(
+                                label: '加载更早的消息',
+                                icon: LucideIcons.chevronUp,
+                                onTap: _loadOlderMessages,
+                              );
+                            }
+                            final msgIndex = index - topOffset;
+                            if (msgIndex >= messages.length) {
+                              return _buildPageBoundaryButton(
+                                label: '加载更新的消息',
+                                icon: LucideIcons.chevronDown,
+                                onTap: _loadNewerMessages,
+                              );
+                            }
+                            final msg = messages[msgIndex];
+                            return KeyedSubtree(
+                              key: ValueKey(msg.id),
+                              child: Column(
+                                key: _messageRows.putIfAbsent(
+                                  msg.id,
+                                  GlobalKey.new,
+                                ),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (unreadDivider == msg.id)
+                                    _UnreadDividerBanner(count: group.unread),
+                                  _buildMessageTile(msg, group),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                 ),
 
                 // Web-style History Context Overlay when jumping to a quoted message outside current window
@@ -1463,9 +1449,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                         if (showGoUnreadPill) ...[
                           _ChatJumpPill(
                             icon: LucideIcons.chevronUp,
-                            label: _initialUnreadCount > 0
-                                ? '${_initialUnreadCount > 99 ? '99+' : _initialUnreadCount} 条未读'
-                                : '未读起点',
+                            label: '未读起点',
                             accent: p.primary,
                             onTap: _jumpToUnreadStart,
                           ),
@@ -1484,11 +1468,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                         if (showGoBottomPill)
                           _ChatJumpPill(
                             icon: LucideIcons.chevronDown,
-                            label: hasMoreNewer
-                                ? (group.unread > 0
-                                    ? '回到最新 (${group.unread > 99 ? '99+' : group.unread})'
-                                    : '回到最新')
-                                : '回到底部',
+                            label: group.unread > 0
+                                ? '回到最新 (${group.unread > 99 ? '99+' : group.unread})'
+                                : '回到最新',
                             accent: hasMoreNewer ? p.primary : p.text2,
                             onTap: _jumpToLatest,
                           ),
@@ -1500,9 +1482,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           ),
 
           // Rich bottom composer + optional sticker drawer
-          _buildComposer(context, group, chatState.stickers),
+          _buildComposer(context, group),
         ],
       ),
+    );
+    return PopScope<void>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _reportVisibleRead(leaving: true);
+      },
+      child: page,
     );
   }
 
@@ -1597,77 +1585,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
               child: _historyLoading
                   ? const Center(child: CircularProgressIndicator.adaptive())
                   : _historyError != null
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _historyError!,
-                                style: TextStyle(color: p.text2, fontSize: 13.5),
-                              ),
-                              const SizedBox(height: 12),
-                              FilledButton.tonal(
-                                onPressed: _closeHistoryOverlay,
-                                child: const Text('回到当前聊天'),
-                              ),
-                            ],
-                          ),
-                        )
-                      : ListView.builder(
-                          controller: _historyScrollController,
-                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-                          itemCount: items.length,
-                          itemBuilder: (context, idx) {
-                            final msg = items[idx];
-                            return KeyedSubtree(
-                              key: _keyForMessage(msg.id, history: true),
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 14),
-                                child: _GroupMessageTile(
-                                  message: msg,
-                                  isAnonymousGroup: group.isAnonymous,
-                                  highlighted: _highlightedMsgId == msg.id,
-                                  isQuickRepeating:
-                                      _quickRepeatingIds.contains(msg.id),
-                                  onOpenActions: () =>
-                                      _showMessageActionSheet(msg),
-                                  onJumpToReply: msg.replyTo != null &&
-                                          msg.replyTo!.id > 0 &&
-                                          !msg.replyTo!.deleted
-                                      ? () => _jumpToMessage(
-                                            msg.replyTo!.id,
-                                            fromMessageId: msg.id,
-                                            recordBack: false,
-                                          )
-                                      : null,
-                                  onToggleReaction: (emoji) {
-                                    HapticFeedback.selectionClick();
-                                    ref
-                                        .read(chatProvider.notifier)
-                                        .toggleMessageReaction(
-                                          widget.groupId,
-                                          msg.id,
-                                          emoji,
-                                        );
-                                  },
-                                  onTapRedPacket: msg.redPacket == null
-                                      ? null
-                                      : () => RedPacketOpenDialog.show(
-                                            context,
-                                            groupId: widget.groupId,
-                                            messageId: msg.id,
-                                          ),
-                                  onQuickRepeatRedPacket:
-                                      msg.redPacket != null &&
-                                              msg.redPacket!.mode == 'phrase' &&
-                                              msg.redPacket!.isOpenable
-                                          ? () => _handleQuickRepeatPacket(msg)
-                                          : null,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
+                  ? Center(child: Text(_historyError!))
+                  : SuperListView.builder(
+                      controller: _historyScrollController,
+                      listController: _historyList,
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+                      itemCount: items.length,
+                      itemBuilder: (context, index) =>
+                          _buildMessageTile(items[index], group, history: true),
+                    ),
             ),
           ],
         ),
@@ -1675,11 +1601,41 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
   }
 
-  Widget _buildComposer(
-    BuildContext context,
-    ChatGroup group,
-    List<StickerItem> stickers,
-  ) {
+  Widget _buildMessageTile(
+    ChatMessage message,
+    ChatGroup group, {
+    bool history = false,
+  }) {
+    final reply = message.replyTo;
+    final packet = message.redPacket;
+    return Padding(
+      key: ValueKey(message.id),
+      padding: const EdgeInsets.only(bottom: 14),
+      child: _GroupMessageTile(
+        message: message,
+        isAnonymousGroup: group.isAnonymous,
+        highlighted: _highlightedMsgId == message.id,
+        isQuickRepeating: _quickRepeatingIds.contains(message.id),
+        onOpenActions: () => _showMessageActionSheet(message),
+        onJumpToReply: reply != null && reply.id > 0 && !reply.deleted
+            ? () => _jumpToMessage(reply.id, recordBack: !history)
+            : null,
+        onToggleReaction: (emoji) => _toggleReaction(message, emoji),
+        onTapRedPacket: packet == null
+            ? null
+            : () => RedPacketOpenDialog.show(
+                context,
+                groupId: widget.groupId,
+                messageId: message.id,
+              ),
+        onQuickRepeatRedPacket: packet?.mode == 'phrase' && packet!.isOpenable
+            ? () => _handleQuickRepeatPacket(message)
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildComposer(BuildContext context, ChatGroup group) {
     final p = context.jinhuan;
     final hasText = _inputController.text.trim().isNotEmpty;
 
@@ -1726,9 +1682,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                             _replyTarget!.body,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
+                            style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(fontSize: 11.5),
                           ),
                         ],
@@ -1753,8 +1707,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     bg: JinhuanColors.redPacketGold.withValues(
                       alpha: p.isDark ? 0.24 : 0.7,
                     ),
-                    border: JinhuanColors.redPacketCoralDeep
-                        .withValues(alpha: 0.65),
+                    border: JinhuanColors.redPacketCoralDeep.withValues(
+                      alpha: 0.65,
+                    ),
                     fg: p.isDark
                         ? JinhuanColors.redPacketGold
                         : JinhuanColors.redPacketInk,
@@ -1865,85 +1820,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ? CrossFadeState.showSecond
                   : CrossFadeState.showFirst,
               firstChild: const SizedBox.shrink(),
-              secondChild: Container(
-                height: 196,
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                decoration: BoxDecoration(
-                  color: p.bg,
-                  border: Border(top: BorderSide(color: p.line, width: 1)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          '尽欢收藏贴纸',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '轻触一键发送',
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: GridView.builder(
-                        itemCount: stickers.length,
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
-                          childAspectRatio: 1.2,
-                        ),
-                        itemBuilder: (context, idx) {
-                          final sticker = stickers[idx];
-                          return InkWell(
-                            onTap: () {
-                              _sendText('${sticker.emoji} [${sticker.label}]');
-                              setState(() => _showStickerDrawer = false);
-                            },
-                            borderRadius: BorderRadius.circular(14),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: p.surface,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: p.line, width: 1),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    sticker.emoji,
-                                    style: const TextStyle(fontSize: 24),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    sticker.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: p.text2,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
+              secondChild: JinhuanEmojiPickerBoard(
+                height: 270,
+                onPick: _insertEmoji,
               ),
             ),
           ],
@@ -2030,11 +1909,7 @@ class _ChatJumpPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            icon,
-            size: 14,
-            color: highlighted ? p.primaryInk : accent,
-          ),
+          Icon(icon, size: 14, color: highlighted ? p.primaryInk : accent),
           const SizedBox(width: 5),
           Text(
             label,
@@ -2170,10 +2045,10 @@ class _GroupMessageTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
-            message.deleted ? '${message.sender.displayName} 撤回了一条消息' : message.body,
-            style: Theme.of(context)
-                .textTheme
-                .labelSmall
+            message.deleted
+                ? '${message.sender.displayName} 撤回了一条消息'
+                : message.body,
+            style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: p.text3),
           ),
         ),
@@ -2183,7 +2058,11 @@ class _GroupMessageTile extends StatelessWidget {
     final isMe = message.mine;
     final maxBubbleWidth = MediaQuery.of(context).size.width * 0.72;
     final hasRedPacket = message.redPacket != null;
-    final showTextBubble = !hasRedPacket ||
+    final images = message.viewableImages;
+    final stickerOnly = RegExp(r'^\s*(?:\[[a-z]+:[a-z0-9_]+\]\s*){1,3}$')
+        .hasMatch(message.body);
+    final showTextBubble =
+        !hasRedPacket ||
         (message.body.trim().isNotEmpty && !message.body.startsWith('[红包]'));
 
     final avatar = JinhuanAvatar(
@@ -2228,13 +2107,11 @@ class _GroupMessageTile extends StatelessWidget {
     );
 
     final contentColumn = Column(
-      crossAxisAlignment:
-          isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      crossAxisAlignment: isMe
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 5),
-          child: headerRow,
-        ),
+        Padding(padding: const EdgeInsets.only(bottom: 5), child: headerRow),
         if (showTextBubble)
           GestureDetector(
             onTap: onOpenActions,
@@ -2254,23 +2131,34 @@ class _GroupMessageTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                   ],
-                  Text(
-                    message.body,
-                    style: const TextStyle(fontSize: 14.5, height: 1.48),
-                  ),
-                  if (message.imageUrl != null ||
-                      message.artworkKey != null) ...[
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: 210,
-                      child: MemeArtworkBox(
-                        imageUrl: message.imageUrl,
-                        artworkKey: message.artworkKey,
-                        aspectRatio: 4 / 3,
-                        borderRadius: BorderRadius.circular(10),
+                  if (message.body.isNotEmpty)
+                    JinhuanReplyText(
+                      text: message.body,
+                      style: const TextStyle(fontSize: 14.5, height: 1.48),
+                      stylePresets: false,
+                      stickerSize: stickerOnly ? 64 : 24,
+                    ),
+                  if (message.mediaExpired) const Text('附件已过期，无法查看'),
+                  for (final (index, image) in images.indexed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: _ChatImage(
+                        key: ValueKey((
+                          message.id,
+                          index,
+                          image.url,
+                          image.thumbnail,
+                        )),
+                        image: image,
+                        onOpen: () => showJinhuanImageViewer(
+                          context,
+                          images: images,
+                          initialIndex: index,
+                          respectBlur: true,
+                        ),
+                        onLongPress: onOpenActions,
                       ),
                     ),
-                  ],
                 ],
               ),
             ),
@@ -2288,8 +2176,9 @@ class _GroupMessageTile extends StatelessWidget {
               amountLabel: message.redPacket!.totalAmount > 0
                   ? '${ChatFormatters.formatCoins(message.redPacket!.totalAmount)} D币'
                   : null,
-              remainingText:
-                  ChatFormatters.redPacketRemainingText(message.redPacket!),
+              remainingText: ChatFormatters.redPacketRemainingText(
+                message.redPacket!,
+              ),
               isQuickRepeating: isQuickRepeating,
               onQuickRepeat: onQuickRepeatRedPacket,
               onTap: onTapRedPacket,
@@ -2331,33 +2220,43 @@ class _GroupMessageTile extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 4),
               child: Container(
                 constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
                   color: boost.isAi ? p.primarySoft : p.warnSoft,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: (boost.isAi ? p.primary : p.warn)
-                        .withValues(alpha: 0.35),
+                    color: (boost.isAi ? p.primary : p.warn).withValues(
+                      alpha: 0.35,
+                    ),
                   ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      boost.isAi ? '⚡' : '🔥',
-                      style: const TextStyle(fontSize: 11.5),
+                    JinhuanAvatar(
+                      name: boost.name,
+                      imageUrl: boost.avatar,
+                      size: 20,
                     ),
                     const SizedBox(width: 5),
                     Flexible(
-                      child: Text(
-                        '${boost.name}：${boost.text}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: boost.isAi ? p.primary : p.warn,
-                          height: 1.35,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            boost.name,
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                          JinhuanReplyText(
+                            text: boost.text,
+                            stylePresets: !boost.isAi,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: p.text,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -2393,7 +2292,7 @@ class _GroupMessageTile extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(r.emoji, style: const TextStyle(fontSize: 12)),
+                      JinhuanEmojiGlyph(emojiKey: r.emoji, size: 18),
                       const SizedBox(width: 4),
                       Text(
                         '${r.count}',
@@ -2429,29 +2328,82 @@ class _GroupMessageTile extends StatelessWidget {
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment:
-            isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+        mainAxisAlignment: isMe
+            ? MainAxisAlignment.end
+            : MainAxisAlignment.start,
         children: [
-          if (!isMe) ...[
-            avatar,
-            const SizedBox(width: 9),
-          ],
+          if (!isMe) ...[avatar, const SizedBox(width: 9)],
           Flexible(child: contentColumn),
-          if (isMe) ...[
-            const SizedBox(width: 9),
-            avatar,
-          ],
+          if (isMe) ...[const SizedBox(width: 9), avatar],
         ],
       ),
     );
   }
 }
 
-class _QuoteReplyPreview extends StatelessWidget {
-  const _QuoteReplyPreview({
-    required this.reply,
-    this.onTap,
+class _ChatImage extends StatefulWidget {
+  const _ChatImage({
+    super.key,
+    required this.image,
+    required this.onOpen,
+    required this.onLongPress,
   });
+
+  final MemeMediaItem image;
+  final VoidCallback onOpen;
+  final VoidCallback onLongPress;
+
+  @override
+  State<_ChatImage> createState() => _ChatImageState();
+}
+
+class _ChatImageState extends State<_ChatImage> {
+  bool _revealed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final image = widget.image;
+    final blurred = image.blurred && !_revealed;
+    final ratio = image.width > 0 && image.height > 0
+        ? image.width / image.height
+        : 4 / 3;
+    return GestureDetector(
+      onTap: blurred ? () => setState(() => _revealed = true) : widget.onOpen,
+      onLongPress: widget.onLongPress,
+      child: SizedBox(
+        width: 210,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: AspectRatio(
+            aspectRatio: ratio.clamp(0.65, 2.4),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: blurred ? 18 : 0,
+                    sigmaY: blurred ? 18 : 0,
+                  ),
+                  child: JinhuanMediaImage(
+                    sources: [image.thumbnail, image.url],
+                    allowHtml: !blurred,
+                  ),
+                ),
+                if (blurred)
+                  const Center(
+                    child: Text('点击显示', style: TextStyle(color: Colors.white)),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuoteReplyPreview extends StatelessWidget {
+  const _QuoteReplyPreview({required this.reply, this.onTap});
 
   final ChatReplyPreview reply;
   final VoidCallback? onTap;
@@ -2516,8 +2468,8 @@ class _QuoteReplyPreview extends StatelessWidget {
                     reply.deleted
                         ? '原消息已撤回'
                         : (reply.text.isEmpty && reply.hasImage
-                            ? '[图片]'
-                            : reply.text),
+                              ? '[图片]'
+                              : reply.text),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

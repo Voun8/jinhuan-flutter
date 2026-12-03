@@ -1,9 +1,31 @@
 import 'user_model.dart';
 
+enum GalleryContentMode {
+  hide('隐藏敏感', '0'),
+  blur('模糊显示'),
+  show('直接显示'),
+  only('只看 NSFW', 'only');
+
+  const GalleryContentMode(this.label, [this.nsfw]);
+
+  final String label;
+  final String? nsfw;
+
+  bool includes(MemePost post) => switch (this) {
+    hide => !post.isSensitive,
+    only => post.isSensitive,
+    blur || show => true,
+  };
+}
+
 class MemeMediaItem {
   const MemeMediaItem({
     this.url,
+    this.thumbnail,
+    this.original,
+    this.viewOnly = false,
     this.videoUrl,
+    this.blurred = false,
     this.kind = 'i',
     this.width = 800,
     this.height = 640,
@@ -11,11 +33,19 @@ class MemeMediaItem {
   });
 
   final String? url;
+  final String? thumbnail;
+  final String? original;
+  final bool viewOnly;
   final String? videoUrl;
+  final bool blurred;
   final String kind; // 'i' | 'g' | 'v' | 'l'
   final int width;
   final int height;
   final String? artworkKey;
+
+  bool get hasImage =>
+      kind != 'f' &&
+      (url?.trim().isNotEmpty == true || thumbnail?.trim().isNotEmpty == true);
 
   MemeMediaItem copyWith({
     String? url,
@@ -27,7 +57,11 @@ class MemeMediaItem {
   }) {
     return MemeMediaItem(
       url: url ?? this.url,
+      thumbnail: thumbnail,
+      original: original,
+      viewOnly: viewOnly,
       videoUrl: videoUrl ?? this.videoUrl,
+      blurred: blurred,
       kind: kind ?? this.kind,
       width: width ?? this.width,
       height: height ?? this.height,
@@ -38,14 +72,20 @@ class MemeMediaItem {
   factory MemeMediaItem.fromJson(Map<String, dynamic> json) {
     return MemeMediaItem(
       url: (json['u'] ?? json['url'])?.toString(),
+      thumbnail: json['t']?.toString(),
+      original: json['o']?.toString(),
+      viewOnly: json['view_only'] == true || json['view_only'] == 1,
       videoUrl: (json['v'] ?? json['videoUrl'])?.toString(),
+      blurred: json['b'] == true || json['b'] == 1,
       kind: (json['k'] ?? json['kind'] ?? 'i').toString(),
-      width: (json['w'] ?? json['width'] ?? 800) is num
-          ? ((json['w'] ?? json['width']) as num).toInt()
-          : 800,
-      height: (json['h'] ?? json['height'] ?? 640) is num
-          ? ((json['h'] ?? json['height']) as num).toInt()
-          : 640,
+      width: switch (json['w'] ?? json['width']) {
+        final num value => value.toInt(),
+        _ => 800,
+      },
+      height: switch (json['h'] ?? json['height']) {
+        final num value => value.toInt(),
+        _ => 640,
+      },
       artworkKey: json['artworkKey']?.toString(),
     );
   }
@@ -53,7 +93,11 @@ class MemeMediaItem {
   Map<String, dynamic> toJson() {
     return {
       if (url != null) 'u': url,
+      if (thumbnail != null) 't': thumbnail,
+      if (original != null) 'o': original,
+      if (viewOnly) 'view_only': true,
       if (videoUrl != null) 'v': videoUrl,
+      if (blurred) 'b': true,
       'k': kind,
       'w': width,
       'h': height,
@@ -156,9 +200,10 @@ class OneLineReply {
       name: (json['name'] ?? json['username'] ?? '摸鱼友').toString(),
       avatar: json['avatar']?.toString(),
       text: (json['text'] ?? '').toString(),
-      count: (json['n'] ?? json['count'] ?? 1) is num
-          ? ((json['n'] ?? json['count']) as num).toInt()
-          : 1,
+      count: switch (json['n'] ?? json['count']) {
+        final num value => value.toInt(),
+        _ => 1,
+      },
       isAgreed: json['mine'] == true || json['isAgreed'] == true,
       createdAt: created,
     );
@@ -284,11 +329,7 @@ class MemeComment {
       'body': body,
       'created_at': createdAt.millisecondsSinceEpoch ~/ 1000,
       if (replyToId != null)
-        'reply_to': {
-          'id': replyToId,
-          'name': replyToName,
-          'text': replyToText,
-        },
+        'reply_to': {'id': replyToId, 'name': replyToName, 'text': replyToText},
       'can_delete': canDelete,
     };
   }
@@ -321,9 +362,10 @@ class MemeFolder {
       id: (json['id'] as num?)?.toInt() ?? 0,
       name: (json['name'] ?? '默认收藏').toString(),
       sort: (json['sort'] as num?)?.toInt() ?? 0,
-      count: (json['n'] ?? json['count'] ?? 0) is num
-          ? ((json['n'] ?? json['count']) as num).toInt()
-          : 0,
+      count: switch (json['n'] ?? json['count']) {
+        final num value => value.toInt(),
+        _ => 0,
+      },
     );
   }
 
@@ -375,9 +417,10 @@ class DaySummary {
     return DaySummary(
       day: day,
       label: (json['label'] ?? day).toString(),
-      count: (json['n'] ?? json['count'] ?? 0) is num
-          ? ((json['n'] ?? json['count']) as num).toInt()
-          : 0,
+      count: switch (json['n'] ?? json['count']) {
+        final num value => value.toInt(),
+        _ => 0,
+      },
       unseen: (json['unseen'] as num?)?.toInt() ?? 0,
       latestText: latest?['text']?.toString(),
       latestBy: latest?['by']?.toString(),
@@ -403,6 +446,9 @@ class MemePost {
     required this.title,
     this.text = '',
     this.imageUrl,
+    this.thumbnail,
+    this.imageCount = 0,
+    this.autumnViewOnly = false,
     this.artworkKey,
     this.width = 800,
     this.height = 640,
@@ -433,6 +479,9 @@ class MemePost {
   final String title;
   final String text;
   final String? imageUrl;
+  final String? thumbnail;
+  final int imageCount;
+  final bool autumnViewOnly;
   final String? artworkKey;
   final int width;
   final int height;
@@ -458,13 +507,27 @@ class MemePost {
   final bool seen;
 
   bool get isTextOnly => kind == 'text';
+  bool get isSensitive => sensitive || spoiler;
+  List<MemeMediaItem> get viewableImages {
+    final media = images.where((item) => item.hasImage).toList();
+    if (media.isNotEmpty) return media;
+    final cover = MemeMediaItem(
+      url: imageUrl,
+      thumbnail: thumbnail,
+      width: width,
+      height: height,
+    );
+    return cover.hasImage ? [cover] : const [];
+  }
+
   bool get isFavorited => favFolderIds.isNotEmpty;
   int get reactionTotal =>
       reactions.fold<int>(0, (sum, item) => sum + item.count);
   int get replyTotal =>
       oneLineReplies.fold<int>(0, (sum, item) => sum + item.count);
   int get commentCount => comments.length;
-  int get hotScore => likeCount * 3 + reactionTotal * 2 + replyTotal * 2 + comments.length * 4;
+  int get hotScore =>
+      likeCount * 3 + reactionTotal * 2 + replyTotal * 2 + comments.length * 4;
 
   MemePost copyWith({
     int? id,
@@ -502,6 +565,9 @@ class MemePost {
       title: title ?? this.title,
       text: text ?? this.text,
       imageUrl: imageUrl ?? this.imageUrl,
+      thumbnail: thumbnail,
+      imageCount: imageCount,
+      autumnViewOnly: autumnViewOnly,
       artworkKey: artworkKey ?? this.artworkKey,
       width: width ?? this.width,
       height: height ?? this.height,
@@ -535,20 +601,29 @@ class MemePost {
             createdRaw > 1000000000000 ? createdRaw : createdRaw * 1000,
           )
         : DateTime.now();
-    final dayStr = (json['day'] ??
-            '${created.year.toString().padLeft(4, '0')}-${created.month.toString().padLeft(2, '0')}-${created.day.toString().padLeft(2, '0')}')
-        .toString();
-    final imagesRaw = json['images'] is List ? json['images'] as List : const [];
-    final reactionsRaw =
-        json['reactions'] is List ? json['reactions'] as List : const [];
+    final dayStr =
+        json['day']?.toString() ??
+        created
+            .toUtc()
+            .add(const Duration(hours: 8))
+            .toIso8601String()
+            .substring(0, 10);
+    final imagesRaw = json['images'] is List
+        ? json['images'] as List
+        : const [];
+    final reactionsRaw = json['reactions'] is List
+        ? json['reactions'] as List
+        : const [];
     final repliesRaw = json['reply_list'] is List
         ? json['reply_list'] as List
         : (json['replies'] is List ? json['replies'] as List : const []);
-    final commentsRaw =
-        json['comments'] is List ? json['comments'] as List : const [];
+    final commentsRaw = json['comments'] is List
+        ? json['comments'] as List
+        : const [];
     final tagsRaw = json['tags'] is List ? json['tags'] as List : const [];
-    final favRaw =
-        json['fav_folders'] is List ? json['fav_folders'] as List : const [];
+    final favRaw = json['fav_folders'] is List
+        ? json['fav_folders'] as List
+        : const [];
 
     return MemePost(
       id: (json['id'] as num?)?.toInt() ?? 0,
@@ -556,6 +631,9 @@ class MemePost {
       title: (json['title'] ?? '').toString(),
       text: (json['text'] ?? json['content'] ?? '').toString(),
       imageUrl: (json['image'] ?? json['thumb'])?.toString(),
+      thumbnail: json['thumb']?.toString(),
+      imageCount: (json['image_count'] as num?)?.toInt() ?? imagesRaw.length,
+      autumnViewOnly: json['autumn_view_only'] == true,
       artworkKey: json['artworkKey']?.toString(),
       width: (json['width'] as num?)?.toInt() ?? 800,
       height: (json['height'] as num?)?.toInt() ?? 640,
@@ -565,7 +643,8 @@ class MemePost {
           .toList(),
       spoiler: json['spoiler'] == true,
       sensitive: json['sensitive'] == true,
-      featured: (json['featured'] is num && (json['featured'] as num) > 0) ||
+      featured:
+          (json['featured'] is num && (json['featured'] as num) > 0) ||
           json['featured'] == true,
       series: json['series']?.toString(),
       tags: tagsRaw.map((e) => e.toString()).toList(),
@@ -608,6 +687,9 @@ class MemePost {
       'title': title,
       'text': text,
       'image': imageUrl,
+      if (thumbnail != null) 'thumb': thumbnail,
+      'image_count': imageCount,
+      if (autumnViewOnly) 'autumn_view_only': true,
       if (artworkKey != null) 'artworkKey': artworkKey,
       'width': width,
       'height': height,
