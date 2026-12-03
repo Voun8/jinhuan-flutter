@@ -434,6 +434,7 @@ class ChatReplyPreview {
     required this.username,
     required this.name,
     required this.text,
+    this.avatar,
     this.hasImage = false,
     this.deleted = false,
   });
@@ -442,6 +443,7 @@ class ChatReplyPreview {
   final String username;
   final String name;
   final String text;
+  final String? avatar;
   final bool hasImage;
   final bool deleted;
 
@@ -450,6 +452,7 @@ class ChatReplyPreview {
     String? username,
     String? name,
     String? text,
+    String? avatar,
     bool? hasImage,
     bool? deleted,
   }) {
@@ -458,6 +461,7 @@ class ChatReplyPreview {
       username: username ?? this.username,
       name: name ?? this.name,
       text: text ?? this.text,
+      avatar: avatar ?? this.avatar,
       hasImage: hasImage ?? this.hasImage,
       deleted: deleted ?? this.deleted,
     );
@@ -469,8 +473,10 @@ class ChatReplyPreview {
       username: (json['username'] ?? '').toString(),
       name: (json['name'] ?? json['username'] ?? '').toString(),
       text: (json['text'] ?? '').toString(),
+      avatar: json['avatar']?.toString(),
       hasImage:
           json['image'] == true ||
+          (json['image'] is String && (json['image'] as String).isNotEmpty) ||
           json['hasImage'] == true ||
           json['thumb'] is String,
       deleted: json['deleted'] == true,
@@ -483,6 +489,7 @@ class ChatReplyPreview {
       'username': username,
       'name': name,
       'text': text,
+      if (avatar != null) 'avatar': avatar,
       'image': hasImage,
       'deleted': deleted,
     };

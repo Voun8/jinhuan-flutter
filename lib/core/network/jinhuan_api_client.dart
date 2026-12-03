@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -531,6 +533,16 @@ class JinhuanApiClient {
     return ChatGroup.listFromJson(data['groups']);
   }
 
+  Future<Map<String, dynamic>> getChatLinkPreview(
+    int messageId,
+    int index, {
+    CancelToken? cancelToken,
+  }) => _getJson(
+    '/api/chat/messages/$messageId/preview/link',
+    queryParameters: {'index': index},
+    cancelToken: cancelToken,
+  );
+
   Future<ChatMessagesPage> getGroupMessagesPage(
     int groupId, {
     int? after,
@@ -800,16 +812,55 @@ class JinhuanApiClient {
     return const [];
   }
 
+  Future<String> getCommunitySkinCss(String id, String kind, String hash) =>
+      _getSkinText('/api/community-skins/css/$id/$kind/$hash');
+
+  Future<Map<String, String>> getPersonalSkinNames() async {
+    final result = <String, String>{};
+    for (final (file, marker) in const [
+      ('personal-catalog.js', 'export const PERSONAL_TITLES'),
+      ('personal-v2-catalog.js', 'export const PERSONAL_V2_TITLES'),
+    ]) {
+      final source = await _getSkinText('/$file');
+      final declaration = source.indexOf(marker);
+      if (declaration < 0) continue;
+      final start = source.indexOf('{', declaration + marker.length);
+      final end = source.lastIndexOf('}');
+      if (start < 0 || end <= start) continue;
+      final data = jsonDecode(source.substring(start, end + 1));
+      if (data is! Map<String, dynamic>) continue;
+      for (final entry in data.entries) {
+        if (entry.value case {'name': final String name}) {
+          result[entry.key] = name;
+        }
+      }
+    }
+    return result;
+  }
+
+  Future<String> _getSkinText(String path) async {
+    final response = await _dio.get<String>(
+      path,
+      options: Options(responseType: ResponseType.plain),
+    );
+    if (response.statusCode != 200 || response.data == null) {
+      throw const JinhuanApiException(message: '装扮素材加载失败');
+    }
+    return response.data!;
+  }
+
   // ==================== HTTP Helpers ====================
 
   Future<Map<String, dynamic>> _getJson(
     String path, {
     Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
   }) async {
     try {
       final res = await _dio.get<dynamic>(
         path,
         queryParameters: queryParameters,
+        cancelToken: cancelToken,
       );
       return _unwrapJson(res);
     } on DioException catch (e) {

@@ -6,6 +6,9 @@ class SkinComponentSpec {
     this.mimeType,
     this.slice,
     this.styleCss,
+    this.styleSha256,
+    this.width,
+    this.height,
   });
 
   final String kind; // 'bubble' | 'title' | 'badge' | 'reply' | 'frame'
@@ -14,6 +17,9 @@ class SkinComponentSpec {
   final String? mimeType;
   final List<int>? slice; // [top, right, bottom, left] for 9-slice
   final String? styleCss;
+  final String? styleSha256;
+  final int? width;
+  final int? height;
 
   /// Resolves live 52dmeme.com image URL when this component is an image asset.
   String? get imageUrl {
@@ -40,6 +46,9 @@ class SkinComponentSpec {
       mimeType: mimeType ?? this.mimeType,
       slice: slice ?? this.slice,
       styleCss: styleCss ?? this.styleCss,
+      styleSha256: styleSha256,
+      width: width,
+      height: height,
     );
   }
 
@@ -53,7 +62,19 @@ class SkinComponentSpec {
       slice: rawSlice is List
           ? rawSlice.whereType<num>().map((e) => e.toInt()).toList()
           : null,
-      styleCss: (json['style'] ?? json['styleCss'])?.toString(),
+      styleCss:
+          (json['styleCss'] ??
+                  switch (json['style']) {
+                    final String style => style,
+                    _ => null,
+                  })
+              ?.toString(),
+      styleSha256: switch (json['style']) {
+        {'sha256': final String hash} => hash,
+        _ => null,
+      },
+      width: (json['width'] as num?)?.toInt(),
+      height: (json['height'] as num?)?.toInt(),
     );
   }
 

@@ -12,6 +12,13 @@ class UserDeco {
     this.accessories = const [],
     this.communityBubble,
     this.communityFrame,
+    this.communityTitle,
+    this.communityBadge,
+    this.personalTitle,
+    this.officialTitle,
+    this.scope,
+    this.badgeMode,
+    this.fancyColors = const [],
   });
 
   final String bubbleSkin;
@@ -26,6 +33,16 @@ class UserDeco {
   final List<String> accessories;
   final String? communityBubble;
   final String? communityFrame;
+  final String? communityTitle;
+  final String? communityBadge;
+  final String? personalTitle;
+  final String? officialTitle;
+  final String? scope;
+  final String? badgeMode;
+  final List<String> fancyColors;
+
+  bool get appliesInChat =>
+      scope == null || scope == '' || scope == 'all' || scope == 'chat';
 
   UserDeco copyWith({
     String? bubbleSkin,
@@ -54,6 +71,13 @@ class UserDeco {
       accessories: accessories ?? this.accessories,
       communityBubble: communityBubble ?? this.communityBubble,
       communityFrame: communityFrame ?? this.communityFrame,
+      communityTitle: communityTitle,
+      communityBadge: communityBadge,
+      personalTitle: personalTitle,
+      officialTitle: officialTitle,
+      scope: scope,
+      badgeMode: badgeMode,
+      fancyColors: fancyColors,
     );
   }
 
@@ -82,20 +106,27 @@ class UserDeco {
               : 1);
 
     return UserDeco(
-      bubbleSkin:
-          (json['bb'] ?? json['bubbleSkin'] ?? 'default').toString(),
+      bubbleSkin: (json['bb'] ?? json['bubbleSkin'] ?? 'default').toString(),
       title: (json['t'] ?? json['title'] ?? '').toString(),
       titleFont: (json['f'] ?? json['titleFont'] ?? 'hei').toString(),
       titleShape: (json['sh'] ?? json['titleShape'] ?? 'pill').toString(),
       titleFill: (json['fill'] ?? json['titleFill'] ?? 'soft').toString(),
       titleColor: (json['c'] ?? json['titleColor'])?.toString(),
-      fancyName: (json['fancyName'] as bool?) ?? (json['fancy'] as bool?) ?? fancy,
-      badgeTier:
-          (json['badgeTier'] as num?)?.toInt() ?? tierFromBn ?? 1,
+      fancyName:
+          (json['fancyName'] as bool?) ?? (json['fancy'] as bool?) ?? fancy,
+      badgeTier: (json['badgeTier'] as num?)?.toInt() ?? tierFromBn ?? 1,
       badgeId: (json['bd'] ?? json['badgeId'])?.toString(),
       accessories: accessories,
       communityBubble: community['bubble']?.toString(),
       communityFrame: community['frame']?.toString(),
+      communityTitle: community['title']?.toString(),
+      communityBadge: community['badge']?.toString(),
+      personalTitle: json['pt'] as String?,
+      officialTitle: json['ot'] as String?,
+      scope: json['sc'] as String?,
+      badgeMode: json['badge_mode'] as String?,
+      fancyColors:
+          (json['fc'] as List?)?.whereType<String>().toList() ?? const [],
     );
   }
 
@@ -108,13 +139,23 @@ class UserDeco {
       'fill': titleFill,
       if (titleColor != null) 'c': titleColor,
       'fancy': fancyName,
+      if (fancyColors.isNotEmpty) 'fc': fancyColors,
+      if (scope != null) 'sc': scope,
+      if (personalTitle != null) 'pt': personalTitle,
+      if (officialTitle != null) 'ot': officialTitle,
+      if (badgeMode != null) 'badge_mode': badgeMode,
       'badgeTier': badgeTier,
       if (badgeId != null) 'bd': badgeId,
       if (accessories.isNotEmpty) 'accessories': accessories,
-      if (communityBubble != null || communityFrame != null)
+      if (communityBubble != null ||
+          communityFrame != null ||
+          communityTitle != null ||
+          communityBadge != null)
         'community': {
           if (communityBubble != null) 'bubble': communityBubble,
           if (communityFrame != null) 'frame': communityFrame,
+          if (communityTitle != null) 'title': communityTitle,
+          if (communityBadge != null) 'badge': communityBadge,
         },
     };
   }
@@ -239,8 +280,10 @@ class JinhuanUser {
       'is_admin': isAdmin,
       'coins': coins,
       'bio': bio,
-      if (joinedAt != null) 'joined_at': joinedAt!.millisecondsSinceEpoch ~/ 1000,
-      if (lastSeen != null) 'last_seen': lastSeen!.millisecondsSinceEpoch ~/ 1000,
+      if (joinedAt != null)
+        'joined_at': joinedAt!.millisecondsSinceEpoch ~/ 1000,
+      if (lastSeen != null)
+        'last_seen': lastSeen!.millisecondsSinceEpoch ~/ 1000,
       'posts': postsCount,
       'replies': repliesCount,
       'comments': commentsCount,

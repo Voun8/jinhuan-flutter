@@ -73,7 +73,9 @@ class _ChatApi extends JinhuanApiClient {
             id: id,
             floor: id,
             groupId: groupId,
-            body: id % 4 == 0 && id < 79
+            body: id == 80
+                ? '[quote="群友, msg:11"]\n被引用的正文\n[/quote]\n消息 80'
+                : id % 4 == 0 && id < 79
                 ? '消息 $id\n${'很长的内容\n' * 6}'
                 : '消息 $id',
             createdAt: DateTime.utc(2026, 12, 3),
@@ -177,7 +179,11 @@ ChatMessage _message(int id) => ChatMessage(
   sender: _sender,
 );
 
-Future<ProviderContainer> _pumpRoom(WidgetTester tester, _ChatApi api) async {
+Future<ProviderContainer> _pumpRoom(
+  WidgetTester tester,
+  _ChatApi api, {
+  bool settle = true,
+}) async {
   await tester.binding.setSurfaceSize(const Size(390, 844));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final container = ProviderContainer(
@@ -198,11 +204,35 @@ Future<ProviderContainer> _pumpRoom(WidgetTester tester, _ChatApi api) async {
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) await tester.pumpAndSettle();
   return container;
 }
 
 void main() {
+  testWidgets('first visible chat frame is anchored to unread messages', (
+    tester,
+  ) async {
+    final api = _ChatApi();
+    final container = await _pumpRoom(tester, api, settle: false);
+    final visibleMessages = find
+        .textContaining(RegExp(r'^消息 \d+'))
+        .hitTestable();
+    for (
+      var frame = 0;
+      frame < 12 && visibleMessages.evaluate().isEmpty;
+      frame++
+    ) {
+      expect(api.reads, isEmpty);
+      expect(find.text('群里还很安静'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('消息 13').hitTestable(), findsOneWidget);
+    expect(find.text('消息 1').hitTestable(), findsNothing);
+    expect(api.reads, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
   testWidgets('anchors unread, latest and quote return to visible rows', (
     tester,
   ) async {
@@ -228,12 +258,18 @@ void main() {
     expect(find.text('未读起点'), findsNothing);
     expect(find.textContaining('条未读'), findsNothing);
 
-    await tester.tap(find.text('较早的消息').hitTestable());
+    expect(find.text('较早的消息').hitTestable(), findsOneWidget);
+    expect(find.textContaining('[quote'), findsNothing);
+    expect(find.text('群友：').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('被引用的正文').hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('消息 11').hitTestable(), findsOneWidget);
     await tester.tap(find.text('回到当前聊天'));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(latest).dy, closeTo(latestPosition.dy, 1));
+    await tester.tap(find.text('较早的消息').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('消息 11').hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     container.dispose();
   });

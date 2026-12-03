@@ -3,6 +3,13 @@ import '../../data/models/chat_model.dart';
 
 /// Shared formatting and mapping helpers for the Jinhuan Chat feature.
 abstract final class ChatFormatters {
+  static final quotePattern = RegExp(
+    r'\[quote(?:="([^"]*)")?\]([\s\S]*?)\[/quote\]',
+  );
+
+  static String stripQuotes(String text) =>
+      text.replaceAll(quotePattern, '').trim();
+
   /// Formats integer D币 counts with thousand separators (e.g. `1,280,520`).
   static String formatCoins(int amount) {
     final negative = amount < 0;
@@ -33,7 +40,8 @@ abstract final class ChatFormatters {
     if (sameDay) return '$hh:$mm';
 
     final yesterday = now.subtract(const Duration(days: 1));
-    final isYesterday = yesterday.year == time.year &&
+    final isYesterday =
+        yesterday.year == time.year &&
         yesterday.month == time.month &&
         yesterday.day == time.day;
     if (isYesterday) return '昨天 $hh:$mm';
