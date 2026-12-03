@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:xml/xml.dart';
 
 class ChatSkinArt {
   ChatSkinArt._({this.image, this.svg});
@@ -32,11 +33,63 @@ class ChatSkinArt {
     try {
       final data = UriData.parse(url);
       return data.mimeType == 'image/svg+xml'
-          ? ChatSkinArt._(svg: data.contentAsString(encoding: utf8))
+          ? ChatSkinArt._(
+              svg: _normalizeGradients(data.contentAsString(encoding: utf8)),
+            )
           : ChatSkinArt.image(MemoryImage(data.contentAsBytes()));
     } on FormatException {
       return null;
+    } on XmlException {
+      return null;
     }
+  }
+
+  static String _normalizeGradients(String source) {
+    final document = XmlDocument.parse(source);
+    final gradients = document.descendants
+        .whereType<XmlElement>()
+        .where(
+          (e) =>
+              e.name.local == 'linearGradient' ||
+              e.name.local == 'radialGradient',
+        )
+        .toList();
+    var changed = false;
+    for (final gradient in gradients) {
+      final stops = gradient.findElements('stop').toList();
+      if (stops.length >= 2) continue;
+
+      // Impeller assumes at least two stops. Preserve SVG semantics: no
+      // stops paint nothing, and a single stop paints a solid color.
+      changed = true;
+      if (stops.isEmpty) {
+        final inherits = gradient.attributes.any(
+          (attr) => attr.name.local == 'href' && attr.value.startsWith('#'),
+        );
+        gradient.children.clear();
+        if (inherits) {
+          // The SVG decoder only inherits stops from a self-closing gradient.
+          gradient.isSelfClosing = true;
+        } else {
+          for (final offset in ['0', '1']) {
+            gradient.children.add(
+              XmlElement.tag(
+                'stop',
+                attributes: [
+                  XmlAttribute(const XmlName.parts('offset'), offset),
+                  XmlAttribute(const XmlName.parts('stop-opacity'), '0'),
+                ],
+              ),
+            );
+          }
+        }
+      } else {
+        final stop = stops.single;
+        stop.setAttribute('offset', '0');
+        gradient.children.add(stop.copy()..setAttribute('offset', '1'));
+      }
+    }
+    return changed ? document.toXmlString() : source;
   }
 
   Widget paint(BoxFit fit, {ImageRepeat repeat = ImageRepeat.noRepeat}) {

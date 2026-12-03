@@ -528,9 +528,379 @@ class JinhuanApiClient {
 
   // ==================== Chat & DM APIs ====================
 
-  Future<List<ChatGroup>> getChatGroups() async {
+  Future<ChatGroupListing> getChatGroups() async {
     final data = await _getJson('/api/chat/groups');
-    return ChatGroup.listFromJson(data['groups']);
+    return ChatGroupListing(
+      ChatGroup.listFromJson(data['groups']),
+      canManage: data['can_manage'] is bool ? data['can_manage'] as bool : null,
+    );
+  }
+
+  Future<Map<String, dynamic>> getChatGroupMembers(
+    int groupId, {
+    bool manage = false,
+    int page = 0,
+    String query = '',
+    String sort = 'online',
+  }) => _getJson(
+    '/api/chat/groups/$groupId/members',
+    queryParameters: manage
+        ? {
+            'view': 'manage',
+            'sort': sort == 'inactive' ? 'inactive' : 'online',
+            'page': page,
+            'q': query.trim(),
+          }
+        : null,
+  );
+
+  Future<void> renameChatGroup(int groupId, String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty || clean.length > 20) {
+      throw JinhuanApiException(message: '群名须为 1–20 个字符');
+    }
+    await _patchJson('/api/chat/groups/$groupId', {'name': clean});
+  }
+
+  Future<void> setChatGroupNotice(int groupId, String notice) async {
+    final clean = notice.trim();
+    if (clean.length > 1000) {
+      throw JinhuanApiException(message: '群公告不能超过 1000 个字符');
+    }
+    await _putJson('/api/chat/groups/$groupId/notice', {'notice': clean});
+  }
+
+  Future<List<JinhuanUser>> searchChatUsers(String query) async {
+    final clean = query.trim().replaceFirst(RegExp(r'^@'), '');
+    if (clean.isEmpty) return const [];
+    if (clean.length > 64) {
+      throw const JinhuanApiException(message: '搜索词不能超过 64 个字符');
+    }
+    final data = await _getJson(
+      '/api/chat/users',
+      queryParameters: {'q': clean},
+    );
+    return (data['users'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(JinhuanUser.fromJson)
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> inviteChatGroupMembers(
+    int groupId,
+    Iterable<String> usernames,
+  ) {
+    final clean = usernames.map((name) => name.trim()).toSet().toList();
+    if (clean.isEmpty ||
+        clean.length > 20 ||
+        clean.any(
+          (name) =>
+              name.isEmpty ||
+              name.length > 64 ||
+              RegExp(r'\s|[\x00-\x1f]').hasMatch(name),
+        )) {
+      throw const JinhuanApiException(message: '请选择 1–20 个有效账号');
+    }
+    return _postJson('/api/chat/groups/$groupId/members', {'usernames': clean});
+  }
+
+  Future<void> removeChatGroupMember(int groupId, int userId) {
+    if (userId <= 0) throw const JinhuanApiException(message: '无效的群成员');
+    return _deleteJson('/api/chat/groups/$groupId/members/$userId');
+  }
+
+  Future<void> setChatGroupApplyOpen(int groupId, bool open) async {
+    await _putJson('/api/chat/groups/$groupId/apply', {'open': open});
+  }
+
+  Future<String?> setChatGroupAvatar(int groupId, String? uploadKey) async {
+    final data = await _putJson('/api/chat/groups/$groupId/avatar', {
+      'key': uploadKey,
+    });
+    final avatar = data['avatar'];
+    if (avatar is String && avatar.isNotEmpty) return avatar;
+    if (uploadKey == null && (avatar == null || avatar == '')) return null;
+    throw const JinhuanApiException(message: '未收到更新后的群头像');
+  }
+
+  Future<Map<String, dynamic>> getChatGroupBots(int groupId) =>
+      _getJson('/api/chat/groups/$groupId/bots');
+
+  String _chatBotPath(int groupId, String id) {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id)) {
+      throw const JinhuanApiException(message: '无效的机器人编号');
+    }
+    return '/api/chat/groups/$groupId/bots/$id';
+  }
+
+  Future<Map<String, dynamic>> saveChatGroupBot(
+    int groupId, {
+    String? botId,
+    required String name,
+    required String callback,
+    required Map<String, String> descriptions,
+    required bool galleryAccess,
+    required String chatName,
+  }) {
+    final url = Uri.tryParse(callback);
+    if (name.trim().isEmpty ||
+        name.trim().length > 24 ||
+        chatName.trim().length > 24 ||
+        callback.length > 500 ||
+        (callback.isNotEmpty &&
+            (url == null ||
+                url.scheme != 'https' ||
+                url.host.isEmpty ||
+                url.userInfo.isNotEmpty ||
+                url.hasFragment))) {
+      throw const JinhuanApiException(message: '请检查回调名称、聊天身份名和 HTTPS 地址');
+    }
+    final body = <String, dynamic>{
+      'name': name.trim(),
+      'callback_url': callback,
+      'commands': descriptions.keys.toList(),
+      'descriptions': descriptions,
+      'gallery_access': galleryAccess,
+      'chat_name': chatName.trim(),
+    };
+    return botId == null
+        ? _postJson('/api/chat/groups/$groupId/bots', body)
+        : _patchJson(_chatBotPath(groupId, botId), body);
+  }
+
+  Future<void> setChatGroupBotEnabled(
+    int groupId,
+    String botId,
+    bool enabled,
+  ) async {
+    await _patchJson(_chatBotPath(groupId, botId), {'enabled': enabled});
+  }
+
+  Future<Map<String, dynamic>> rotateChatGroupBot(int groupId, String botId) =>
+      _postJson('${_chatBotPath(groupId, botId)}/rotate', const {});
+
+  Future<void> removeChatGroupBot(int groupId, String botId) =>
+      _deleteJson(_chatBotPath(groupId, botId));
+
+  Future<Map<String, dynamic>> getChatGroupBotDeliveries(
+    int groupId,
+    String botId,
+  ) => _getJson('${_chatBotPath(groupId, botId)}/deliveries');
+
+  Future<void> setChatGroupBotDoc(int groupId, String url) async {
+    await _putJson('/api/chat/groups/$groupId/bots/doc', {'url': url});
+  }
+
+  Future<void> setChatGroupBotConversation(
+    int groupId, {
+    required int limit,
+    required String marker,
+    required String mode,
+    required String ending,
+  }) async {
+    await _putJson('/api/chat/groups/$groupId/bots/conversation', {
+      'round_limit': limit,
+      'end_marker': marker,
+      'end_mode': mode,
+      'end_text': ending,
+    });
+  }
+
+  Future<void> setChatGroupBotAppearance(
+    int groupId, {
+    required String nickname,
+    required String title,
+    required String bubble,
+    required bool removeAvatar,
+    List<int>? avatar,
+    String? filename,
+  }) async {
+    final form = FormData.fromMap({
+      'nickname': nickname,
+      'title': title,
+      'bubble': bubble,
+      if (avatar != null)
+        'avatar': MultipartFile.fromBytes(avatar, filename: filename),
+      if (removeAvatar) 'remove_avatar': '1',
+    });
+    try {
+      _unwrapJson(
+        await _dio.put<dynamic>(
+          '/api/chat/groups/$groupId/bots/appearance',
+          data: form,
+        ),
+      );
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> getChatGroupOutsiders(
+    int groupId, {
+    required String kind,
+    int? before,
+  }) => _getJson(
+    '/api/chat/groups/$groupId/outside',
+    queryParameters: {'view': 'membership', 'kind': kind, 'before': ?before},
+  );
+
+  Future<void> reviewChatGroupApplication(
+    int groupId,
+    int userId,
+    bool accept,
+  ) async {
+    await _postJson('/api/chat/groups/$groupId/join-req/$userId', {
+      'ok': accept,
+    });
+  }
+
+  Future<Map<String, dynamic>> getChatGroupAnonymousIdentity(int groupId) =>
+      _getJson('/api/chat/groups/$groupId/anon');
+
+  Future<Map<String, dynamic>> setChatGroupAnonymousIdentity(
+    int groupId,
+    bool enabled,
+  ) => _putJson('/api/chat/groups/$groupId/anon', {'enabled': enabled});
+
+  Future<Map<String, dynamic>> unlockChatAnonymousTheme(
+    int groupId,
+    Object series,
+  ) => _postJson('/api/chat/groups/$groupId/anon/unlock', {'series': series});
+
+  Future<Map<String, dynamic>> drawChatAnonymousRole(
+    int groupId, {
+    Object? series,
+  }) => _postJson('/api/chat/groups/$groupId/anon/draw', {'series': ?series});
+
+  Future<Map<String, dynamic>> claimChatAnonymousRole(
+    int groupId,
+    String action,
+  ) {
+    if (!{'take', 'seize', 'skip'}.contains(action)) {
+      throw const JinhuanApiException(message: '无效的角色操作');
+    }
+    return _postJson('/api/chat/groups/$groupId/anon/claim', {
+      'action': action,
+    });
+  }
+
+  Future<void> leaveChatGroup(int groupId, int currentUserId) =>
+      _deleteJson('/api/chat/groups/$groupId/members/$currentUserId');
+
+  Future<void> dissolveChatGroup(int groupId) =>
+      _deleteJson('/api/chat/groups/$groupId');
+
+  Future<void> _deleteJson(String path) async {
+    try {
+      _unwrapJson(await _dio.delete<dynamic>(path));
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
+  }
+
+  Future<bool> chatAiSummaryAvailable() async =>
+      (await _getJson('/api/ai/config'))['summary'] == true;
+
+  Stream<String> streamAwayChatSummary(
+    int groupId, {
+    required CancelToken cancelToken,
+  }) async* {
+    try {
+      final response = await _dio.post<ResponseBody>(
+        '/api/ai/chat/$groupId/summary',
+        data: {'mode': 'away', 'n': 500},
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(seconds: 90),
+        ),
+      );
+      final content = response.data;
+      if ((response.statusCode ?? 500) >= 400) {
+        String? message;
+        if (content != null) {
+          final errorText = StringBuffer();
+          await for (final chunk in utf8.decoder.bind(content.stream)) {
+            if (errorText.length + chunk.length > 16384) break;
+            errorText.write(chunk);
+          }
+          final payload = errorText.toString();
+          try {
+            final error = jsonDecode(payload);
+            if (error is Map && error['error'] is String) {
+              message = error['error'] as String;
+            }
+          } on FormatException {
+            /* HTTP status still explains non-JSON errors. */
+          }
+        }
+        throw JinhuanApiException(
+          message: message ?? '生成摘要失败（${response.statusCode}）',
+          statusCode: response.statusCode,
+        );
+      }
+      if (content == null) {
+        throw const JinhuanApiException(message: '摘要响应中断，请重试');
+      }
+      final event = <String>[];
+      var eventName = '', buffer = '';
+      var frameLength = 0, outputLength = 0;
+      const frameMax = 2 * 1024 * 1024;
+      await for (final chunk in utf8.decoder.bind(content.stream)) {
+        buffer += chunk;
+        int end;
+        while ((end = buffer.indexOf('\n')) >= 0) {
+          if (end + frameLength > frameMax) {
+            throw const JinhuanApiException(message: '摘要响应太长，已停止');
+          }
+          final line = buffer
+              .substring(0, end)
+              .replaceFirst(RegExp(r'\r$'), '');
+          buffer = buffer.substring(end + 1);
+          if (line.startsWith('event:')) {
+            eventName = line.substring(6).trim();
+          }
+          if (line.startsWith('data:')) {
+            final value = line.substring(5).trimLeft();
+            event.add(value);
+            frameLength += value.length;
+          }
+          if (line.isNotEmpty) continue;
+          if (event.isNotEmpty) {
+            final text = event.join('\n');
+            if (text == '[DONE]') return;
+            if (eventName != 'meta') {
+              final value = jsonDecode(text);
+              if (value is! Map || value['error'] != null) {
+                throw const JinhuanApiException(message: '摘要生成中断，请重试');
+              }
+              final choices = value['choices'];
+              final choice = choices is List ? choices.firstOrNull : null;
+              final delta = choice is Map ? choice['delta'] : null;
+              if ((delta is Map ? delta['content'] : null)
+                  case final String part) {
+                outputLength += part.length;
+                if (outputLength > 20000) {
+                  throw const JinhuanApiException(message: '摘要太长，已停止');
+                }
+                yield part;
+              }
+            }
+          }
+          event.clear();
+          eventName = '';
+          frameLength = 0;
+        }
+        if (buffer.length + frameLength > frameMax) {
+          throw const JinhuanApiException(message: '摘要响应太长，已停止');
+        }
+      }
+      throw const JinhuanApiException(message: '摘要响应中断，请重试');
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    } on FormatException {
+      throw const JinhuanApiException(message: '摘要响应格式不正确，请重试');
+    }
   }
 
   Future<Map<String, dynamic>> getChatLinkPreview(

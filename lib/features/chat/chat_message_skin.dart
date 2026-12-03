@@ -295,7 +295,18 @@ class ChatMessageSkin {
     required bool mine,
     required double width,
     required Widget child,
+    bool showSkin = true,
   }) {
+    if (!showSkin) {
+      return BubbleSkinBox(
+        isMe: mine,
+        constraints: BoxConstraints(maxWidth: width),
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(fontSize: 14.5, height: 1.48),
+          child: child,
+        ),
+      );
+    }
     if (_communityBubble case final _CommunityPart bubble) {
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: width),

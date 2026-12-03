@@ -70,7 +70,32 @@ Iterable<({int index, Uri uri})> chatWebLinks(
   }
 }
 
-Future<void> openChatLink(BuildContext context, Uri uri) async {
+Future<void> openChatLink(
+  BuildContext context,
+  Uri uri, {
+  bool confirmExternal = false,
+  String? siteHost,
+}) async {
+  if (confirmExternal && _siteHost(uri.host) != _siteHost(siteHost ?? '')) {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('打开站外链接'),
+        content: Text('即将离开尽欢，访问 ${uri.host}。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('打开'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+  }
   var opened = false;
   try {
     opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -96,17 +121,21 @@ class ChatLinkPreviews extends ConsumerWidget {
     super.key,
     required this.message,
     required this.width,
+    required this.alignRight,
+    required this.onOpen,
   });
 
   final ChatMessage message;
   final double width;
+  final bool alignRight;
+  final ValueChanged<Uri> onOpen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final siteHost = Uri.parse(ref.watch(jinhuanApiClientProvider).serverOrigin)
         .host;
     return Column(
-      crossAxisAlignment: message.mine
+      crossAxisAlignment: alignRight
           ? CrossAxisAlignment.end
           : CrossAxisAlignment.start,
       children: [
@@ -118,6 +147,7 @@ class ChatLinkPreviews extends ConsumerWidget {
               index: link.index,
               uri: link.uri,
               width: width,
+              onOpen: onOpen,
             ),
           ),
       ],
@@ -131,12 +161,14 @@ class _ChatLinkCard extends ConsumerWidget {
     required this.index,
     required this.uri,
     required this.width,
+    required this.onOpen,
   });
 
   final int messageId;
   final int index;
   final Uri uri;
   final double width;
+  final ValueChanged<Uri> onOpen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -166,7 +198,7 @@ class _ChatLinkCard extends ConsumerWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => openChatLink(context, uri),
+          onTap: () => onOpen(uri),
           child: Padding(
             padding: const EdgeInsets.all(10),
             child: Row(

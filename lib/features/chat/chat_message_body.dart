@@ -18,7 +18,6 @@ class ChatMessageBody extends StatelessWidget {
   final ValueChanged<int> onOpenPost;
   final ValueChanged<Uri> onOpenLink;
 
-  static final _stickerOnly = RegExp(r'^\s*(?:\[[a-z]+:[a-z0-9_]+\]\s*){1,3}$');
   static final _reference = RegExp(r'^(msg|m|g):(\d+)$');
   static final _lineBreakEdges = RegExp(r'^[\r\n]+|[\r\n]+$');
   static const _style = TextStyle(fontSize: 14.5, height: 1.48);
@@ -32,7 +31,7 @@ class ChatMessageBody extends StatelessWidget {
         JinhuanReplyText(
           text: text,
           stylePresets: false,
-          stickerSize: _stickerOnly.hasMatch(body) ? 64 : 24,
+          stickerSize: 24,
           onOpenLink: onOpenLink,
         ),
       );

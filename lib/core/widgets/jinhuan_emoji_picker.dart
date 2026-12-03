@@ -407,9 +407,22 @@ class JinhuanReplyText extends StatefulWidget {
 
 const _stickerToken = r'\[([a-z]+):([a-z0-9_]+)\]';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
+final _stickerPattern = RegExp(_stickerToken);
+
+/// Returns sticker keys only when the entire message consists of stickers.
+List<String> jinhuanStandaloneStickerKeys(String body) {
+  if (!body.trimLeft().startsWith('[')) return const [];
+  final keys = <String>[];
+  var end = 0;
+  for (final match in _stickerPattern.allMatches(body)) {
+    if (body.substring(end, match.start).trim().isNotEmpty) return const [];
+    keys.add('${match[1]}:${match[2]}');
+    end = match.end;
+  }
+  return body.substring(end).trim().isEmpty ? keys : const [];
+}
 
 class _JinhuanReplyTextState extends State<JinhuanReplyText> {
-  static final _stickers = RegExp(_stickerToken);
   static final _linksAndStickers = RegExp('$_stickerToken|($jinhuanHttpLink)');
   final _linkRecognizers = <String, TapGestureRecognizer>{};
 
@@ -443,7 +456,9 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
       return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
     }
 
-    final pattern = widget.onOpenLink == null ? _stickers : _linksAndStickers;
+    final pattern = widget.onOpenLink == null
+        ? _stickerPattern
+        : _linksAndStickers;
     final matches = pattern.allMatches(text).toList();
     if (matches.isEmpty) {
       return Text(

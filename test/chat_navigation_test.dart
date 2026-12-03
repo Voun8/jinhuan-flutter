@@ -1,20 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:jinhuan_app/core/network/jinhuan_api_client.dart';
 import 'package:jinhuan_app/core/theme/jinhuan_theme.dart';
 import 'package:jinhuan_app/core/widgets/bubble_skin_box.dart';
+import 'package:jinhuan_app/core/widgets/jinhuan_emoji_picker.dart';
 import 'package:jinhuan_app/data/models/chat_model.dart';
 import 'package:jinhuan_app/data/models/user_model.dart';
 import 'package:jinhuan_app/data/repositories/chat_repository.dart';
 import 'package:jinhuan_app/data/repositories/session_repository.dart';
 import 'package:jinhuan_app/features/chat/chat_hub_screen.dart';
 import 'package:jinhuan_app/features/chat/chat_room_screen.dart';
+import 'package:jinhuan_app/features/chat/chat_group_settings_sheet.dart';
+import 'package:jinhuan_app/features/chat/chat_group_image.dart';
+import 'package:jinhuan_app/features/chat/chat_away_digest.dart';
+import 'package:jinhuan_app/features/chat/chat_reading_preferences.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _me = JinhuanUser(id: 3, username: 'me', name: '我');
 const _sender = JinhuanUser(id: 4, username: 'sender', name: '群友');
@@ -30,11 +37,14 @@ class _ChatApi extends JinhuanApiClient {
 
   final reads = <int>[];
   final aroundRequests = <int?>[];
+  final olderRequests = <int>[];
+  final olderPageGates = <int, Completer<void>>{};
+  Completer<void>? latestPageGate;
 
   @override
-  Future<List<ChatGroup>> getChatGroups() async => const [
+  Future<ChatGroupListing> getChatGroups() async => const ChatGroupListing([
     ChatGroup(id: 1, name: '测试群', unread: 69, lastRead: 11, latestId: 80),
-  ];
+  ]);
 
   @override
   Future<List<DmThread>> getDmThreads() async => [];
@@ -62,11 +72,18 @@ class _ChatApi extends JinhuanApiClient {
     bool includeTotal = true,
   }) async {
     aroundRequests.add(around);
+    if (before != null) {
+      olderRequests.add(before);
+      if (olderPageGates[before] case final gate?) await gate.future;
+    } else if (around == null && after == null) {
+      if (latestPageGate case final gate?) await gate.future;
+    }
     final (first, last) = switch ((around, after, before)) {
       (final int anchor, _, _) when anchor < 31 => (1, 32),
       (_, 32, _) => (33, 50),
       (_, 50, _) => (51, 80),
       (_, _, 61) => (41, 60),
+      (_, _, 41) => (1, 40),
       (_, 80, _) => (81, 80),
       _ => (61, 80),
     };
@@ -108,9 +125,8 @@ class _LiveChatApi extends _ChatApi {
   final subscriptions = <ChatRealtimeCursor>[];
 
   @override
-  Future<List<ChatGroup>> getChatGroups() async => const [
-    ChatGroup(id: 1, name: '测试群'),
-  ];
+  Future<ChatGroupListing> getChatGroups() async =>
+      const ChatGroupListing([ChatGroup(id: 1, name: '测试群')]);
 
   @override
   Future<ChatMessagesPage> getGroupMessagesPage(
@@ -139,11 +155,80 @@ class _LiveChatApi extends _ChatApi {
   }
 }
 
-class _ChatMediaApi extends _ChatApi {
+class _AwayChatApi extends _ChatApi {
+  _AwayChatApi(this.start);
+  final DateTime start;
+  bool arrived = false;
   @override
-  Future<List<ChatGroup>> getChatGroups() async => const [
-    ChatGroup(id: 1, name: '测试群'),
-  ];
+  Future<ChatGroupListing> getChatGroups() async => const ChatGroupListing([
+    ChatGroup(id: 1, name: '测试群', latestId: 102, lastRead: 101, unread: 1),
+  ]);
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async {
+    const reply = ChatReplyPreview(
+      id: 101,
+      username: 'me',
+      name: '我',
+      text: '旧消息',
+    );
+    final initial = [
+      for (final id in [101, 102])
+        _message(id)
+            .copyWith(createdAt: start.subtract(const Duration(minutes: 1))),
+    ];
+    final incoming = [
+      if (arrived) ...[
+        _message(103).copyWith(
+          body: '@me 离开时的提及',
+          createdAt: start.add(const Duration(seconds: 5)),
+        ),
+        _message(104).copyWith(
+          body: '离开时的回复',
+          replyTo: reply,
+          createdAt: start.add(const Duration(seconds: 8)),
+        ),
+        _message(105).copyWith(
+          body: '离开时的图片',
+          imageUrl: '/example.png',
+          createdAt: start.add(const Duration(seconds: 40)),
+        ),
+      ],
+    ];
+    return ChatMessagesPage(
+      items: before != null
+          ? []
+          : after != null
+          ? incoming.where((m) => m.id > after).toList()
+          : initial,
+      lastRead: 101,
+      total: initial.length + incoming.length,
+    );
+  }
+}
+
+class _ChatMediaApi extends _ChatApi {
+  final settingsCalls = <(String, int, bool)>[];
+
+  @override
+  Future<void> toggleGroupPin(int groupId, bool pinned) async {
+    settingsCalls.add(('pin', groupId, pinned));
+  }
+
+  @override
+  Future<void> toggleGroupMute(int groupId, bool muted) async {
+    settingsCalls.add(('mute', groupId, muted));
+  }
+
+  @override
+  Future<ChatGroupListing> getChatGroups() async =>
+      const ChatGroupListing([ChatGroup(id: 1, name: '测试群')]);
 
   @override
   Future<ChatMessagesPage> getGroupMessagesPage(
@@ -162,25 +247,260 @@ class _ChatMediaApi extends _ChatApi {
   );
 }
 
+class _GroupSettingsApi extends _ChatMediaApi {
+  _GroupSettingsApi({
+    this.admin = false,
+    this.anonymous = false,
+    this.failPin = false,
+    this.pinGate,
+    this.manageFixture = false,
+  });
+  final bool admin;
+  final bool anonymous;
+  final bool failPin;
+  final Completer<void>? pinGate;
+  final bool manageFixture;
+  bool targetRemoved = false;
+  bool callbackRegistered = false;
+  bool rolePending = false;
+  bool roleTaken = false;
+  bool themeUnlocked = false;
+  final writes = <Object>[];
+  final queries = <(int, bool, int, String)>[];
+  final edits = <(String, int, String)>[];
+
+  @override
+  Future<ChatGroupListing> getChatGroups() async => ChatGroupListing([
+    ChatGroup(
+      id: 1,
+      name: '测试群',
+      isAnonymous: anonymous,
+      notice: '测试公告',
+      ownerControls: manageFixture,
+    ),
+  ], canManage: admin);
+
+  @override
+  Future<void> toggleGroupPin(int groupId, bool pinned) async {
+    if (pinGate case final gate?) await gate.future;
+    if (failPin) throw const JinhuanApiException(message: '置顶被拒绝');
+    await super.toggleGroupPin(groupId, pinned);
+  }
+
+  @override
+  Future<Map<String, dynamic>> getChatGroupMembers(
+    int groupId, {
+    bool manage = false,
+    int page = 0,
+    String query = '',
+    String sort = 'online',
+  }) async {
+    queries.add((groupId, manage, page, query));
+    return {
+      'total': manageFixture && !targetRemoved ? 4 : 1,
+      'online': 1,
+      'members': [
+        {'id': 4, 'name': '成员样例', 'username': 'member', 'role': 'gadmin'},
+        if (manageFixture) ...[
+          {'id': 3, 'name': '当前账号', 'username': 'me'},
+          {'id': 5, 'name': '站点管理', 'username': 'root', 'is_admin': true},
+          if (!targetRemoved) {'id': 6, 'name': '普通鱼友', 'username': 'fish'},
+        ],
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> getChatGroupBots(int groupId) async => {
+    'bots': [
+      if (callbackRegistered)
+        {
+          'id': 7,
+          'name': '值班回调',
+          'own': true,
+          'enabled': true,
+          'callback_url': 'https://hooks.invalid/chat',
+          'maintainer': 'me',
+          'active_owner': true,
+        },
+    ],
+    'identity': {'username': 'groupbot'},
+  };
+
+  @override
+  Future<Map<String, dynamic>> getChatGroupOutsiders(
+    int groupId, {
+    required String kind,
+    int? before,
+  }) async => {
+    'users': [
+      {'id': 7, 'name': '申请样例', 'username': 'applicant', 'req': 0},
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> getChatGroupAnonymousIdentity(
+    int groupId,
+  ) async => {
+    'enabled': true,
+    'identity': {'name': roleTaken ? '抽到的角色' : '角色样例', 'series_name': '系列'},
+    'free_left': rolePending || roleTaken ? 0 : 1,
+    'draw_cost': 100000,
+    'theme_cost': 10000,
+    'seize_cost': 520000,
+    'pool': 12,
+    'balance': 900000,
+    if (manageFixture)
+      'themes': [
+        {'id': 'ocean', 'name': '海洋', 'count': 3, 'unlocked': themeUnlocked},
+      ],
+    if (rolePending) 'pending': {'name': '抽到的角色', 'series_name': '系列'},
+  };
+
+  @override
+  Future<List<JinhuanUser>> searchChatUsers(String query) async => [
+    const JinhuanUser(id: 8, username: 'invitee', name: '可邀请的鱼友'),
+  ];
+
+  @override
+  Future<Map<String, dynamic>> inviteChatGroupMembers(
+    int groupId,
+    Iterable<String> usernames,
+  ) async {
+    writes.add(('invite', groupId, usernames.join(',')));
+    return {'added': 1, 'missing': []};
+  }
+
+  @override
+  Future<void> removeChatGroupMember(int groupId, int userId) async {
+    writes.add(('remove', groupId, userId));
+    targetRemoved = true;
+  }
+
+  @override
+  Future<void> setChatGroupApplyOpen(int groupId, bool open) async =>
+      writes.add(('apply', groupId, open));
+
+  @override
+  Future<Map<String, dynamic>> uploadMedia({
+    required List<int> bytes,
+    required String filename,
+    String targetFor = 'meme',
+    String? nonce,
+  }) async {
+    expect(nonce, matches(RegExp(r'^[0-9a-f-]{36}$')));
+    writes.add(('upload', filename, targetFor));
+    return {'key': 'avatar-receipt'};
+  }
+
+  @override
+  Future<String?> setChatGroupAvatar(int groupId, String? uploadKey) async {
+    writes.add(('avatar', groupId, uploadKey));
+    return uploadKey == null ? null : '/asset/new-avatar.gif';
+  }
+
+  @override
+  Future<Map<String, dynamic>> saveChatGroupBot(
+    int groupId, {
+    String? botId,
+    required String name,
+    required String callback,
+    required Map<String, String> descriptions,
+    required bool galleryAccess,
+    required String chatName,
+  }) async {
+    callbackRegistered = true;
+    writes.add(('register', groupId, name, callback, descriptions['status']));
+    return {'push_token': '测试推送凭证', 'signing_secret': '测试签名密钥'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> rotateChatGroupBot(
+    int groupId,
+    String botId,
+  ) async {
+    writes.add(('rotate', groupId, botId));
+    return {'push_token': '新推送凭证', 'signing_secret': '新签名密钥'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> unlockChatAnonymousTheme(
+    int groupId,
+    Object series,
+  ) async {
+    writes.add(('unlock', groupId, series));
+    themeUnlocked = true;
+    return getChatGroupAnonymousIdentity(groupId);
+  }
+
+  @override
+  Future<Map<String, dynamic>> drawChatAnonymousRole(
+    int groupId, {
+    Object? series,
+  }) async {
+    writes.add(('draw', groupId, series));
+    rolePending = true;
+    return getChatGroupAnonymousIdentity(groupId);
+  }
+
+  @override
+  Future<Map<String, dynamic>> claimChatAnonymousRole(
+    int groupId,
+    String action,
+  ) async {
+    writes.add(('claim', groupId, action));
+    roleTaken = action == 'take';
+    rolePending = false;
+    return getChatGroupAnonymousIdentity(groupId);
+  }
+
+  @override
+  Future<void> renameChatGroup(int groupId, String name) async {
+    edits.add(('name', groupId, name));
+  }
+}
+
+class _ChatStickerApi extends _ChatMediaApi {
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async => ChatMessagesPage(
+    items: [
+      _message(101).copyWith(body: '[muscle:smile] [muscle:lol]', mine: true),
+      _message(102).copyWith(body: '就是这样 [muscle:smile]'),
+    ],
+    lastRead: 102,
+  );
+}
+
 class _InboxChatApi extends _ChatApi {
   final updates = StreamController<List<ChatGroup>>();
   final initialGroups = Completer<List<ChatGroup>>();
   int groupRequests = 0;
 
   @override
-  Future<List<ChatGroup>> getChatGroups() {
+  Future<ChatGroupListing> getChatGroups() {
     groupRequests++;
-    if (groupRequests == 1) return initialGroups.future;
-    return Future.value([
-      const ChatGroup(
-        id: 1,
-        name: '测试群',
-        latestId: 102,
-        latestText: '补到的新消息',
-        lastRead: 101,
-        unread: 1,
-      ),
-    ]);
+    if (groupRequests == 1) {
+      return initialGroups.future.then(ChatGroupListing.new);
+    }
+    return Future.value(
+      const ChatGroupListing([
+        ChatGroup(
+          id: 1,
+          name: '测试群',
+          latestId: 102,
+          latestText: '补到的新消息',
+          lastRead: 101,
+          unread: 1,
+        ),
+      ]),
+    );
   }
 
   @override
@@ -211,13 +531,19 @@ Future<ProviderContainer> _pumpRoom(
   _ChatApi api, {
   bool settle = true,
   GlobalKey? capture,
+  DateTime Function()? clock,
+  Future<XFile?> Function()? picker,
 }) async {
+  SharedPreferences.setMockInitialValues({});
   await tester.binding.setSurfaceSize(const Size(390, 844));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final container = ProviderContainer(
     overrides: [
       sessionProvider.overrideWith(_Session.new),
       jinhuanApiClientProvider.overrideWithValue(api),
+      if (clock != null) chatAwayClockProvider.overrideWithValue(clock),
+      if (picker != null)
+        chatGroupImagePickerProvider.overrideWithValue(picker),
     ],
   );
   addTearDown(container.dispose);
@@ -255,7 +581,7 @@ void main() {
 
       final boundary =
           capture.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-      final list = find.byType(SuperListView);
+      final list = find.byType(CustomScrollView);
       final viewport = tester.getRect(list);
       final sample = boundary.globalToLocal(
         Offset(viewport.right - 3, viewport.center.dy),
@@ -329,6 +655,658 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     container.dispose();
   });
+
+  testWidgets('shows standalone stickers without a chat bubble', (
+    tester,
+  ) async {
+    final container = await _pumpRoom(tester, _ChatStickerApi());
+    final standalone = find.byWidgetPredicate(
+      (widget) => widget is JinhuanEmojiGlyph && widget.size == 64,
+    );
+    final inline = find.byWidgetPredicate(
+      (widget) =>
+          widget is JinhuanEmojiGlyph &&
+          widget.emojiKey == 'muscle:smile' &&
+          widget.size == 24,
+    );
+    expect(standalone.hitTestable(), findsNWidgets(2));
+    expect(inline.hitTestable(), findsOneWidget);
+    expect(
+      find.ancestor(of: standalone, matching: find.byType(BubbleSkinBox)),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(of: inline, matching: find.byType(BubbleSkinBox)),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
+  testWidgets('group settings match the web for an ordinary member', (
+    tester,
+  ) async {
+    final api = _GroupSettingsApi();
+    final container = await _pumpRoom(tester, api);
+    try {
+      expect(find.byTooltip('群管理'), findsNothing);
+      expect(find.text('群红包袋'), findsOneWidget);
+      await tester.tap(find.byTooltip('群设置'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '我的偏好'))
+            .selected,
+        isTrue,
+      );
+      expect(api.queries, isEmpty);
+      expect(find.text('群成员'), findsOneWidget);
+      expect(find.text('群资料'), findsOneWidget);
+      expect(find.text('群机器人'), findsOneWidget);
+      expect(find.text('水群榜'), findsOneWidget);
+      expect(find.text('退出与管理'), findsOneWidget);
+      expect(find.text('移出与申请'), findsNothing);
+      expect(find.text('匿名身份'), findsNothing);
+      expect(find.text('提醒我还有红包'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(ChatGroupSettingsSheet),
+          matching: find.text('群红包袋'),
+        ),
+        findsNothing,
+      );
+      await tester.tap(find.text('置顶此群'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('消息免打扰'));
+      await tester.pumpAndSettle();
+      expect(api.settingsCalls, [('pin', 1, true), ('mute', 1, true)]);
+      await tester.tap(find.text('提醒我还有红包'));
+      await tester.pumpAndSettle();
+      expect(
+        container
+            .read(chatReadingPreferencesProvider)
+            .requireValue
+            .packetReminder(1),
+        isFalse,
+      );
+      container.invalidate(chatReadingPreferencesProvider);
+      await tester.pumpAndSettle();
+      expect(
+        container
+            .read(chatReadingPreferencesProvider)
+            .requireValue
+            .packetReminder(1),
+        isFalse,
+      );
+      expect(
+        container
+            .read(chatReadingPreferencesProvider)
+            .requireValue
+            .packetReminder(2),
+        isTrue,
+      );
+
+      await tester.tap(find.text('群成员'));
+      await tester.pumpAndSettle();
+      expect(api.queries, [(1, false, 0, '')]);
+      expect(find.text('成员样例'), findsOneWidget);
+      await tester.tap(find.text('群资料'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试公告'), findsWidgets);
+      expect(find.text('编辑公告'), findsNothing);
+      await tester.tap(find.text('群机器人'));
+      await tester.pumpAndSettle();
+      expect(find.text('本群机器人 @groupbot'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    }
+  });
+
+  testWidgets('group settings gate moderation and anonymous sections', (
+    tester,
+  ) async {
+    final api = _GroupSettingsApi(admin: true, anonymous: true);
+    final container = await _pumpRoom(tester, api);
+    try {
+      expect(find.byTooltip('群设置'), findsNothing);
+      await tester.tap(find.byTooltip('群管理'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '群成员'))
+            .selected,
+        isTrue,
+      );
+      expect(api.queries, [(1, true, 0, '')]);
+      await tester.tap(find.text('移出与申请'));
+      await tester.pumpAndSettle();
+      expect(find.text('申请样例'), findsOneWidget);
+      await tester.tap(find.text('匿名身份'));
+      await tester.pumpAndSettle();
+      expect(find.text('角色样例'), findsOneWidget);
+      await tester.tap(find.text('群资料'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('改群名'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextFormField),
+        ),
+        '改过的群名',
+      );
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(api.edits, [('name', 1, '改过的群名')]);
+      expect(find.text('改过的群名'), findsWidgets);
+      expect(find.text('解散这个群'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    }
+  });
+
+  testWidgets('group settings keep server values if a write is rejected', (
+    tester,
+  ) async {
+    final pinGate = Completer<void>();
+    final container = await _pumpRoom(
+      tester,
+      _GroupSettingsApi(failPin: true, pinGate: pinGate),
+    );
+    try {
+      await tester.tap(find.byTooltip('群设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('置顶此群'));
+      await tester.pump();
+      await tester.tapAt(const Offset(20, 5));
+      await tester.pump();
+      expect(find.byType(ChatGroupSettingsSheet), findsOneWidget);
+      expect(container.read(chatProvider).groups.single.pinned, isFalse);
+
+      pinGate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('置顶被拒绝'), findsOneWidget);
+      expect(container.read(chatProvider).groups.single.pinned, isFalse);
+      await tester.tapAt(const Offset(20, 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatGroupSettingsSheet), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    }
+  });
+
+  testWidgets(
+    'group settings invite and remove only eligible members, update application and avatar',
+    (tester) async {
+      final api = _GroupSettingsApi(admin: true, manageFixture: true);
+      final container = await _pumpRoom(
+        tester,
+        api,
+        picker: () async => XFile.fromData(
+          base64Decode(
+            'R0lGODlhAQABAIABAP///wAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==',
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('群管理'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('当前账号 的更多操作'), findsNothing);
+      expect(find.byTooltip('站点管理 的更多操作'), findsNothing);
+      expect(find.byTooltip('成员样例 的更多操作'), findsNothing);
+      await tester.tap(find.text('拉人进群'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, '搜索昵称或用户名'), '可邀请');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('可邀请的鱼友'));
+      await tester.pump();
+      await tester.tap(find.text('拉人进群（1）'));
+      await tester.pumpAndSettle();
+      expect(api.writes, [('invite', 1, 'invitee')]);
+      final more = find.byTooltip('普通鱼友 的更多操作');
+      await tester.scrollUntilVisible(
+        more,
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byType(ChatGroupSettingsSheet),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移出群聊'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.writes.length, 1);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移出群聊'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移出'));
+      await tester.pumpAndSettle();
+      expect(api.writes.last, ('remove', 1, 6));
+      expect(find.text('普通鱼友'), findsNothing);
+      await tester.tap(find.text('群资料'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开放申请'));
+      await tester.pumpAndSettle();
+      expect(api.writes.last, ('apply', 1, true));
+      expect(container.read(chatProvider).groups.single.applyOpen, isTrue);
+      await tester.tap(find.text('更换群头像'));
+      await tester.pumpAndSettle();
+      expect(api.writes.sublist(3), [
+        ('upload', 'avatar.gif', 'avatar'),
+        ('avatar', 1, 'avatar-receipt'),
+      ]);
+      expect(
+        container.read(chatProvider).groups.single.avatar,
+        '/asset/new-avatar.gif',
+      );
+      await tester.tap(find.text('恢复默认头像'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(api.writes.last, ('avatar', 1, null));
+      expect(container.read(chatProvider).groups.single.avatar, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'group settings register callback and show credentials only on issue',
+    (tester) async {
+      final api = _GroupSettingsApi();
+      final container = await _pumpRoom(tester, api);
+      await tester.tap(find.byTooltip('群设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('群机器人'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('登记回调'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '回调名称'),
+        '值班回调',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'HTTPS 回调地址（可选）'),
+        'https://hooks.invalid/chat',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '命令和描述，每行一条'),
+        '/Status 查看状态',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, '登记回调'));
+      await tester.pumpAndSettle();
+      expect(api.writes, [
+        ('register', 1, '值班回调', 'https://hooks.invalid/chat', '查看状态'),
+      ]);
+      expect(find.text('测试推送凭证'), findsOneWidget);
+      await tester.tap(find.text('关闭并清除凭证'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试推送凭证'), findsNothing);
+      await tester.tap(find.byTooltip('值班回调 的回调操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('轮换凭证'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('轮换'));
+      await tester.pumpAndSettle();
+      expect(api.writes.last, ('rotate', 1, '7'));
+      expect(find.text('新签名密钥'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'group settings unlock, draw and claim role; paid draw requires confirmation',
+    (tester) async {
+      final api = _GroupSettingsApi(anonymous: true, manageFixture: true);
+      final container = await _pumpRoom(tester, api);
+      await tester.tap(find.byTooltip('群设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('匿名身份'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部主题（12 个角色）'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('海洋（3） · 未解锁').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('解锁主题 · 10000 D币'));
+      await tester.pumpAndSettle();
+      expect(api.writes, isEmpty);
+      await tester.tap(find.text('确认解锁'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('抽一次 · 免费（剩 1 次）'));
+      await tester.pumpAndSettle();
+      expect(api.writes, [('unlock', 1, 'ocean'), ('draw', 1, 'ocean')]);
+      expect(find.text('抽到的角色'), findsOneWidget);
+      await tester.tap(find.text('继续抽 · 100000 D币'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.writes.length, 2);
+      await tester.tap(find.text('换上'));
+      await tester.pumpAndSettle();
+      expect(api.writes.last, ('claim', 1, 'take'));
+      expect(find.text('抽到的角色'), findsOneWidget);
+      expect(find.text('换上'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'returning to room adds an away digest without moving the unread divider',
+    (tester) async {
+      var now = DateTime.utc(2026, 12, 3, 12);
+      final api = _AwayChatApi(now);
+      final container = await _pumpRoom(tester, api, clock: () => now);
+      final oldDivider = find.text('以下是新消息（1 条未读）');
+      expect(oldDivider, findsOneWidget);
+      final oldRow = find.ancestor(
+        of: oldDivider,
+        matching: find.byKey(const ValueKey(102)),
+      );
+      expect(oldRow, findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      now = now.add(const Duration(minutes: 2));
+      api.arrived = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(oldRow, findsOneWidget);
+      expect(
+        find.text('离开 2 分钟 · 3 条 · 1 人说话 · 1 张图 · @你 1 次 · 回复你 1 次'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('速览'));
+      await tester.tap(find.text('速览'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('回复我 1'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('离开时的回复').hitTestable(), findsOneWidget);
+      expect(find.textContaining('离开时的提及').hitTestable(), findsNothing);
+      await tester.tap(find.byTooltip('关闭速览'));
+      await tester.pumpAndSettle();
+      expect(oldRow, findsOneWidget);
+      expect(find.text('速览'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'keeps the visible row in place when older pages are added',
+    (tester) async {
+      final api = _ChatApi();
+      final container = await _pumpRoom(tester, api);
+      await tester.tap(find.textContaining('回到最新'));
+      await tester.pumpAndSettle();
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+
+      for (final (currentFirst, nextFirst) in [(61, 41), (41, 1)]) {
+        final page = Completer<void>();
+        api.olderPageGates[currentFirst] = page;
+        scroll.jumpTo(scroll.position.minScrollExtent);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(api.olderRequests.last, currentFirst);
+        expect(find.text('正在加载历史消息…'), findsOneWidget);
+        // Cover a page arriving with the finger still down, and the last
+        // page arriving when the viewport is stopped at the exact edge.
+        TestGesture? drag;
+        if (currentFirst == 61) {
+          drag = await tester.startGesture(
+            tester.getCenter(find.byType(CustomScrollView)),
+          );
+          await drag.moveBy(const Offset(0, -20));
+          await drag.moveBy(const Offset(0, -6));
+          await tester.pump();
+          expect(scroll.position.isScrollingNotifier.value, isTrue);
+        }
+        final anchor = find.text('消息 $currentFirst');
+        final viewport = tester.getRect(find.byType(CustomScrollView));
+        expect(anchor, findsOneWidget);
+        expect(viewport.contains(tester.getCenter(anchor)), isTrue);
+        final before = tester.getTopLeft(anchor).dy;
+
+        page.complete();
+        for (var frame = 1; frame <= 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(anchor, findsOneWidget, reason: 'response frame $frame');
+          expect(
+            tester.getTopLeft(anchor).dy,
+            closeTo(before, 1),
+            reason: 'response frame $frame',
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('正在加载历史消息…'), findsNothing);
+        expect(
+          container.read(chatProvider).messagesForGroup(1).first.id,
+          nextFirst,
+        );
+        expect(anchor, findsOneWidget);
+        expect(tester.getTopLeft(anchor).dy, closeTo(before, 1));
+        if (drag != null) {
+          expect(scroll.position.isScrollingNotifier.value, isTrue);
+          await drag.up();
+          await tester.pumpAndSettle();
+        }
+      }
+
+      expect(api.olderRequests, [61, 41]);
+      expect(container.read(chatProvider).hasMoreOlder(1), isFalse);
+
+      final farOffset = scroll.offset;
+      expect(
+        scroll.position.extentAfter,
+        greaterThan(2 * scroll.position.viewportDimension),
+      );
+      await tester.tap(find.textContaining('回到最新').hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(scroll.offset, greaterThan(farOffset));
+      expect(scroll.offset, lessThan(scroll.position.maxScrollExtent - 1));
+      await tester.pumpAndSettle();
+      final latest = find.text('消息 80').hitTestable();
+      final latestY = tester.getTopLeft(latest).dy;
+      await tester.tap(find.text('较早的消息').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('消息 11').hitTestable(), findsOneWidget);
+      expect(find.text('回到当前聊天'), findsNothing);
+      await tester.tap(find.text('返回原处').hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(latest).dy, closeTo(latestY, 1));
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    'scrolls through intermediate positions on return to nearby latest',
+    (tester) async {
+      final api = _ChatApi();
+      final container = await _pumpRoom(tester, api);
+      final latestButton = find.textContaining('回到最新').hitTestable();
+      await tester.tap(latestButton);
+      await tester.pumpAndSettle();
+      final position = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!
+          .position;
+      position.jumpTo(
+        position.maxScrollExtent - 0.65 * position.viewportDimension,
+      );
+      await tester.pumpAndSettle();
+      final from = position.pixels;
+      final requests = api.aroundRequests.length;
+      await tester.tap(latestButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
+      expect(position.pixels, greaterThan(from));
+      expect(position.pixels, lessThan(position.maxScrollExtent - 1));
+      final middle = position.pixels;
+      await tester.pump(const Duration(milliseconds: 85));
+      expect(position.pixels, greaterThan(middle));
+      await tester.pumpAndSettle();
+      expect(position.pixels, closeTo(position.maxScrollExtent, 1));
+      expect(find.text('消息 80').hitTestable(), findsOneWidget);
+      expect(latestButton, findsNothing);
+      expect(api.aroundRequests.length, requests);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'keeps the old timeline visible until the latest page can transition',
+    (tester) async {
+      final page = Completer<void>();
+      final api = _ChatApi()..latestPageGate = page;
+      final container = await _pumpRoom(tester, api);
+      final old = find.text('消息 13').hitTestable();
+      final before = tester.getTopLeft(old);
+      await tester.tap(find.textContaining('回到最新').hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
+      expect(find.text('正在加载最新消息…'), findsOneWidget);
+      expect(tester.getTopLeft(old), before);
+      expect(find.text('消息 80').hitTestable(), findsNothing);
+
+      double slide() => tester
+          .widget<SlideTransition>(
+            find.byKey(const ValueKey('chat-timeline-slide')),
+          )
+          .position
+          .value
+          .dy;
+      page.complete();
+      await tester.pump();
+
+      final latest = find.text('消息 80').hitTestable();
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      var sawArrivalFrame = false;
+      for (var frame = 0; frame < 40; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (slide() > 0 && slide() < 1) {
+          expect(scroll.offset, closeTo(scroll.position.maxScrollExtent, 1));
+          final still = find.byWidgetPredicate(
+            (w) => w is RawImage && w.fit == BoxFit.fill,
+          );
+          expect(still, findsOneWidget);
+          final viewport = tester.getRect(
+            find.byKey(const ValueKey('chat-timeline-slide')),
+          );
+          expect(
+            tester.getBottomLeft(still).dy,
+            closeTo(viewport.top + slide() * viewport.height, 1),
+          );
+          sawArrivalFrame = true;
+          break;
+        }
+      }
+      expect(sawArrivalFrame, isTrue);
+      await tester.pumpAndSettle();
+      expect(slide(), 0);
+      expect(latest, findsOneWidget);
+      expect(find.text('正在加载最新消息…'), findsNothing);
+      expect(find.textContaining('回到最新'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets('unread divider stays at entry until the room is reopened', (
+    tester,
+  ) async {
+    final api = _ChatApi();
+    final container = await _pumpRoom(tester, api);
+    final entry = find.text('以下是新消息（69 条未读）');
+    expect(entry, findsOneWidget);
+    final before = tester.getTopLeft(entry);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(api.reads.last, greaterThan(11));
+    expect(tester.getTopLeft(entry), before);
+    // Recreate the room with the same provider state to simulate leaving and
+    // reopening the conversation after the read receipt was acknowledged.
+    final progress = container.read(chatProvider).groups.single.lastRead;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: JinhuanTheme.light,
+          home: const ChatRoomScreen(groupId: 1),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.aroundRequests.last, progress);
+    expect(entry, findsNothing);
+    expect(find.textContaining('条未读').hitTestable(), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
+  testWidgets(
+    'keyboard resize keeps the last message above the composer only at the bottom',
+    (tester) async {
+      final container = await _pumpRoom(tester, _ChatApi());
+      await tester.tap(find.textContaining('回到最新'));
+      await tester.pumpAndSettle();
+      final viewport = find.byType(CustomScrollView);
+      final position = tester
+          .widget<CustomScrollView>(viewport)
+          .controller!
+          .position;
+      final latest = find.text('消息 80');
+      for (final inset in [100.0, 210.0, 335.0]) {
+        tester.view.viewInsets = FakeViewPadding(
+          bottom: inset * tester.view.devicePixelRatio,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(position.extentAfter, closeTo(0, 1));
+        expect(
+          tester.getRect(latest).bottom,
+          lessThanOrEqualTo(tester.getRect(viewport).bottom),
+        );
+      }
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      position.jumpTo(position.maxScrollExtent - 300);
+      await tester.pumpAndSettle();
+      final historyOffset = position.pixels;
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: 260 * tester.view.devicePixelRatio,
+      );
+      await tester.pump();
+      expect(position.pixels, closeTo(historyOffset, 1));
+      tester.view.resetViewInsets();
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
 
   testWidgets('first visible chat frame is anchored to unread messages', (
     tester,

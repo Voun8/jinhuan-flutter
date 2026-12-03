@@ -44,6 +44,21 @@ List<String> splitSkinCss(String source, String separators) {
 
 List<String> skinCssWords(String value) => splitSkinCss(value, ' \r\n\t');
 
+final _lengthToken = RegExp(r'^[-+.\d]|^(?:calc|min|max|clamp)\(');
+
+bool isSkinCssLength(String token) => _lengthToken.hasMatch(token);
+
+String skinBackgroundPosition(Iterable<String> tokens) {
+  final position = tokens
+      .where(
+        (token) =>
+            isSkinCssLength(token) ||
+            const {'top', 'right', 'bottom', 'left', 'center'}.contains(token),
+      )
+      .join(' ');
+  return position.isEmpty ? '0 0' : position;
+}
+
 int skinCssFunctionEnd(String source, int open) {
   var depth = 1;
   String? quote;
@@ -382,6 +397,24 @@ List<_Track> _animationTracks(
   ];
 }
 
+// A missing starting keyframe animates from the computed style. Sprite sheets
+// often specify that position in the background shorthand, not a longhand.
+String _baseBackgroundPosition(Map<String, _Declaration> declarations) {
+  for (final entry in declarations.entries.toList().reversed) {
+    if (entry.key == 'background-position') return entry.value.value;
+    if (entry.key == 'background') {
+      return splitSkinCss(entry.value.value, ',')
+          .map(
+            (layer) => skinBackgroundPosition(
+              skinCssWords(splitSkinCss(layer, '/').first),
+            ),
+          )
+          .join(', ');
+    }
+  }
+  return '0 0';
+}
+
 _Track? _track(
   String item,
   Map<String, _Declaration> declarations,
@@ -399,11 +432,14 @@ _Track? _track(
   if (frames.first.at > 0) {
     final initial = {
       for (final entry in frames.first.values.entries)
-        if ((declarations[entry.key]?.value ??
-                initialValues[entry.key] ??
-                (entry.key == 'transform' && entry.value.startsWith('rotate(')
-                    ? 'rotate(0deg)'
-                    : null))
+        if ((entry.key == 'background-position'
+                ? _baseBackgroundPosition(declarations)
+                : declarations[entry.key]?.value ??
+                      initialValues[entry.key] ??
+                      (entry.key == 'transform' &&
+                              entry.value.startsWith('rotate(')
+                          ? 'rotate(0deg)'
+                          : null))
             case final String value)
           entry.key: value,
     };

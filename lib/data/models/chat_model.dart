@@ -505,6 +505,13 @@ class ChatReplyPreview {
   }
 }
 
+class ChatGroupListing {
+  const ChatGroupListing(this.groups, {this.canManage});
+
+  final List<ChatGroup> groups;
+  final bool? canManage;
+}
+
 class ChatGroup {
   const ChatGroup({
     required this.id,
@@ -513,6 +520,8 @@ class ChatGroup {
     this.description = '',
     this.isDefault = false,
     this.isAnonymous = false,
+    this.ownerControls = false,
+    this.applyOpen = false,
     this.members = 0,
     this.online = 0,
     this.unread = 0,
@@ -533,6 +542,8 @@ class ChatGroup {
   final String description;
   final bool isDefault;
   final bool isAnonymous;
+  final bool ownerControls;
+  final bool applyOpen;
   final int members;
   final int online;
   final int unread;
@@ -554,9 +565,12 @@ class ChatGroup {
     int? id,
     String? name,
     String? avatar,
+    bool clearAvatar = false,
     String? description,
     bool? isDefault,
     bool? isAnonymous,
+    bool? ownerControls,
+    bool? applyOpen,
     int? members,
     int? online,
     int? unread,
@@ -573,10 +587,12 @@ class ChatGroup {
     return ChatGroup(
       id: id ?? this.id,
       name: name ?? this.name,
-      avatar: avatar ?? this.avatar,
+      avatar: clearAvatar ? null : avatar ?? this.avatar,
       description: description ?? this.description,
       isDefault: isDefault ?? this.isDefault,
       isAnonymous: isAnonymous ?? this.isAnonymous,
+      ownerControls: ownerControls ?? this.ownerControls,
+      applyOpen: applyOpen ?? this.applyOpen,
       members: members ?? this.members,
       online: online ?? this.online,
       unread: unread ?? this.unread,
@@ -603,7 +619,12 @@ class ChatGroup {
       avatar: json['avatar']?.toString(),
       description: (json['description'] ?? '').toString(),
       isDefault: json['is_default'] == true,
-      isAnonymous: json['is_anonymous'] == true || json['anon'] == true,
+      isAnonymous:
+          json['is_anonymous'] == true ||
+          json['anon'] == true ||
+          json['anon'] is Map,
+      ownerControls: json['owner_ctl'] == true,
+      applyOpen: json['apply_open'] == true,
       members: (json['members'] as num?)?.toInt() ?? 0,
       online: (json['online'] as num?)?.toInt() ?? 0,
       unread: (json['unread'] as num?)?.toInt() ?? 0,
@@ -631,6 +652,8 @@ class ChatGroup {
       'description': description,
       'is_default': isDefault,
       'is_anonymous': isAnonymous,
+      'owner_ctl': ownerControls,
+      'apply_open': applyOpen,
       'members': members,
       'online': online,
       'unread': unread,

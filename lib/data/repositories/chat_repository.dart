@@ -12,6 +12,7 @@ import 'session_repository.dart';
 class ChatState {
   const ChatState({
     this.groups = const [],
+    this.canManageGroups,
     this.groupMessages = const {},
     this.groupHasMoreOlder = const {},
     this.groupHasMoreNewer = const {},
@@ -34,6 +35,7 @@ class ChatState {
   });
 
   final List<ChatGroup> groups;
+  final bool? canManageGroups;
   final Map<int, List<ChatMessage>> groupMessages;
   final Map<int, bool> groupHasMoreOlder;
   final Map<int, bool> groupHasMoreNewer;
@@ -87,6 +89,7 @@ class ChatState {
 
   ChatState copyWith({
     List<ChatGroup>? groups,
+    bool? canManageGroups,
     Map<int, List<ChatMessage>>? groupMessages,
     Map<int, bool>? groupHasMoreOlder,
     Map<int, bool>? groupHasMoreNewer,
@@ -101,6 +104,7 @@ class ChatState {
   }) {
     return ChatState(
       groups: groups ?? this.groups,
+      canManageGroups: canManageGroups ?? this.canManageGroups,
       groupMessages: groupMessages ?? this.groupMessages,
       groupHasMoreOlder: groupHasMoreOlder ?? this.groupHasMoreOlder,
       groupHasMoreNewer: groupHasMoreNewer ?? this.groupHasMoreNewer,
@@ -138,6 +142,7 @@ class ChatNotifier extends Notifier<ChatState> {
   int _sessionVersion = 0;
   int _groupRequest = 0;
   int _appliedGroupRequest = 0;
+  int _appliedPermissionsRequest = 0;
   StreamSubscription<List<ChatGroup>>? _inbox;
   Timer? _inboxRetry;
   bool _inboxLive = false;
@@ -230,9 +235,15 @@ class ChatNotifier extends Notifier<ChatState> {
     final version = _sessionVersion;
     final request = ++_groupRequest;
     try {
-      final groups = await api.getChatGroups();
+      final listing = await api.getChatGroups();
       if (!ref.mounted || version != _sessionVersion) return;
-      _applyGroupSnapshot(groups, request);
+      if (request >= _appliedPermissionsRequest && listing.canManage != null) {
+        _appliedPermissionsRequest = request;
+        if (listing.canManage != state.canManageGroups) {
+          state = state.copyWith(canManageGroups: listing.canManage);
+        }
+      }
+      _applyGroupSnapshot(listing.groups, request);
     } catch (error) {
       if (!ref.mounted ||
           version != _sessionVersion ||
@@ -385,33 +396,30 @@ class ChatNotifier extends Notifier<ChatState> {
   /// Fetches older messages before the first currently loaded message.
   Future<int> loadOlderGroupMessages(int groupId) async {
     final existing = state.groupMessages[groupId] ?? const <ChatMessage>[];
-    if (existing.isEmpty || !(state.groupHasMoreOlder[groupId] ?? false)) {
-      return 0;
-    }
+    if (existing.isEmpty || !state.hasMoreOlder(groupId)) return 0;
     final version = _groupWindowVersion[groupId];
+    final ChatMessagesPage page;
     try {
-      final page = await ref
+      page = await ref
           .read(jinhuanApiClientProvider)
           .getGroupMessagesPage(groupId, before: existing.first.id);
-      if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
-      final current = state.messagesForGroup(groupId);
-      final existingIds = current.map((m) => m.id).toSet();
-      final fresh = page.items
-          .where((m) => !existingIds.contains(m.id))
-          .toList();
-      final merged = [...fresh, ...current];
-      final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
-      final nextOlder = Map<int, bool>.from(state.groupHasMoreOlder);
-      nextMap[groupId] = merged;
-      nextOlder[groupId] = page.more;
-      state = state.copyWith(
-        groupMessages: nextMap,
-        groupHasMoreOlder: nextOlder,
-      );
-      return fresh.length;
     } catch (_) {
       return 0;
     }
+    if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
+    final current = state.messagesForGroup(groupId);
+    final existingIds = current.map((m) => m.id).toSet();
+    final fresh = page.items.where((m) => !existingIds.contains(m.id)).toList();
+    if (fresh.isEmpty && page.more == state.hasMoreOlder(groupId)) return 0;
+
+    state = state.copyWith(
+      groupMessages: {
+        ...state.groupMessages,
+        groupId: [...fresh, ...current],
+      },
+      groupHasMoreOlder: {...state.groupHasMoreOlder, groupId: page.more},
+    );
+    return fresh.length;
   }
 
   int? groupWindowVersion(int groupId) => _groupWindowVersion[groupId];
@@ -705,36 +713,120 @@ class ChatNotifier extends Notifier<ChatState> {
     loadDmMessages(threadId);
   }
 
-  Future<void> togglePinGroup(int groupId) async {
-    final target = state.groups.where((g) => g.id == groupId).firstOrNull;
-    if (target == null) return;
-    final nextPinned = !target.pinned;
+  Future<void> _changeGroup(
+    int groupId,
+    Future<void> Function(JinhuanApiClient api) write,
+    ChatGroup Function(ChatGroup group) update, {
+    bool exclusivePin = false,
+  }) async {
+    if (!state.groups.any((group) => group.id == groupId)) {
+      throw const JinhuanApiException(message: '当前群聊不可用');
+    }
+    final version = _sessionVersion;
+    await write(ref.read(jinhuanApiClientProvider));
+    if (!ref.mounted || version != _sessionVersion) return;
     state = state.copyWith(
-      groups: state.groups
-          .map((g) => g.id == groupId ? g.copyWith(pinned: nextPinned) : g)
-          .toList(),
+      groups: [
+        for (final group in state.groups)
+          if (group.id == groupId)
+            update(group)
+          else if (exclusivePin && group.pinned)
+            group.copyWith(pinned: false)
+          else
+            group,
+      ],
     );
-    try {
-      await ref
-          .read(jinhuanApiClientProvider)
-          .toggleGroupPin(groupId, nextPinned);
-    } catch (_) {}
   }
 
-  Future<void> toggleMuteGroup(int groupId) async {
+  Future<void> setGroupPinned(int groupId, bool pinned) => _changeGroup(
+    groupId,
+    (api) => api.toggleGroupPin(groupId, pinned),
+    (group) => group.copyWith(pinned: pinned),
+    exclusivePin: pinned,
+  );
+
+  Future<void> setGroupMuted(int groupId, bool muted) => _changeGroup(
+    groupId,
+    (api) => api.toggleGroupMute(groupId, muted),
+    (group) => group.copyWith(muted: muted),
+  );
+
+  Future<void> setGroupApplyOpen(int groupId, bool open) => _changeGroup(
+    groupId,
+    (api) => api.setChatGroupApplyOpen(groupId, open),
+    (group) => group.copyWith(applyOpen: open),
+  );
+
+  Future<void> setGroupAvatar(int groupId, String? uploadKey) {
+    String? avatar;
+    return _changeGroup(groupId, (api) async {
+      avatar = await api.setChatGroupAvatar(groupId, uploadKey);
+    }, (group) => group.copyWith(avatar: avatar, clearAvatar: avatar == null));
+  }
+
+  Future<void> renameGroup(int groupId, String name) => _changeGroup(
+    groupId,
+    (api) => api.renameChatGroup(groupId, name),
+    (group) => group.copyWith(name: name.trim()),
+  );
+
+  Future<void> editGroupNotice(int groupId, String notice) => _changeGroup(
+    groupId,
+    (api) => api.setChatGroupNotice(groupId, notice),
+    (group) => group.copyWith(notice: notice.trim()),
+  );
+
+  Future<void> togglePinGroup(int groupId) =>
+      _toggleGroupSetting(groupId, pin: true);
+  Future<void> toggleMuteGroup(int groupId) =>
+      _toggleGroupSetting(groupId, pin: false);
+
+  Future<void> _toggleGroupSetting(int groupId, {required bool pin}) async {
     final target = state.groups.where((g) => g.id == groupId).firstOrNull;
     if (target == null) return;
-    final nextMuted = !target.muted;
-    state = state.copyWith(
-      groups: state.groups
-          .map((g) => g.id == groupId ? g.copyWith(muted: nextMuted) : g)
-          .toList(),
-    );
+    final version = _sessionVersion;
     try {
-      await ref
-          .read(jinhuanApiClientProvider)
-          .toggleGroupMute(groupId, nextMuted);
-    } catch (_) {}
+      if (pin) {
+        await setGroupPinned(groupId, !target.pinned);
+      } else {
+        await setGroupMuted(groupId, !target.muted);
+      }
+    } on JinhuanApiException catch (error) {
+      if (ref.mounted && version == _sessionVersion) {
+        state = state.copyWith(lastNotice: error.message);
+      }
+    }
+  }
+
+  Future<void> leaveGroup(int groupId, {bool dissolve = false}) async {
+    final me = ref.read(sessionProvider).currentUser;
+    final group = state.groups.where((g) => g.id == groupId).firstOrNull;
+    if (me.id <= 0 ||
+        group == null ||
+        (dissolve && (!me.isAdmin || group.isDefault))) {
+      throw const JinhuanApiException(message: '没有权限执行这项操作');
+    }
+    final version = _sessionVersion;
+    final api = ref.read(jinhuanApiClientProvider);
+    if (dissolve) {
+      await api.dissolveChatGroup(groupId);
+    } else {
+      await api.leaveChatGroup(groupId, me.id);
+    }
+    if (!ref.mounted || version != _sessionVersion) return;
+    // Ignore responses from history/inbox requests that predate leaving.
+    _groupWindowVersion.update(groupId, (v) => v + 1, ifAbsent: () => 1);
+    _appliedGroupRequest = ++_groupRequest;
+    _groupRealtimeCursors.remove(groupId);
+    _groupSyncTimes.remove(groupId);
+    _lastReportedRead.remove(groupId);
+    state = state.copyWith(
+      groups: state.groups.where((g) => g.id != groupId).toList(),
+      groupMessages: {...state.groupMessages}..remove(groupId),
+      groupHasMoreOlder: {...state.groupHasMoreOlder}..remove(groupId),
+      groupHasMoreNewer: {...state.groupHasMoreNewer}..remove(groupId),
+      groupTotalFloors: {...state.groupTotalFloors}..remove(groupId),
+    );
   }
 
   Future<ChatMessage?> sendGroupMessage(

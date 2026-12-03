@@ -93,7 +93,17 @@ class SkinPaint {
     );
   }
 
-  Widget effects(Widget child, Size size) {
+  Widget effects(Widget child, Size size, {double? perspective}) {
+    final transform = skinTransform(css['transform'], units, size);
+    // The transformed plane is back-facing when its projected x/y basis reverses.
+    // This keeps opposite faces of a flipping badge from painting over each other.
+    if (transform != null &&
+        css['backface-visibility'] == 'hidden' &&
+        transform.entry(0, 0) * transform.entry(1, 1) -
+                transform.entry(1, 0) * transform.entry(0, 1) <=
+            0) {
+      return const SizedBox.shrink();
+    }
     final shape = css['clip-path'];
     if (shape != null && shape != 'none') {
       child = ClipPath(clipper: _SkinClip(shape, units), child: child);
@@ -162,7 +172,6 @@ class SkinPaint {
     }
     final opacity = (units.read(css['opacity']) ?? 1).clamp(0.0, 1.0);
     if (opacity != 1) child = Opacity(opacity: opacity, child: child);
-    final transform = skinTransform(css['transform'], units, size);
     if (transform != null) {
       final origin = skinPositionPair(
         css['transform-origin'] ?? 'center',
@@ -170,9 +179,20 @@ class SkinPaint {
         Size.zero,
         units,
       );
-      child = Transform(transform: transform, origin: origin, child: child);
+      final projected = perspective != null && perspective > 0
+          ? (Matrix4.identity()
+              ..setEntry(3, 2, -1 / perspective)
+              ..multiply(transform))
+          : transform;
+      child = Transform(transform: projected, origin: origin, child: child);
     }
-    return child;
+    final translate = skinCssWords(css['translate'] ?? '');
+    final dx = units.read(translate.firstOrNull, basis: size.width) ?? 0;
+    final dy =
+        units.read(translate.elementAtOrNull(1), basis: size.height) ?? 0;
+    return dx == 0 && dy == 0
+        ? child
+        : Transform.translate(offset: Offset(dx, dy), child: child);
   }
 }
 
@@ -276,19 +296,10 @@ class _SkinBackground {
       'round',
       'space',
     };
-    bool isLength(String word) =>
-        RegExp(r'^[-+.\d]|^(?:calc|min|max|clamp)\(').hasMatch(word);
-    final position = first
-        .where(
-          (word) =>
-              isLength(word) ||
-              const {'top', 'right', 'bottom', 'left', 'center'}.contains(word),
-        )
-        .join(' ');
     final size = last
         .where(
           (word) =>
-              isLength(word) ||
+              isSkinCssLength(word) ||
               const {'auto', 'cover', 'contain'}.contains(word),
         )
         .join(' ');
@@ -297,7 +308,7 @@ class _SkinBackground {
     return _BackgroundLayer(
       source,
       size.isEmpty ? 'auto' : size,
-      position.isEmpty ? '0 0' : position,
+      skinBackgroundPosition(first),
       repeat,
       raw: raw,
       clip:

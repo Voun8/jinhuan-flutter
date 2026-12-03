@@ -175,6 +175,7 @@ class JinhuanUser {
     this.avatar,
     this.trustLevel = 1,
     this.isAdmin = false,
+    this.chatAdmin,
     this.coins = 0,
     this.bio = '',
     this.joinedAt,
@@ -193,6 +194,7 @@ class JinhuanUser {
   final String? avatar;
   final int trustLevel;
   final bool isAdmin;
+  final bool? chatAdmin;
   final int coins;
   final String bio;
   final DateTime? joinedAt;
@@ -213,6 +215,7 @@ class JinhuanUser {
     String? avatar,
     int? trustLevel,
     bool? isAdmin,
+    bool? chatAdmin,
     int? coins,
     String? bio,
     DateTime? joinedAt,
@@ -231,6 +234,7 @@ class JinhuanUser {
       avatar: avatar ?? this.avatar,
       trustLevel: trustLevel ?? this.trustLevel,
       isAdmin: isAdmin ?? this.isAdmin,
+      chatAdmin: chatAdmin ?? this.chatAdmin,
       coins: coins ?? this.coins,
       bio: bio ?? this.bio,
       joinedAt: joinedAt ?? this.joinedAt,
@@ -261,6 +265,7 @@ class JinhuanUser {
         _ => 1,
       },
       isAdmin: json['is_admin'] == true || json['isAdmin'] == true,
+      chatAdmin: json['chat_admin'] is bool ? json['chat_admin'] as bool : null,
       coins: (json['coins'] as num?)?.toInt() ?? 0,
       bio: (json['bio'] ?? '').toString(),
       joinedAt: _parseEpoch(json['joined_at']),
@@ -284,6 +289,7 @@ class JinhuanUser {
       'avatar': avatar,
       'trust_level': trustLevel,
       'is_admin': isAdmin,
+      'chat_admin': ?chatAdmin,
       'coins': coins,
       'bio': bio,
       if (joinedAt != null)

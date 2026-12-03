@@ -112,16 +112,33 @@ class _Expression {
       _index++;
       _accept(',');
     }
+    final argumentStart = _index;
     final values = <double>[_sum()];
     while (_accept(',')) {
       values.add(_sum());
     }
+    final hasAngle =
+        (term == 'sin' || term == 'cos') &&
+        tokens
+            .getRange(argumentStart, _index)
+            .any(
+              (part) =>
+                  part.endsWith('deg') ||
+                  part.endsWith('rad') ||
+                  part.endsWith('turn'),
+            );
     if (!_accept(')') || values.any((value) => !value.isFinite)) {
       return double.nan;
     }
     return switch ((term, values)) {
       ('calc', [final value]) => value,
       ('abs', [final value]) => value.abs(),
+      ('sin', [final value]) => math.sin(
+        hasAngle ? value * math.pi / 180 : value,
+      ),
+      ('cos', [final value]) => math.cos(
+        hasAngle ? value * math.pi / 180 : value,
+      ),
       ('min', _) => values.reduce(math.min),
       ('max', _) => values.reduce(math.max),
       ('clamp', [final min, final value, final max]) => math.max(

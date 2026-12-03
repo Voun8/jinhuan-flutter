@@ -6,10 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/core/network/jinhuan_api_client.dart';
 import 'package:jinhuan_app/core/storage/app_preferences.dart';
+import 'package:jinhuan_app/core/theme/jinhuan_theme.dart';
+import 'package:jinhuan_app/core/widgets/jinhuan_image_viewer.dart';
 import 'package:jinhuan_app/data/models/gallery_model.dart';
 import 'package:jinhuan_app/data/repositories/gallery_repository.dart';
 import 'package:jinhuan_app/data/repositories/session_repository.dart';
 import 'package:jinhuan_app/features/gallery/gallery_seen_region.dart';
+import 'package:jinhuan_app/features/gallery/gallery_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _GuestSession extends SessionNotifier {
@@ -34,7 +37,75 @@ class _ReadGallery extends GalleryNotifier {
   }
 }
 
+class _ScrollingGallery extends GalleryNotifier {
+  int pageRequests = 0;
+
+  @override
+  GalleryState build() => GalleryState(
+    hasMore: true,
+    posts: [
+      for (var id = 1; id <= 60; id++)
+        MemePost.fromJson({
+          'id': id,
+          'title': '图片 $id',
+          'thumb': '/img/gallery-$id.jpg',
+          'width': 500,
+          'height': 500,
+          'seen': true,
+        }),
+    ],
+  );
+
+  @override
+  Future<void> loadMore() async => pageRequests++;
+}
+
 void main() {
+  testWidgets('gallery builds ahead without creating all masonry images', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gallery = _ScrollingGallery();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          galleryProvider.overrideWith(() => gallery),
+          sessionProvider.overrideWith(_GuestSession.new),
+          jinhuanApiClientProvider.overrideWithValue(
+            JinhuanApiClient(baseUrl: 'https://52dmeme.com'),
+          ),
+        ],
+        child: MaterialApp(
+          theme: JinhuanTheme.light,
+          home: const GalleryScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('切换瀑布流'));
+    await tester.pump();
+
+    final media = find.byType(JinhuanMediaImage, skipOffstage: false);
+    expect(media.evaluate().length, inInclusiveRange(1, 30));
+    expect(
+      media
+          .evaluate()
+          .map((e) => e.renderObject)
+          .whereType<RenderBox>()
+          .any((box) => box.localToGlobal(Offset.zero).dy > 844),
+      isTrue,
+    );
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    expect(gallery.pageRequests, 0);
+    controller.jumpTo(controller.position.maxScrollExtent - 1050);
+    expect(gallery.pageRequests, greaterThanOrEqualTo(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('clears the dot after loaded media stays visible for 800ms', (
     tester,
   ) async {

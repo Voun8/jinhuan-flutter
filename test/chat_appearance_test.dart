@@ -12,10 +12,12 @@ import 'package:jinhuan_app/data/repositories/session_repository.dart';
 import 'package:jinhuan_app/features/chat/chat_link_preview.dart';
 import 'package:jinhuan_app/features/chat/chat_message_body.dart';
 import 'package:jinhuan_app/features/chat/chat_message_skin.dart';
+import 'package:jinhuan_app/features/chat/chat_skin_art.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_border_image.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_css.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_surface.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_values.dart';
+import 'package:xml/xml.dart';
 
 const _hash =
     '1ca1e3cfa3a29ec18471745e2fd38e3391dbd7cd60c7292f8abba4e80fd5b695';
@@ -129,6 +131,53 @@ class _SkinSession extends SessionNotifier {
 }
 
 void main() {
+  test('normalizes SVG skin gradients before rendering', () {
+    const source = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">
+  <defs>
+    <linearGradient id="empty"><!-- no stops --></linearGradient>
+    <radialGradient id="single"><stop offset="40%" stop-color="#369" stop-opacity=".5"/></radialGradient>
+    <linearGradient id="normal"><stop offset="0"/><stop offset="1"/></linearGradient>
+    <linearGradient id="inherited" href="#normal"> </linearGradient>
+  </defs>
+  <path d="M0 0h8v8z" fill="url(#empty)"/>
+</svg>
+""";
+    final svg = Uri.dataFromString(source, mimeType: 'image/svg+xml');
+    final art = ChatSkinArt.fromCss('url("$svg")', 'https://52dmeme.com');
+    final document = XmlDocument.parse(art!.svg!);
+    final gradients = {
+      for (final element in document.descendants.whereType<XmlElement>())
+        if (element.getAttribute('id') case final String id) id: element,
+    };
+    List<XmlElement> stops(String id) =>
+        gradients[id]!.findElements('stop').toList();
+
+    expect(stops('empty').map((stop) => stop.getAttribute('stop-opacity')), [
+      '0',
+      '0',
+    ]);
+    expect(stops('single').map((stop) => stop.getAttribute('offset')), [
+      '0',
+      '1',
+    ]);
+    expect(stops('single').map((stop) => stop.getAttribute('stop-color')), [
+      '#369',
+      '#369',
+    ]);
+    expect(stops('single').map((stop) => stop.getAttribute('stop-opacity')), [
+      '.5',
+      '.5',
+    ]);
+    expect(stops('normal').map((stop) => stop.getAttribute('offset')), [
+      '0',
+      '1',
+    ]);
+    final inherited = gradients['inherited']!;
+    expect(inherited.getAttribute('href'), '#normal');
+    expect(inherited.isSelfClosing, isTrue);
+  });
+
   testWidgets('a link in the body uses its own tap handler', (tester) async {
     final opened = <Uri>[];
     var bubbleTaps = 0;
@@ -159,6 +208,7 @@ void main() {
     tester,
   ) async {
     final api = _ChatAppearanceApi();
+    final opened = <Uri>[];
     final message = ChatMessage.fromJson({
       'id': 42,
       'body':
@@ -171,7 +221,14 @@ void main() {
         overrides: [jinhuanApiClientProvider.overrideWithValue(api)],
         child: MaterialApp(
           theme: JinhuanTheme.light,
-          home: Scaffold(body: ChatLinkPreviews(message: message, width: 290)),
+          home: Scaffold(
+            body: ChatLinkPreviews(
+              message: message,
+              width: 290,
+              alignRight: false,
+              onOpen: opened.add,
+            ),
+          ),
         ),
       ),
     );
@@ -181,6 +238,8 @@ void main() {
     expect(find.text('www.bilibili.com'), findsOneWidget);
     expect(find.text('bilibili课堂首页'), findsOneWidget);
     expect(find.textContaining('提供付费内容'), findsOneWidget);
+    await tester.tap(find.text('bilibili课堂首页'));
+    expect(opened, [Uri.parse('https://www.bilibili.com/cheese')]);
   });
 
   testWidgets('uses equipped community parts and the supplied title', (
@@ -240,11 +299,199 @@ void main() {
     expect(DefaultTextStyle.of(message).style.color, const Color(0xff164183));
   });
 
+  testWidgets('reserves bubble margin and centers translated pseudo art', (
+    tester,
+  ) async {
+    final skin = ChatSkinStyle(
+      ChatSkinSheet.parse(
+        '''
+      .cskin-bubble-example-bolt {
+        margin-inline-start: 28px; width: 160px; height: 46px;
+        max-width: calc(100% - 28px); padding: 0;
+      }
+      .cskin-bubble-example-bolt::before {
+        content: '装饰'; position: absolute; top: 50%; left: -15px;
+        height: clamp(60px, calc(100% + 30px), 100px); aspect-ratio: 56 / 73;
+        translate: -50% -50%; z-index: 2; font-size: 10px; text-align: center;
+      }
+    ''',
+        ChatSkinPart.bubble,
+        'example-bolt',
+      ),
+      'https://52dmeme.com',
+    );
+    const bubble = ValueKey('bubble');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 240,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ChatSkinSurface(
+                key: bubble,
+                part: ChatSkinPart.bubble,
+                style: skin,
+                child: const Text('消息正文'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final board = tester.getRect(find.byKey(bubble));
+    final body = tester.getRect(find.text('消息正文'));
+    final art = tester.getRect(find.text('装饰'));
+    expect(body.left, closeTo(board.left + 28, 1));
+    expect(art.center.dx, closeTo(body.left - 15, 1));
+    expect(art.top, closeTo(board.center.dy - (board.height + 30) / 2, 1));
+  });
+
+  test('to-only sprite animation starts at the position in background', () {
+    const id = 'example-swim';
+    final animation = ChatSkinSheet.parse(
+      '''
+      .cskin-bubble-$id::before {
+        content: ''; background: url("$_sampleSvg") 0 0 / 380px 33px no-repeat;
+        animation: swim 1.8s steps(10,end) infinite;
+      }
+      @keyframes swim { to { background-position: -380px 0; } }
+    ''',
+      ChatSkinPart.bubble,
+      id,
+    ).cascade((dark: false, mine: false, reduced: false, width: 390));
+    const units = SkinUnits(Size(390, 844), 14);
+    double? offset(double time) => units.read(
+      skinCssWords(
+        animation.sample(time)[ChatSkinLayer.before]!['background-position']!,
+      ).first,
+    );
+    expect(offset(0), 0);
+    expect(offset(.10), 0);
+    expect(offset(.94), closeTo(-190, .01));
+    expect(offset(1.7), closeTo(-342, .01));
+    expect(offset(1.8), 0);
+  });
+
+  testWidgets(
+    'reserves the web bubble margins so art does not cover the quote',
+    (tester) async {
+      const id = 'example-character';
+      final style = ChatSkinStyle(
+        ChatSkinSheet.parse(
+          '''
+      .cskin-bubble-$id { margin: 12px 0 2px; width: 205px; height: 62px; padding: 0; }
+      .cskin-bubble-$id::before { content: '角色'; position: absolute; left: 19px;
+        bottom: 4px; width: 103px; height: 76px; font-size: 12px; }
+    ''',
+          ChatSkinPart.bubble,
+          id,
+        ),
+        'https://52dmeme.com',
+      );
+      const quote = ValueKey('quote');
+      const bubble = ValueKey('character-bubble');
+      const end = ValueKey('end');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(key: quote, height: 24, child: Text('回复引用')),
+                // Web's .cm-main gap plus the quote button's bottom margin.
+                const SizedBox(height: 6),
+                ChatSkinSurface(
+                  key: bubble,
+                  part: ChatSkinPart.bubble,
+                  style: style,
+                  child: const Text('消息正文'),
+                ),
+                const SizedBox(key: end),
+              ],
+            ),
+          ),
+        ),
+      );
+      final board = tester.getRect(find.byKey(bubble));
+      final quoteBottom = tester.getBottomLeft(find.byKey(quote)).dy;
+      final artTop = tester.getTopLeft(find.text('角色')).dy;
+      expect(board.height, 12 + 62 + 2);
+      expect(tester.getTopLeft(find.byKey(end)).dy, board.bottom);
+      expect(artTop, greaterThanOrEqualTo(quoteBottom));
+    },
+  );
+
+  testWidgets('the cycling title and badge show the matching visible face', (
+    tester,
+  ) async {
+    ChatSkinStyle style(ChatSkinPart part, String css) => ChatSkinStyle(
+      ChatSkinSheet.parse(css, part, 'example-oath'),
+      'https://52dmeme.com',
+    );
+    final title = style(ChatSkinPart.title, '''
+      .cskin-title-example-oath { width: 168px; height: 24px; font-size: 0; padding: 0; }
+      .cskin-title-example-oath::before { position:absolute; inset:0;
+        content:'第一句'; text-align:center; font-size:12px;
+        animation: words 2s steps(1, end) infinite; }
+      @keyframes words { 0% { content:'第一句'; } 25%, 100% { content:'第二句'; } }
+    ''');
+    final badge = style(ChatSkinPart.badge, '''
+      .cskin-badge-example-oath { perspective: 140px; width: 26px; height: 28px; }
+      .cskin-badge-example-oath::before, .cskin-badge-example-oath::after {
+        position:absolute; inset:0; backface-visibility:hidden; font-size:10px; }
+      .cskin-badge-example-oath::before { content:'正面'; animation: front 2s linear infinite; }
+      .cskin-badge-example-oath::after { content:'背面'; animation: rear 2s linear infinite; }
+      @keyframes front { 0% { transform:rotateY(0deg); } 25%, 100% { transform:rotateY(180deg); } }
+      @keyframes rear { 0% { transform:rotateY(180deg); } 25%, 100% { transform:rotateY(360deg); } }
+    ''');
+    const titleKey = ValueKey('title');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ChatSkinSurface(
+                key: titleKey,
+                part: ChatSkinPart.title,
+                style: title,
+                child: const Text('套装名称'),
+              ),
+              ChatSkinSurface(
+                part: ChatSkinPart.badge,
+                style: badge,
+                child: const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('第一句'), findsOneWidget);
+    expect(find.text('套装名称'), findsNothing);
+    expect(
+      tester.getCenter(find.text('第一句')).dx,
+      closeTo(tester.getCenter(find.byKey(titleKey)).dx, 1),
+    );
+    expect(find.text('正面'), findsOneWidget);
+    expect(find.text('背面'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 520));
+    expect(find.text('第二句'), findsOneWidget);
+    expect(find.text('正面'), findsNothing);
+    expect(find.text('背面'), findsOneWidget);
+  });
+
   test('rejects CSS colors when reading lengths', () {
     const units = SkinUnits(Size(390, 844), 15);
     expect(units.read('#08122024'), isNull);
     expect(units.read('#0005'), isNull);
     expect(units.read('calc(100% - 12px)', basis: 200), 188);
+    expect(units.read('sin(90deg)'), closeTo(1, .0001));
+    expect(units.read('cos(.5turn)'), closeTo(-1, .0001));
   });
 
   test('samples keyframes, theme overrides, and reduced motion', () {

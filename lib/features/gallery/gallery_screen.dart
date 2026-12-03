@@ -2,8 +2,10 @@ import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/storage/app_preferences.dart';
@@ -49,8 +51,9 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
   }
 
   void _onScroll() {
-    if (_scrollCtrl.position.pixels >=
-        _scrollCtrl.position.maxScrollExtent - 420) {
+    final position = _scrollCtrl.position;
+    if (position.hasContentDimensions &&
+        position.extentAfter < position.viewportDimension * 2) {
       ref.read(galleryProvider.notifier).loadMore();
     }
   }
@@ -264,6 +267,9 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
         onRefresh: notifier.refresh,
         child: CustomScrollView(
           controller: _scrollCtrl,
+          // Build nearby tiles early so their thumbnail streams can start
+          // before they enter the viewport, without loading the whole feed.
+          scrollCacheExtent: const ScrollCacheExtent.viewport(1.5),
           physics: const BouncingScrollPhysics(
             parent: AlwaysScrollableScrollPhysics(),
           ),
@@ -431,16 +437,26 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
             else if (_compactGrid)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(14, 0, 14, bottomPad),
-                sliver: SliverToBoxAdapter(
-                  child: _CleanMasonryGrid(
-                    posts: posts,
-                    revealedIds: state.revealedSpoilerIds,
-                    blurSensitive: contentMode != GalleryContentMode.show,
-                    onTapPost: _openDetail,
-                    onRevealSpoiler: notifier.revealSpoiler,
-                    onToggleLike: _handleLike,
-                    onOpenFavorite: _openFavorite,
-                  ),
+                sliver: SliverMasonryGrid.count(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childCount: posts.length,
+                  itemBuilder: (context, index) {
+                    final post = posts[index];
+                    return _CompactGridCard(
+                      key: ValueKey(post.id),
+                      post: post,
+                      isBlurred:
+                          contentMode != GalleryContentMode.show &&
+                          post.isSensitive &&
+                          !state.revealedSpoilerIds.contains(post.id),
+                      onTap: () => _openDetail(post),
+                      onRevealSpoiler: () => notifier.revealSpoiler(post.id),
+                      onToggleLike: () => _handleLike(post),
+                      onOpenFavorite: () => _openFavorite(post),
+                    );
+                  },
                 ),
               )
             else
@@ -1564,98 +1580,9 @@ class _MinimalFilterPill extends StatelessWidget {
   }
 }
 
-class _CleanMasonryGrid extends StatelessWidget {
-  const _CleanMasonryGrid({
-    required this.posts,
-    required this.revealedIds,
-    required this.blurSensitive,
-    required this.onTapPost,
-    required this.onRevealSpoiler,
-    required this.onToggleLike,
-    required this.onOpenFavorite,
-  });
-
-  final List<MemePost> posts;
-  final Set<int> revealedIds;
-  final bool blurSensitive;
-  final ValueChanged<MemePost> onTapPost;
-  final ValueChanged<int> onRevealSpoiler;
-  final ValueChanged<MemePost> onToggleLike;
-  final ValueChanged<MemePost> onOpenFavorite;
-
-  @override
-  Widget build(BuildContext context) {
-    final left = <MemePost>[];
-    final right = <MemePost>[];
-    double leftH = 0;
-    double rightH = 0;
-
-    for (final post in posts) {
-      final rawRatio = (post.width > 0 && post.height > 0)
-          ? post.width / post.height
-          : 4 / 3;
-      final ratio = rawRatio.clamp(0.62, 1.55);
-      final estH = (1 / ratio) + (post.title.isNotEmpty ? 0.35 : 0.2);
-      if (leftH <= rightH) {
-        left.add(post);
-        leftH += estH;
-      } else {
-        right.add(post);
-        rightH += estH;
-      }
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            children: [
-              for (final post in left) ...[
-                _CompactGridCard(
-                  post: post,
-                  isBlurred:
-                      blurSensitive &&
-                      post.isSensitive &&
-                      !revealedIds.contains(post.id),
-                  onTap: () => onTapPost(post),
-                  onRevealSpoiler: () => onRevealSpoiler(post.id),
-                  onToggleLike: () => onToggleLike(post),
-                  onOpenFavorite: () => onOpenFavorite(post),
-                ),
-                const SizedBox(height: 10),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            children: [
-              for (final post in right) ...[
-                _CompactGridCard(
-                  post: post,
-                  isBlurred:
-                      blurSensitive &&
-                      post.isSensitive &&
-                      !revealedIds.contains(post.id),
-                  onTap: () => onTapPost(post),
-                  onRevealSpoiler: () => onRevealSpoiler(post.id),
-                  onToggleLike: () => onToggleLike(post),
-                  onOpenFavorite: () => onOpenFavorite(post),
-                ),
-                const SizedBox(height: 10),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _CompactGridCard extends StatelessWidget {
   const _CompactGridCard({
+    super.key,
     required this.post,
     required this.isBlurred,
     required this.onTap,

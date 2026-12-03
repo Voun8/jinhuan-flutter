@@ -1,19 +1,17 @@
 import 'package:flutter/material.dart';
 
-import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
 
 /// Red packet gameplay mode (`spec-main.md` §1.3).
 enum RedPacketKind {
-  lucky('拼手气', '手气'),
-  normal('普通', '普通'),
-  phrase('复读', '复读'),
-  cipher('密语', '密语'),
-  guess('猜词', '猜词');
+  lucky('拼手气'),
+  normal('普通'),
+  phrase('复读'),
+  cipher('密语'),
+  guess('猜词');
 
-  const RedPacketKind(this.label, this.sealLabel);
+  const RedPacketKind(this.label);
   final String label;
-  final String sealLabel;
 
   /// Maps backend string identifiers (`random`, `fixed`, `phrase`, `cipher`, `guess`, etc.).
   static RedPacketKind fromString(String? raw) {
@@ -48,12 +46,9 @@ enum RedPacketStatus {
   }
 }
 
-/// Signature Jinhuan Coral-Gold Red Packet widget.
-///
-/// Features the authentic hand-drawn coral paper look (`#F29A85`), `#663F37`
-/// 2px comic border + hard offset shadow, golden seal badge (`#FFE6B8` / `#FFF5DD`),
-/// type pill (拼手气 / 普通 / 口令 / 密语 / 猜词), and tactile press compression.
-class RedPacketCard extends StatefulWidget {
+/// A sealed envelope above a quiet metadata strip. Opening the details and
+/// sending a quick repeat are separate actions.
+class RedPacketCard extends StatelessWidget {
   const RedPacketCard({
     super.key,
     required this.prompt,
@@ -68,171 +63,99 @@ class RedPacketCard extends StatefulWidget {
     this.width = 248,
   });
 
-  /// Greeting or puzzle prompt shown on the front of the packet.
   final String prompt;
   final RedPacketKind kind;
   final RedPacketStatus status;
-
-  /// Optional secondary hint (e.g. "口令：「摸鱼万岁」" or "点击拆开领 D币").
   final String? subtitle;
-
-  /// Optional highlight tag (e.g. "50,000 D币").
   final String? amountLabel;
-
-  /// Optional footer count (e.g. "剩 3/5 份").
   final String? remainingText;
   final VoidCallback? onTap;
-
-  /// Optional 1-tap quick repeat handler for repeat/phrase red packets (`mode == 'phrase'`).
   final VoidCallback? onQuickRepeat;
   final bool isQuickRepeating;
   final double? width;
 
-  @override
-  State<RedPacketCard> createState() => _RedPacketCardState();
-}
+  String get _statusLabel => switch (status) {
+    RedPacketStatus.active => '待领取',
+    RedPacketStatus.claimed => '已领取',
+    RedPacketStatus.exhausted => '已领完',
+    RedPacketStatus.expired => '已过期',
+  };
 
-class _RedPacketCardState extends State<RedPacketCard> {
-  bool _pressed = false;
-
-  String get _defaultSubtitle => switch (widget.status) {
-        RedPacketStatus.active => switch (widget.kind) {
-            RedPacketKind.phrase => '点「一键复读」即可发送并拆开',
-            RedPacketKind.cipher => '解开密语领奖励',
-            RedPacketKind.guess => '参与猜词赢 D币',
-            _ => '点击拆开拼手气',
-          },
-        RedPacketStatus.claimed => '已领取 · 查看手气榜',
-        RedPacketStatus.exhausted => '已被领完 · 看看谁是手气王',
-        RedPacketStatus.expired => '红包已过期',
-      };
-
-  String get _sealChar => switch (widget.status) {
-        RedPacketStatus.active => '開',
-        RedPacketStatus.claimed => '已领',
-        RedPacketStatus.exhausted => '领完',
-        RedPacketStatus.expired => '过期',
-      };
+  String get _defaultSubtitle => switch (status) {
+    RedPacketStatus.active => switch (kind) {
+      RedPacketKind.phrase => '复读口令后即可拆开',
+      RedPacketKind.cipher => '解开密语领奖励',
+      RedPacketKind.guess => '参与猜词赢 D币',
+      _ => '轻点拆开红包',
+    },
+    _ => '查看红包详情',
+  };
 
   @override
   Widget build(BuildContext context) {
-    final opened = widget.status.isOpened;
-    final bgTop = opened
-        ? JinhuanColors.redPacketOpened
-        : JinhuanColors.redPacketCoral;
-    final bgBottom = opened
-        ? const Color(0xFFEAD0B8)
-        : JinhuanColors.redPacketCoralDeep;
-    final shadowOffset = _pressed ? const Offset(1, 1.5) : const Offset(2.5, 3.5);
+    final dark = context.jinhuan.isDark;
+    final active = !status.isOpened;
+    final paper = dark ? const Color(0xFF302527) : const Color(0xFFFFF7EE);
+    final accent = dark ? const Color(0xFFF2BC8F) : const Color(0xFF932F32);
+    final rule = dark ? const Color(0xFF61464B) : const Color(0xFFE6CBBE);
+    final ink = active || dark
+        ? const Color(0xFFFFF6E9)
+        : const Color(0xFF542C32);
+    final secondary = active
+        ? const Color(0xFFFFDCC2)
+        : dark
+        ? const Color(0xFFE8C4BC)
+        : const Color(0xFF764950);
+    final repeat =
+        active && kind == RedPacketKind.phrase && onQuickRepeat != null;
+    final hint = subtitle?.trim();
+    final amount = amountLabel?.trim() ?? '';
+    final remaining = remainingText?.trim() ?? '';
+    final typeStyle = TextStyle(
+      color: accent,
+      fontSize: 11.5,
+      fontWeight: FontWeight.w700,
+    );
+    final metaStyle = typeStyle.copyWith(
+      color: context.jinhuan.text2,
+      fontWeight: FontWeight.w500,
+    );
+    final title = prompt.trim();
 
-    return GestureDetector(
-      onTap: widget.onTap,
-      onTapDown: widget.onTap != null ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: widget.onTap != null ? (_) => setState(() => _pressed = false) : null,
-      onTapCancel: widget.onTap != null ? () => setState(() => _pressed = false) : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 90),
-        width: widget.width,
-        transform: Matrix4.translationValues(
-          _pressed ? 1.5 : 0,
-          _pressed ? 1.5 : 0,
-          0,
+    return SizedBox(
+      width: width,
+      child: Material(
+        color: paper,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(15),
+          side: BorderSide(color: rule),
         ),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: JinhuanColors.redPacketShadow,
-            width: 2,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: JinhuanColors.redPacketShadow,
-              blurRadius: 0,
-              offset: shadowOffset,
-            ),
-          ],
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [bgTop, bgBottom],
-          ),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Upper coral body with decorative arc & golden seal
-              Stack(
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: onTap,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Positioned(
-                    right: -18,
-                    top: -22,
-                    child: Container(
-                      width: 86,
-                      height: 86,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: JinhuanColors.redPacketGold.withValues(
-                          alpha: opened ? 0.16 : 0.25,
-                        ),
+                  Ink(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: active
+                            ? const [Color(0xFF9C2635), Color(0xFFB9403D)]
+                            : dark
+                            ? const [Color(0xFF57333A), Color(0xFF4B3038)]
+                            : const [Color(0xFFF2D5CA), Color(0xFFF7E3D8)],
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
+                    padding: const EdgeInsets.fromLTRB(13, 12, 10, 12),
                     child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        // Golden seal badge
-                        Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: opened
-                                ? JinhuanColors.redPacketSeal.withValues(alpha: 0.72)
-                                : JinhuanColors.redPacketSeal,
-                            border: Border.all(
-                              color: JinhuanColors.redPacketShadow,
-                              width: 1.8,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: JinhuanColors.redPacketShadow
-                                    .withValues(alpha: 0.25),
-                                offset: const Offset(0, 1.5),
-                              ),
-                            ],
-                          ),
-                          alignment: Alignment.center,
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: const Color(0xFFD99A3B)
-                                    .withValues(alpha: opened ? 0.45 : 0.9),
-                                width: 1.2,
-                              ),
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              _sealChar,
-                              style: TextStyle(
-                                color: opened
-                                    ? JinhuanColors.redPacketInk
-                                        .withValues(alpha: 0.65)
-                                    : const Color(0xFF9A3412),
-                                fontSize: _sealChar.length == 1 ? 17 : 10.5,
-                                fontWeight: FontWeight.w800,
-                                height: 1,
-                              ),
-                            ),
-                          ),
-                        ),
+                        _EnvelopeSeal(accent: secondary, sealed: active),
                         const SizedBox(width: 11),
                         Expanded(
                           child: Column(
@@ -240,187 +163,166 @@ class _RedPacketCardState extends State<RedPacketCard> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                widget.prompt.isEmpty ? '恭喜发财，摸鱼大吉' : widget.prompt,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                                _statusLabel,
                                 style: TextStyle(
-                                  color: JinhuanColors.redPacketInk.withValues(
-                                    alpha: opened ? 0.75 : 1,
-                                  ),
-                                  fontSize: 14.5,
+                                  color: secondary,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                   height: 1.25,
                                 ),
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                widget.subtitle ?? _defaultSubtitle,
-                                maxLines: 1,
+                                title.isEmpty ? '恭喜发财，摸鱼大吉' : title,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: JinhuanColors.redPacketInk.withValues(
-                                    alpha: opened ? 0.58 : 0.8,
-                                  ),
+                                  color: ink,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.25,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                hint?.isNotEmpty == true
+                                    ? hint!
+                                    : _defaultSubtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: secondary,
                                   fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
+                                  height: 1.25,
                                 ),
                               ),
                             ],
                           ),
                         ),
+                        if (onTap != null) ...[
+                          const SizedBox(width: 5),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: secondary,
+                            size: 17,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 9,
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      runSpacing: 4,
+                      spacing: 9,
+                      children: [
+                        Text('${kind.label}红包', style: typeStyle),
+                        if (amount.isNotEmpty)
+                          Text(
+                            amount,
+                            style: JinhuanTheme.tabular(
+                              metaStyle.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        if (remaining.isNotEmpty && remaining != _statusLabel)
+                          Text(remaining, style: metaStyle),
                       ],
                     ),
                   ),
                 ],
               ),
-              // 1-Tap Quick Repeat bar for Repeat Red Packets (复读红包)
-              if (widget.kind == RedPacketKind.phrase &&
-                  widget.onQuickRepeat != null &&
-                  !opened)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.isQuickRepeating ? null : widget.onQuickRepeat,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 140),
-                      opacity: widget.isQuickRepeating ? 0.65 : 1,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: JinhuanColors.redPacketSeal,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: JinhuanColors.redPacketShadow,
-                            width: 1.5,
-                          ),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: JinhuanColors.redPacketShadow,
-                              offset: Offset(1, 1.5),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (widget.isQuickRepeating) ...[
-                              const SizedBox(
-                                width: 12,
-                                height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Color(0xFF9A3412),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              const Text(
-                                '正在复读并拆包...',
-                                style: TextStyle(
-                                  color: Color(0xFF9A3412),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ] else ...[
-                              const Icon(
-                                Icons.repeat_rounded,
-                                size: 15,
-                                color: Color(0xFF9A3412),
-                              ),
-                              const SizedBox(width: 5),
-                              const Text(
-                                '一键复读',
-                                style: TextStyle(
-                                  color: Color(0xFF9A3412),
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
+            ),
+            if (repeat) ...[
+              Divider(height: 1, color: rule),
+              TextButton.icon(
+                onPressed: isQuickRepeating ? null : onQuickRepeat,
+                style: TextButton.styleFrom(
+                  foregroundColor: accent,
+                  disabledForegroundColor: context.jinhuan.text2,
+                  shape: const RoundedRectangleBorder(),
+                  minimumSize: const Size(0, 44),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              // Warm golden parchment footer strip
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                decoration: BoxDecoration(
-                  color: opened
-                      ? JinhuanColors.redPacketPaperLight.withValues(alpha: 0.82)
-                      : JinhuanColors.redPacketPaperLight,
-                  border: const Border(
-                    top: BorderSide(
-                      color: JinhuanColors.redPacketShadow,
-                      width: 1.4,
-                    ),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    // Type pill
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6.5,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: opened
-                            ? JinhuanColors.redPacketOpened
-                            : JinhuanColors.redPacketGold,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: JinhuanColors.redPacketShadow.withValues(alpha: 0.55),
-                          width: 1,
+                icon: isQuickRepeating
+                    ? SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: accent,
                         ),
-                      ),
-                      child: Text(
-                        '${widget.kind.label}红包',
-                        style: const TextStyle(
-                          color: JinhuanColors.redPacketInk,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          height: 1.15,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    if (widget.amountLabel != null &&
-                        widget.amountLabel!.isNotEmpty)
-                      Text(
-                        widget.amountLabel!,
-                        style: JinhuanTheme.tabular(
-                          const TextStyle(
-                            color: JinhuanColors.redPacketCoinInk,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    const Spacer(),
-                    Text(
-                      widget.remainingText ??
-                          (opened ? '尽欢红包' : 'D币红包'),
-                      style: JinhuanTheme.tabular(
-                        TextStyle(
-                          color: JinhuanColors.redPacketInk.withValues(alpha: 0.65),
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                      )
+                    : const Icon(Icons.repeat_rounded, size: 15),
+                label: Text(isQuickRepeating ? '正在复读…' : '一键复读'),
               ),
             ],
-          ),
+          ],
         ),
       ),
     );
   }
+}
+
+class _EnvelopeSeal extends StatelessWidget {
+  const _EnvelopeSeal({required this.accent, required this.sealed});
+
+  final Color accent;
+  final bool sealed;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    size: const Size(36, 44),
+    painter: _EnvelopePainter(accent, sealed),
+  );
+}
+
+class _EnvelopePainter extends CustomPainter {
+  const _EnvelopePainter(this.accent, this.sealed);
+
+  final Color accent;
+  final bool sealed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final envelope = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      const Radius.circular(8),
+    );
+    final paint = Paint()..color = accent.withValues(alpha: .12);
+    canvas.drawRRect(envelope, paint);
+    paint
+      ..color = accent.withValues(alpha: .75)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    canvas.drawRRect(envelope.deflate(.6), paint);
+    final middle = size.width / 2;
+    final fold = size.height * .54;
+    final flap = Path()
+      ..moveTo(1, 11)
+      ..quadraticBezierTo(middle, fold * 2 - 11, size.width - 1, 11);
+    canvas.drawPath(flap, paint);
+    paint
+      ..style = PaintingStyle.fill
+      ..color = accent;
+    canvas.drawCircle(Offset(middle, fold), 6, paint);
+    paint.color = sealed ? const Color(0xFFA12C36) : const Color(0xFF66434A);
+    final seal = Path()
+      ..moveTo(middle, fold - 3.3)
+      ..lineTo(middle + 3.3, fold)
+      ..lineTo(middle, fold + 3.3)
+      ..lineTo(middle - 3.3, fold)
+      ..close();
+    canvas.drawPath(seal, paint);
+  }
+
+  @override
+  bool shouldRepaint(_EnvelopePainter oldDelegate) =>
+      accent != oldDelegate.accent || sealed != oldDelegate.sealed;
 }

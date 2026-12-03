@@ -154,10 +154,11 @@ class ChatSkinSurface extends StatelessWidget {
       child = DefaultTextStyle.merge(style: type, child: child);
     }
 
+    final perspective = units.read(box['perspective']);
     final layers = [
       for (final css in [before, after])
         if (skinContent(css['content']) != null && css['display'] != 'none')
-          _SkinPseudo(css, units, type, art),
+          _SkinPseudo(css, units, type, art, perspective, box['border-radius']),
     ];
     final flow = [
       for (final layer in layers)
@@ -195,8 +196,28 @@ class ChatSkinSurface extends StatelessWidget {
     final minHeight =
         _length(box, units, 'min-height', 'min-block-size', viewport.height) ??
         0;
-    final maxWidth =
-        _length(box, units, 'max-width', 'max-inline-size', width) ?? width;
+    final margin = units.edges(box['margin'], basis: width);
+    double marginSide(String logical, String physical, double fallback) =>
+        math.max(
+          0,
+          units.read(box[logical] ?? box[physical], basis: width) ?? fallback,
+        );
+    final outside = EdgeInsets.only(
+      left: marginSide('margin-inline-start', 'margin-left', margin.left),
+      right: marginSide('margin-inline-end', 'margin-right', margin.right),
+      // In the web message's column these are outside the box. They reserve
+      // room for art that extends above the bubble into the reply preview.
+      top: isBubble
+          ? marginSide('margin-block-start', 'margin-top', margin.top)
+          : 0,
+      bottom: isBubble
+          ? marginSide('margin-block-end', 'margin-bottom', margin.bottom)
+          : 0,
+    );
+    final maxWidth = math.min(
+      _length(box, units, 'max-width', 'max-inline-size', width) ?? width,
+      math.max(0.0, width - outside.horizontal),
+    );
     child = Padding(padding: padding, child: child);
     if (fixedHeight != null || fixedWidth != null || minHeight > 0) {
       child = Align(
@@ -232,10 +253,13 @@ class ChatSkinSurface extends StatelessWidget {
     );
     result = paint.draw(result, color: fallback, decorate: !isFrame);
     if (box['overflow'] == 'hidden') result = ClipRect(child: result);
-    return paint.effects(
+    result = paint.effects(
       result,
-      Size(fixedWidth ?? width, fixedHeight ?? minHeight),
+      Size(fixedWidth ?? maxWidth, fixedHeight ?? minHeight),
     );
+    return outside == EdgeInsets.zero
+        ? result
+        : Padding(padding: outside, child: result);
   }
 
   Widget _positionedLayers(Iterable<_SkinPseudo> layers, EdgeInsets border) =>
@@ -396,11 +420,20 @@ Shadow? _textShadow(String expression, SkinUnits units, Color ink) {
 }
 
 class _SkinPseudo {
-  const _SkinPseudo(this.css, this.parentUnits, this.parentText, this.art);
+  const _SkinPseudo(
+    this.css,
+    this.parentUnits,
+    this.parentText,
+    this.art,
+    this.perspective,
+    this.parentRadius,
+  );
   final Map<String, String> css;
   final SkinUnits parentUnits;
   final TextStyle parentText;
   final SkinArtLookup art;
+  final double? perspective;
+  final String? parentRadius;
 
   bool get absolute => css['position'] == 'absolute';
   int get z => int.tryParse(css['z-index'] ?? '') ?? 0;
@@ -489,16 +522,25 @@ class _SkinPseudo {
   Widget _widget(Size size) {
     final type = _textStyle(css, parentUnits, parentText);
     final units = SkinUnits(parentUnits.viewport, type.fontSize!);
-    final paint = SkinPaint(css, units, type.color!, art);
+    final paint = SkinPaint(
+      css['border-radius'] == 'inherit'
+          ? {...css, 'border-radius': parentRadius ?? '0'}
+          : css,
+      units,
+      type.color!,
+      art,
+    );
     final content = skinContent(css['content']) ?? '';
     final padding = _padding(css, units, size.width) + paint.border;
     final label = content.isEmpty || type.fontSize == 0
         ? const SizedBox.shrink()
         : Align(
             alignment: css['text-align'] == 'center'
-                ? Alignment.center
-                : Alignment.centerLeft,
-            widthFactor: 1,
+                ? Alignment.topCenter
+                : Alignment.topLeft,
+            widthFactor: css['text-align'] == 'center' && size.width > 0
+                ? null
+                : 1,
             heightFactor: 1,
             child: Text(
               content,
@@ -512,6 +554,6 @@ class _SkinPseudo {
       color: Colors.transparent,
     );
     if (css['overflow'] == 'hidden') result = ClipRect(child: result);
-    return paint.effects(result, size);
+    return paint.effects(result, size, perspective: perspective);
   }
 }
