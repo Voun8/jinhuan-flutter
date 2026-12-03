@@ -6,10 +6,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
+import '../../core/widgets/jinhuan_emoji_picker.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/chat_model.dart';
 
-final _linkPattern = RegExp(r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''');
+final _linkPattern = RegExp(jinhuanHttpLink);
 final _publicHost = RegExp(r'^[a-z0-9.-]+\.[a-z0-9.-]+$', caseSensitive: false);
 final _hostLetter = RegExp(r'[a-z]', caseSensitive: false);
 final _platformLinks = <RegExp>[
@@ -66,6 +67,18 @@ Iterable<({int index, Uri uri})> chatWebLinks(
     }
     if (uri != linkedImage) yield (index: distinct.length - 1, uri: uri);
     if (distinct.length == 2) break;
+  }
+}
+
+Future<void> openChatLink(BuildContext context, Uri uri) async {
+  var opened = false;
+  try {
+    opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } on Exception {
+    // Some devices have no app registered for the address.
+  }
+  if (!opened && context.mounted) {
+    JinhuanToast.show(context, '无法打开链接');
   }
 }
 
@@ -153,20 +166,7 @@ class _ChatLinkCard extends ConsumerWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () async {
-            var opened = false;
-            try {
-              opened = await launchUrl(
-                uri,
-                mode: LaunchMode.externalApplication,
-              );
-            } on Exception {
-              // The platform may have no browser that can open this address.
-            }
-            if (!opened && context.mounted) {
-              JinhuanToast.show(context, '无法打开链接');
-            }
-          },
+          onTap: () => openChatLink(context, uri),
           child: Padding(
             padding: const EdgeInsets.all(10),
             child: Row(

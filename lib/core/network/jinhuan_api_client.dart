@@ -802,18 +802,36 @@ class JinhuanApiClient {
 
   Future<List<CommunitySkinItem>> getCommunitySkins() async {
     final data = await _getJson('/api/community-skins');
-    final raw = data['entries'];
-    if (raw is List) {
-      return raw
-          .whereType<Map<String, dynamic>>()
-          .map(CommunitySkinItem.fromJson)
-          .toList();
+    Iterable<CommunitySkinItem> read(String key) sync* {
+      if (data[key] case final List entries) {
+        yield* entries.whereType<Map<String, dynamic>>().map(
+          CommunitySkinItem.fromJson,
+        );
+      }
     }
-    return const [];
+
+    final skins = {for (final skin in read('entries')) skin.id: skin};
+    for (final old in read('archived')) {
+      final bubble = old.components['bubble'];
+      if (bubble == null) continue;
+      final current = skins[old.id];
+      if (current == null) {
+        skins[old.id] = old;
+      } else if (!current.components.containsKey('bubble')) {
+        skins[old.id] = current.copyWith(
+          components: {...current.components, 'bubble': bubble},
+        );
+      }
+    }
+    return skins.values.toList();
   }
 
   Future<String> getCommunitySkinCss(String id, String kind, String hash) =>
       _getSkinText('/api/community-skins/css/$id/$kind/$hash');
+
+  Future<String> getPersonalSkinArt() => _getSkinText('/personal-v2-art.css');
+
+  Future<String> getChatSkinPresets() => _getSkinText('/chat.css');
 
   Future<Map<String, String>> getPersonalSkinNames() async {
     final result = <String, String>{};

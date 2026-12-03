@@ -39,8 +39,8 @@ class JinhuanTagChip extends StatelessWidget {
 
     final bg = selected
         ? (color != null
-            ? accent.withValues(alpha: p.isDark ? 0.24 : 0.14)
-            : p.primarySoft)
+              ? accent.withValues(alpha: p.isDark ? 0.24 : 0.14)
+              : p.primarySoft)
         : p.surface2;
     final border = selected ? accent.withValues(alpha: 0.55) : p.line;
     final fg = selected ? accent : p.text2;
@@ -170,7 +170,10 @@ class JinhuanSectionHeader extends StatelessWidget {
             TextButton(
               onPressed: onAction,
               style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
@@ -240,11 +243,7 @@ class JinhuanEmptyState extends StatelessWidget {
                   width: 1,
                 ),
               ),
-              child: Icon(
-                icon,
-                size: compact ? 22 : 28,
-                color: p.primary,
-              ),
+              child: Icon(icon, size: compact ? 22 : 28, color: p.primary),
             ),
             SizedBox(height: compact ? 12 : 16),
             Text(
@@ -262,10 +261,7 @@ class JinhuanEmptyState extends StatelessWidget {
             ],
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 16),
-              FilledButton(
-                onPressed: onAction,
-                child: Text(actionLabel!),
-              ),
+              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
             ],
           ],
         ),
@@ -318,6 +314,39 @@ class JinhuanGlassBar extends StatelessWidget {
     }
 
     // Edge-to-edge top/bottom glass bars with subtle top caustic sheen + hairline rim.
+    final surface = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: p.isDark
+              ? [
+                  const Color(0xFF243E32).withValues(alpha: 0.78),
+                  const Color(0xFF192E24).withValues(alpha: 0.72),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.80),
+                  JinhuanColors.lightBg.withValues(alpha: 0.70),
+                ],
+        ),
+        border: Border(
+          top: showTopBorder
+              ? BorderSide(color: p.glassRimBright, width: 1)
+              : BorderSide.none,
+          bottom: showBottomBorder
+              ? BorderSide(
+                  color: p.isDark
+                      ? p.line.withValues(alpha: 0.75)
+                      : p.glassRimSoft,
+                  width: 1,
+                )
+              : BorderSide.none,
+        ),
+      ),
+      child: child,
+    );
+    if (sigma == 0) return surface;
     return ClipRect(
       child: BackdropFilter(
         filter: ImageFilter.blur(
@@ -325,38 +354,7 @@ class JinhuanGlassBar extends StatelessWidget {
           sigmaY: sigma,
           tileMode: TileMode.mirror,
         ),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: p.isDark
-                  ? [
-                      const Color(0xFF243E32).withValues(alpha: 0.78),
-                      const Color(0xFF192E24).withValues(alpha: 0.72),
-                    ]
-                  : [
-                      Colors.white.withValues(alpha: 0.80),
-                      JinhuanColors.lightBg.withValues(alpha: 0.70),
-                    ],
-            ),
-            border: Border(
-              top: showTopBorder
-                  ? BorderSide(color: p.glassRimBright, width: 1)
-                  : BorderSide.none,
-              bottom: showBottomBorder
-                  ? BorderSide(
-                      color: p.isDark
-                          ? p.line.withValues(alpha: 0.75)
-                          : p.glassRimSoft,
-                      width: 1,
-                    )
-                  : BorderSide.none,
-            ),
-          ),
-          child: child,
-        ),
+        child: surface,
       ),
     );
   }
@@ -436,7 +434,9 @@ abstract final class JinhuanToast {
       JinhuanToastType.info => (LucideIcons.sparkles, p.brandAccent),
     };
 
-    final bg = p.isDark ? JinhuanColors.lightSurface : JinhuanColors.darkSurface;
+    final bg = p.isDark
+        ? JinhuanColors.lightSurface
+        : JinhuanColors.darkSurface;
     final fg = p.isDark ? JinhuanColors.lightText : JinhuanColors.darkText;
 
     messenger

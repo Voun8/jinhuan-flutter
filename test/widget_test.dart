@@ -41,6 +41,66 @@ void main() {
     expect(find.text('打开图片'), findsOneWidget);
   });
 
+  testWidgets('swipes through images and pans the zoomed image', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showJinhuanImageViewer(
+                  context,
+                  images: const [
+                    MemeMediaItem(),
+                    MemeMediaItem(),
+                    MemeMediaItem(),
+                  ],
+                  initialIndex: 1,
+                ),
+                child: const Text('打开图片'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开图片'));
+    await tester.pumpAndSettle();
+    final pages = find.byType(PageView);
+    expect(find.text('2 / 3'), findsOneWidget);
+
+    await tester.fling(pages, const Offset(-250, 0), 700);
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 3'), findsOneWidget);
+    await tester.fling(pages, const Offset(250, 0), 700);
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 3'), findsOneWidget);
+
+    final focused = find.byWidgetPredicate(
+      (widget) =>
+          widget is InteractiveViewer &&
+          widget.transformationController != null,
+    );
+    final transform = tester
+        .widget<InteractiveViewer>(focused)
+        .transformationController!;
+    transform.value = Matrix4.diagonal3Values(2, 2, 1);
+    await tester.pump();
+    await tester.fling(pages, const Offset(-225, 0), 700);
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 3'), findsOneWidget);
+    expect(transform.value.getTranslation().x, lessThan(0));
+
+    await tester.tap(find.text('上一张'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(Matrix4.identity(), transform.value);
+  });
+
   testWidgets('account fields stay usable with the iOS keyboard inset', (
     tester,
   ) async {

@@ -18,6 +18,7 @@ import '../../data/repositories/session_repository.dart';
 import '../profile/auth_sheet.dart';
 import 'folders_sheet.dart';
 import 'gallery_filter_sheet.dart';
+import 'gallery_seen_region.dart';
 import 'meme_detail_screen.dart';
 import 'publish_meme_sheet.dart';
 
@@ -590,7 +591,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
         : 4 / 3;
     final displayRatio = naturalRatio.clamp(0.56, 3.6);
 
-    return Container(
+    Widget buildCard(VoidCallback? onLoaded) => Container(
       decoration: BoxDecoration(
         color: p.surface,
         borderRadius: BorderRadius.circular(20),
@@ -633,9 +634,15 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                         ),
                       ),
                       const SizedBox(height: 1),
-                      Text(
-                        _relativeTime(post.createdAt),
-                        style: TextStyle(fontSize: 12, color: p.text3),
+                      Row(
+                        spacing: 5,
+                        children: [
+                          if (!post.seen) const GalleryUnseenDot(),
+                          Text(
+                            _relativeTime(post.createdAt),
+                            style: TextStyle(fontSize: 12, color: p.text3),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -701,6 +708,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                             post.imageUrl,
                           ],
                           allowHtml: !isBlurred,
+                          onLoaded: onLoaded,
                         ),
                       ),
                       if (isBlurred)
@@ -1004,6 +1012,14 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
           ),
         ],
       ),
+    );
+
+    return GallerySeenRegion(
+      key: ValueKey(post.id),
+      postId: post.id,
+      unseen: !post.seen && !isBlurred,
+      waitForImage: image != null,
+      builder: buildCard,
     );
   }
 }
@@ -1667,7 +1683,7 @@ class _CompactGridCard extends StatelessWidget {
         : post.text.trim();
     final isSaved = post.favFolderIds.isNotEmpty;
 
-    return GestureDetector(
+    Widget buildCard(VoidCallback? onLoaded) => GestureDetector(
       onTap: isBlurred ? onRevealSpoiler : onTap,
       child: Container(
         decoration: BoxDecoration(
@@ -1695,6 +1711,7 @@ class _CompactGridCard extends StatelessWidget {
                     ],
                     fit: BoxFit.cover,
                     allowHtml: !isBlurred,
+                    onLoaded: onLoaded,
                   ),
                 ),
               )
@@ -1721,6 +1738,10 @@ class _CompactGridCard extends StatelessWidget {
                     tier: 0,
                   ),
                   const SizedBox(width: 6),
+                  if (!post.seen) ...[
+                    const GalleryUnseenDot(),
+                    const SizedBox(width: 4),
+                  ],
                   Expanded(
                     child: Text(
                       post.authorName,
@@ -1756,6 +1777,14 @@ class _CompactGridCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+
+    return GallerySeenRegion(
+      key: ValueKey(post.id),
+      postId: post.id,
+      unseen: !post.seen && !isBlurred,
+      waitForImage: image != null,
+      builder: buildCard,
     );
   }
 }

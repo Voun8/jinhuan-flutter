@@ -14,6 +14,7 @@ class UserDeco {
     this.communityFrame,
     this.communityTitle,
     this.communityBadge,
+    this.communityReply,
     this.personalTitle,
     this.officialTitle,
     this.scope,
@@ -35,6 +36,7 @@ class UserDeco {
   final String? communityFrame;
   final String? communityTitle;
   final String? communityBadge;
+  final String? communityReply;
   final String? personalTitle;
   final String? officialTitle;
   final String? scope;
@@ -73,6 +75,7 @@ class UserDeco {
       communityFrame: communityFrame ?? this.communityFrame,
       communityTitle: communityTitle,
       communityBadge: communityBadge,
+      communityReply: communityReply,
       personalTitle: personalTitle,
       officialTitle: officialTitle,
       scope: scope,
@@ -121,6 +124,7 @@ class UserDeco {
       communityFrame: community['frame']?.toString(),
       communityTitle: community['title']?.toString(),
       communityBadge: community['badge']?.toString(),
+      communityReply: community['reply']?.toString(),
       personalTitle: json['pt'] as String?,
       officialTitle: json['ot'] as String?,
       scope: json['sc'] as String?,
@@ -150,12 +154,14 @@ class UserDeco {
       if (communityBubble != null ||
           communityFrame != null ||
           communityTitle != null ||
-          communityBadge != null)
+          communityBadge != null ||
+          communityReply != null)
         'community': {
           if (communityBubble != null) 'bubble': communityBubble,
           if (communityFrame != null) 'frame': communityFrame,
           if (communityTitle != null) 'title': communityTitle,
           if (communityBadge != null) 'badge': communityBadge,
+          if (communityReply != null) 'reply': communityReply,
         },
     };
   }

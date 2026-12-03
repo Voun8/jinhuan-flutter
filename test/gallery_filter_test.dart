@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/core/network/jinhuan_api_client.dart';
@@ -8,6 +9,7 @@ import 'package:jinhuan_app/core/storage/app_preferences.dart';
 import 'package:jinhuan_app/data/models/gallery_model.dart';
 import 'package:jinhuan_app/data/repositories/gallery_repository.dart';
 import 'package:jinhuan_app/data/repositories/session_repository.dart';
+import 'package:jinhuan_app/features/gallery/gallery_seen_region.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _GuestSession extends SessionNotifier {
@@ -16,7 +18,84 @@ class _GuestSession extends SessionNotifier {
       const SessionState(currentUser: SessionState.guestUser);
 }
 
+class _ReadGallery extends GalleryNotifier {
+  @override
+  GalleryState build() => GalleryState(
+    posts: [
+      MemePost.fromJson({'id': 7, 'kind': 'image'}),
+    ],
+  );
+
+  @override
+  void markSeen(int postId) {
+    if (postId == 7) {
+      state = state.copyWith(posts: [state.posts.single.copyWith(seen: true)]);
+    }
+  }
+}
+
 void main() {
+  testWidgets('clears the dot after loaded media stays visible for 800ms', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    VoidCallback? loadImage;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [galleryProvider.overrideWith(_ReadGallery.new)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              controller: controller,
+              children: [
+                const SizedBox(height: 70),
+                Consumer(
+                  builder: (context, ref, _) {
+                    final unseen = !ref
+                        .watch(galleryProvider)
+                        .posts
+                        .single
+                        .seen;
+                    return GallerySeenRegion(
+                      postId: 7,
+                      unseen: unseen,
+                      waitForImage: true,
+                      builder: (onLoaded) {
+                        loadImage = onLoaded;
+                        return SizedBox(
+                          height: 220,
+                          child: unseen
+                              ? const Center(child: GalleryUnseenDot())
+                              : null,
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 650),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(GalleryUnseenDot), findsOneWidget);
+    loadImage!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    controller.jumpTo(340);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    controller.jumpTo(0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 799));
+    expect(find.byType(GalleryUnseenDot), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.byType(GalleryUnseenDot), findsNothing);
+  });
+
   test('applies website filter parameters and ignores older results', () async {
     SharedPreferences.setMockInitialValues({});
     final oldStarted = Completer<void>();

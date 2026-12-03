@@ -142,7 +142,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
     if (filters.onlyUnseen && loggedIn) {
       await Future.wait(_seenWrites.values.toList());
     }
-    return api.getPosts(
+    final posts = await api.getPosts(
       sort: filters.sortMode == GallerySortMode.hot ? 'hot' : 'new',
       limit: _pageSize,
       offset: offset,
@@ -156,6 +156,11 @@ class GalleryNotifier extends Notifier<GalleryState> {
       nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
       guestSeen: !loggedIn && filters.onlyUnseen ? _guestSeen : const {},
     );
+    if (loggedIn || _guestSeen.isEmpty) return posts;
+    return [
+      for (final post in posts)
+        _guestSeen.contains(post.id) ? post.copyWith(seen: true) : post,
+    ];
   }
 
   @override

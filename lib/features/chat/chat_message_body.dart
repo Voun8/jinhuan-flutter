@@ -10,11 +10,13 @@ class ChatMessageBody extends StatelessWidget {
     required this.body,
     required this.onJumpToMessage,
     required this.onOpenPost,
+    required this.onOpenLink,
   });
 
   final String body;
   final void Function(int messageId, int? groupId) onJumpToMessage;
   final ValueChanged<int> onOpenPost;
+  final ValueChanged<Uri> onOpenLink;
 
   static final _stickerOnly = RegExp(r'^\s*(?:\[[a-z]+:[a-z0-9_]+\]\s*){1,3}$');
   static final _reference = RegExp(r'^(msg|m|g):(\d+)$');
@@ -29,9 +31,9 @@ class ChatMessageBody extends StatelessWidget {
       blocks.add(
         JinhuanReplyText(
           text: text,
-          style: _style,
           stylePresets: false,
           stickerSize: _stickerOnly.hasMatch(body) ? 64 : 24,
+          onOpenLink: onOpenLink,
         ),
       );
     }
@@ -61,6 +63,7 @@ class ChatMessageBody extends StatelessWidget {
         _BodyQuote(
           author: metadata.first.trim(),
           text: match[2]!.trim(),
+          onOpenLink: onOpenLink,
           onTap: target == null
               ? null
               : kind == 'm'
@@ -75,60 +78,85 @@ class ChatMessageBody extends StatelessWidget {
     } else {
       addText(body.substring(start).replaceFirst(_lineBreakEdges, ''));
     }
-    return Column(
+    final content = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 5,
+      crossAxisAlignment: start == 0
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.stretch,
       children: blocks,
     );
+    return start == 0 ? content : IntrinsicWidth(child: content);
   }
 }
 
 class _BodyQuote extends StatelessWidget {
-  const _BodyQuote({required this.author, required this.text, this.onTap});
+  const _BodyQuote({
+    required this.author,
+    required this.text,
+    required this.onOpenLink,
+    this.onTap,
+  });
 
   final String author;
   final String text;
+  final ValueChanged<Uri> onOpenLink;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
     final ink = DefaultTextStyle.of(context).style.color ?? p.text;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
-        decoration: BoxDecoration(
-          color: ink.withValues(alpha: 0.06),
-          border: Border(
-            left: BorderSide(color: ink.withValues(alpha: 0.24), width: 3),
-          ),
-          borderRadius: const BorderRadius.horizontal(
-            right: Radius.circular(6),
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 3,
-          children: [
-            if (author.isNotEmpty)
-              Text(
-                '$author：',
-                style: TextStyle(
-                  color: ink.withValues(alpha: 0.8),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            JinhuanReplyText(
-              text: text,
-              style: ChatMessageBody._style.copyWith(fontSize: 13.5),
-              stylePresets: false,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+          decoration: BoxDecoration(
+            color: p.text.withValues(alpha: 0.04),
+            border: Border(left: BorderSide(color: p.line, width: 4)),
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(6),
             ),
-          ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 4,
+            children: [
+              if (author.isNotEmpty)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '$author：',
+                        style: TextStyle(
+                          color: p.text2,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (onTap != null)
+                      SizedBox.square(
+                        dimension: 18,
+                        child: Icon(
+                          Icons.chevron_right,
+                          size: 13,
+                          color: p.text3,
+                        ),
+                      ),
+                  ],
+                ),
+              JinhuanReplyText(
+                text: text,
+                style: ChatMessageBody._style.copyWith(color: ink),
+                stylePresets: false,
+                onOpenLink: onOpenLink,
+              ),
+            ],
+          ),
         ),
       ),
     );

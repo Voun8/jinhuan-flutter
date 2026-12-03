@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -382,7 +383,7 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
 
 /// Renders text containing inline `[pack:name]` stickers AND styled official
 /// `BOOST_PRESETS` art typography (matching `52dmeme.com`!).
-class JinhuanReplyText extends StatelessWidget {
+class JinhuanReplyText extends StatefulWidget {
   const JinhuanReplyText({
     super.key,
     required this.text,
@@ -390,6 +391,7 @@ class JinhuanReplyText extends StatelessWidget {
     this.stickerSize = 20,
     this.maxLines,
     this.stylePresets = true,
+    this.onOpenLink,
   });
 
   final String text;
@@ -397,23 +399,58 @@ class JinhuanReplyText extends StatelessWidget {
   final double stickerSize;
   final int? maxLines;
   final bool stylePresets;
+  final ValueChanged<Uri>? onOpenLink;
 
-  static final RegExp _stickerRe = RegExp(r'\[([a-z]+):([a-z0-9_]+)\]');
+  @override
+  State<JinhuanReplyText> createState() => _JinhuanReplyTextState();
+}
+
+const _stickerToken = r'\[([a-z]+):([a-z0-9_]+)\]';
+const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
+
+class _JinhuanReplyTextState extends State<JinhuanReplyText> {
+  static final _stickers = RegExp(_stickerToken);
+  static final _linksAndStickers = RegExp('$_stickerToken|($jinhuanHttpLink)');
+  final _linkRecognizers = <String, TapGestureRecognizer>{};
+
+  @override
+  void didUpdateWidget(JinhuanReplyText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text || widget.onOpenLink == null) {
+      _clearLinks();
+    }
+  }
+
+  @override
+  void dispose() {
+    _clearLinks();
+    super.dispose();
+  }
+
+  void _clearLinks() {
+    for (final recognizer in _linkRecognizers.values) {
+      recognizer.dispose();
+    }
+    _linkRecognizers.clear();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final text = widget.text;
+    final maxLines = widget.maxLines;
     final presetIdx = kJinhuanBoostPresets.indexOf(text.trim());
-    if (stylePresets && presetIdx >= 0) {
+    if (widget.stylePresets && presetIdx >= 0) {
       return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
     }
 
-    final matches = _stickerRe.allMatches(text).toList();
+    final pattern = widget.onOpenLink == null ? _stickers : _linksAndStickers;
+    final matches = pattern.allMatches(text).toList();
     if (matches.isEmpty) {
       return Text(
         text,
         maxLines: maxLines,
         overflow: maxLines != null ? TextOverflow.ellipsis : null,
-        style: style,
+        style: widget.style,
       );
     }
 
@@ -422,6 +459,32 @@ class JinhuanReplyText extends StatelessWidget {
     for (final m in matches) {
       if (m.start > cursor) {
         spans.add(TextSpan(text: text.substring(cursor, m.start)));
+      }
+      cursor = m.end;
+      if (m[1] == null) {
+        final address = m[3]!;
+        final uri = Uri.tryParse(address);
+        if (uri == null || uri.host.isEmpty) {
+          spans.add(TextSpan(text: address));
+          continue;
+        }
+        final recognizer = _linkRecognizers.putIfAbsent(
+          address,
+          () =>
+              TapGestureRecognizer()
+                ..onTap = () => widget.onOpenLink?.call(uri),
+        );
+        spans.add(
+          TextSpan(
+            text: address,
+            style: TextStyle(
+              color: context.jinhuan.primary,
+              decoration: TextDecoration.underline,
+            ),
+            recognizer: recognizer,
+          ),
+        );
+        continue;
       }
       final pack = m.group(1)!;
       final name = m.group(2)!;
@@ -432,20 +495,19 @@ class JinhuanReplyText extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 1.5),
             child: JinhuanEmojiGlyph(
               emojiKey: '$pack:$name',
-              size: stickerSize,
+              size: widget.stickerSize,
               thumb: false,
             ),
           ),
         ),
       );
-      cursor = m.end;
     }
     if (cursor < text.length) {
       spans.add(TextSpan(text: text.substring(cursor)));
     }
 
     return Text.rich(
-      TextSpan(style: style, children: spans),
+      TextSpan(style: widget.style, children: spans),
       maxLines: maxLines,
       overflow: maxLines != null ? TextOverflow.ellipsis : TextOverflow.clip,
     );

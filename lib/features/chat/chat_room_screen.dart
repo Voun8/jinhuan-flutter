@@ -399,7 +399,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     }
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || !_scrollController.hasClients) return;
-    if (!_computeNearBottom()) {
+    if (position.maxScrollExtent - position.pixels > 1) {
       _scrollController.jumpTo(position.maxScrollExtent);
     }
     if (!_positioning) _finishPositioning();
@@ -1238,6 +1238,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
+                Positioned.fill(child: ColoredBox(color: p.bg)),
                 if (_initialPositioned || _positioning)
                   Visibility(
                     visible: _initialPositioned,
@@ -1526,6 +1527,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
         onJumpToQuote: (id, groupId) =>
             _openQuoteMessage(id, groupId, history: history),
         onOpenQuotePost: _openQuotePost,
+        onOpenImage: (index) => _openMessageImage(message, index, history),
         onToggleReaction: (emoji) => _toggleReaction(message, emoji),
         onTapRedPacket: packet == null
             ? null
@@ -1541,13 +1543,34 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
   }
 
+  void _openMessageImage(ChatMessage message, int index, bool history) {
+    final messages = history
+        ? _historyMessages ?? const <ChatMessage>[]
+        : ref.read(chatProvider).messagesForGroup(widget.groupId);
+    final images = <MemeMediaItem>[];
+    int? selected;
+    for (final item in messages) {
+      final media = item.viewableImages;
+      if (item.id == message.id && index < media.length) {
+        selected = images.length + index;
+      }
+      images.addAll(media);
+    }
+    showJinhuanImageViewer(
+      context,
+      images: selected == null ? message.viewableImages : images,
+      initialIndex: selected ?? index,
+      respectBlur: true,
+    );
+  }
+
   Widget _buildComposer(BuildContext context, ChatGroup group) {
     final p = context.jinhuan;
     final hasText = _inputController.text.trim().isNotEmpty;
 
     return JinhuanGlassBar(
       showTopBorder: true,
-      blurSigma: 26,
+      blurSigma: 0,
       padding: EdgeInsets.zero,
       child: SafeArea(
         top: false,
@@ -1808,9 +1831,10 @@ class _ChatJumpPill extends StatelessWidget {
     return LiquidGlassCapsule(
       onTap: onTap,
       isInteractive: true,
+      enableBlur: false,
       elevation: 1.0,
-      tintColor: highlighted ? p.primary : null,
-      tintOpacity: highlighted ? (p.isDark ? 0.88 : 0.92) : null,
+      tintColor: highlighted ? p.primary : p.surface,
+      tintOpacity: 1,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1923,6 +1947,7 @@ class _GroupMessageTile extends ConsumerWidget {
     required this.onToggleReaction,
     required this.onJumpToQuote,
     required this.onOpenQuotePost,
+    required this.onOpenImage,
     this.highlighted = false,
     this.isQuickRepeating = false,
     this.onJumpToReply,
@@ -1936,6 +1961,7 @@ class _GroupMessageTile extends ConsumerWidget {
   final ValueChanged<String> onToggleReaction;
   final void Function(int, int?) onJumpToQuote;
   final ValueChanged<int> onOpenQuotePost;
+  final ValueChanged<int> onOpenImage;
   final bool highlighted;
   final bool isQuickRepeating;
   final VoidCallback? onJumpToReply;
@@ -1966,12 +1992,17 @@ class _GroupMessageTile extends ConsumerWidget {
     }
 
     final isMe = message.mine;
-    final maxBubbleWidth = MediaQuery.of(context).size.width * 0.72;
+    final maxBubbleWidth = (MediaQuery.sizeOf(context).width - 69).clamp(
+      0.0,
+      640.0,
+    );
     final hasRedPacket = message.redPacket != null;
     final images = message.viewableImages;
+    final body = message.body.trim();
     final showTextBubble =
-        !hasRedPacket ||
-        (message.body.trim().isNotEmpty && !message.body.startsWith('[红包]'));
+        body.isNotEmpty &&
+        !(hasRedPacket && body.startsWith('[红包]')) &&
+        !(images.isNotEmpty && body == message.linkedImage);
 
     final skin = ChatMessageSkin.resolve(ref, message.sender);
     final avatar = skin.avatar(
@@ -2025,42 +2056,27 @@ class _GroupMessageTile extends ConsumerWidget {
             child: skin.messageBubble(
               mine: isMe,
               width: maxBubbleWidth,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (message.body.isNotEmpty)
-                    ChatMessageBody(
-                      body: message.body,
-                      onJumpToMessage: onJumpToQuote,
-                      onOpenPost: onOpenQuotePost,
-                    ),
-                  if (message.mediaExpired) const Text('附件已过期，无法查看'),
-                  for (final (index, image) in images.indexed)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: _ChatImage(
-                        key: ValueKey((
-                          message.id,
-                          index,
-                          image.url,
-                          image.thumbnail,
-                        )),
-                        image: image,
-                        onOpen: () => showJinhuanImageViewer(
-                          context,
-                          images: images,
-                          initialIndex: index,
-                          respectBlur: true,
-                        ),
-                        onLongPress: onOpenActions,
-                      ),
-                    ),
-                ],
+              child: ChatMessageBody(
+                body: message.body,
+                onJumpToMessage: onJumpToQuote,
+                onOpenPost: onOpenQuotePost,
+                onOpenLink: (uri) => openChatLink(context, uri),
               ),
             ),
           ),
         ChatLinkPreviews(message: message, width: maxBubbleWidth),
+        if (message.mediaExpired)
+          Text('附件已过期，无法查看', style: Theme.of(context).textTheme.bodySmall),
+        for (final (index, image) in images.indexed)
+          Padding(
+            padding: EdgeInsets.only(top: showTextBubble || index > 0 ? 6 : 0),
+            child: _ChatImage(
+              key: ValueKey((message.id, index, image.url, image.thumbnail)),
+              image: image,
+              onOpen: () => onOpenImage(index),
+              onLongPress: onOpenActions,
+            ),
+          ),
         if (hasRedPacket) ...[
           if (showTextBubble) const SizedBox(height: 8),
           GestureDetector(
@@ -2112,56 +2128,71 @@ class _GroupMessageTile extends ConsumerWidget {
         ],
 
         if (message.boosts.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          ...message.boosts.map(
-            (boost) => Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Container(
-                constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: boost.isAi ? p.primarySoft : p.warnSoft,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: (boost.isAi ? p.primary : p.warn).withValues(
-                      alpha: 0.35,
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            alignment: isMe ? WrapAlignment.end : WrapAlignment.start,
+            children: message.boosts
+                .where((boost) => !boost.isAi)
+                .map(
+                  (boost) =>
+                      _ChatBoostChip(boost: boost, width: maxBubbleWidth),
+                )
+                .toList(),
+          ),
+          ...message.boosts
+              .where((boost) => boost.isAi)
+              .map(
+                (boost) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Container(
+                    constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.primarySoft,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: p.primary.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        JinhuanAvatar(
+                          name: boost.name,
+                          imageUrl: boost.avatar,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                boost.name,
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                              JinhuanReplyText(
+                                text: boost.text,
+                                stylePresets: false,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: p.text,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    JinhuanAvatar(
-                      name: boost.name,
-                      imageUrl: boost.avatar,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            boost.name,
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                          JinhuanReplyText(
-                            text: boost.text,
-                            stylePresets: !boost.isAi,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: p.text,
-                              height: 1.35,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
               ),
-            ),
-          ),
         ],
 
         if (message.reactions.isNotEmpty) ...[
@@ -2234,6 +2265,69 @@ class _GroupMessageTile extends ConsumerWidget {
           Flexible(child: contentColumn),
           if (isMe) ...[const SizedBox(width: 9), avatar],
         ],
+      ),
+    );
+  }
+}
+
+class _ChatBoostChip extends ConsumerWidget {
+  const _ChatBoostChip({required this.boost, required this.width});
+
+  final ChatBoost boost;
+  final double width;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.jinhuan;
+    return Tooltip(
+      message: boost.name,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width),
+        child: ChatMessageSkin.replyFrame(
+          ref,
+          boost.deco,
+          mine: boost.mine,
+          fallback: (child) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: Color.alphaBlend(
+                p.primary.withValues(alpha: .09),
+                p.surface2,
+              ),
+              borderRadius: BorderRadius.circular(11),
+              border: boost.mine
+                  ? Border.all(color: p.primary.withValues(alpha: .35))
+                  : null,
+            ),
+            child: child,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(3, 3, 8, 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 4,
+              children: [
+                JinhuanAvatar(
+                  name: boost.name,
+                  imageUrl: boost.avatar,
+                  size: 16,
+                ),
+                Flexible(
+                  child: JinhuanReplyText(
+                    text: boost.text,
+                    maxLines: 1,
+                    stickerSize: 14,
+                    stylePresets: false,
+                    style: TextStyle(
+                      color: boost.mine ? p.primary : p.text,
+                      fontSize: 12.5,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

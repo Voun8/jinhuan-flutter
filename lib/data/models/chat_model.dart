@@ -376,6 +376,7 @@ class ChatBoost {
     required this.username,
     required this.name,
     this.avatar,
+    this.deco = const UserDeco(),
     this.isAi = false,
     this.mine = false,
   });
@@ -384,6 +385,7 @@ class ChatBoost {
   final String username;
   final String name;
   final String? avatar;
+  final UserDeco deco;
   final bool isAi;
   final bool mine;
 
@@ -400,6 +402,7 @@ class ChatBoost {
       username: username ?? this.username,
       name: name ?? this.name,
       avatar: avatar ?? this.avatar,
+      deco: deco,
       isAi: isAi ?? this.isAi,
       mine: mine ?? this.mine,
     );
@@ -411,6 +414,11 @@ class ChatBoost {
       username: (json['username'] ?? 'huanhuan').toString(),
       name: (json['name'] ?? json['username'] ?? '欢欢').toString(),
       avatar: json['avatar']?.toString(),
+      deco: UserDeco.fromJson(
+        json['deco'] is Map<String, dynamic>
+            ? json['deco'] as Map<String, dynamic>
+            : null,
+      ),
       isAi: json['ai'] == true || json['is_ai'] == true,
       mine: json['mine'] == true,
     );
@@ -422,6 +430,7 @@ class ChatBoost {
       'username': username,
       'name': name,
       'avatar': avatar,
+      'deco': deco.toJson(),
       'ai': isAi,
       'mine': mine,
     };
