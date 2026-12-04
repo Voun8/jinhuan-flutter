@@ -17,16 +17,6 @@ final chatGroupImagePickerProvider = Provider<Future<XFile?> Function()>(
 
 typedef ChatGroupImage = ({Uint8List bytes, String filename});
 
-String newGroupImageNonce() {
-  final random = math.Random.secure();
-  final hex = List.generate(
-    32,
-    (_) => random.nextInt(16).toRadixString(16),
-  ).join();
-  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-4${hex.substring(13, 16)}'
-      '-a${hex.substring(17, 20)}-${hex.substring(20)}';
-}
-
 Future<ChatGroupImage> prepareGroupImage(
   XFile file, {
   bool square = false,

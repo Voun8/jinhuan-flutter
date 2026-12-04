@@ -149,7 +149,7 @@ class _BodyQuote extends StatelessWidget {
                   ],
                 ),
               JinhuanReplyText(
-                text: text,
+                text: ChatFormatters.drawSharePreview(text) ?? text,
                 style: ChatMessageBody._style.copyWith(color: ink),
                 stylePresets: false,
                 onOpenLink: onOpenLink,

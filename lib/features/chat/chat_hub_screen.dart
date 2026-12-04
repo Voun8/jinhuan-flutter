@@ -9,7 +9,9 @@ import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
+import '../draw/draw_screen.dart';
 import '../profile/auth_sheet.dart';
+import 'chat_formatters.dart';
 import 'chat_room_screen.dart';
 import 'dm_room_screen.dart';
 import 'red_packet_widgets.dart';
@@ -33,7 +35,6 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
   }
 
   void _openDm(DmThread thread) {
-    ref.read(chatProvider.notifier).markDmRead(thread.id);
     Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute<void>(
         builder: (_) => DmRoomScreen(threadId: thread.id),
@@ -120,6 +121,15 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
                   color: p.text,
                 ),
               ),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: TextButton(
+                    onPressed: () => DrawScreen.open(context),
+                    child: const Text('抽一下'),
+                  ),
+                ),
+              ],
             ),
 
             SliverToBoxAdapter(
@@ -262,6 +272,7 @@ class _GroupRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
+    final preview = ChatFormatters.groupPreview(group);
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
@@ -306,9 +317,7 @@ class _GroupRow extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          group.latestText?.isNotEmpty == true
-                              ? group.latestText!
-                              : '${group.members} 位成员',
+                          preview,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 13.5, color: p.text2),
@@ -407,7 +416,7 @@ class _DmRow extends StatelessWidget {
                       Expanded(
                         child: Text(
                           thread.lastBody.isNotEmpty
-                              ? thread.lastBody
+                              ? ChatFormatters.messagePreview(thread.lastBody)
                               : '点击开始对话',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

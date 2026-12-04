@@ -484,7 +484,7 @@ class _ChatGroupSettingsSheetState
           bytes: image.bytes,
           filename: image.filename,
           targetFor: 'avatar',
-          nonce: newGroupImageNonce(),
+          nonce: JinhuanApiClient.newRequestId(),
         );
         key = _text(receipt['key']);
         if (key.isEmpty) {

@@ -25,6 +25,10 @@ import 'package:jinhuan_app/features/chat/chat_away_digest.dart';
 import 'package:jinhuan_app/features/chat/chat_daily_rank_card.dart';
 import 'package:jinhuan_app/features/chat/chat_reading_preferences.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_surface.dart';
+import 'package:jinhuan_app/features/chat/chat_special_message.dart';
+import 'package:jinhuan_app/features/chat/chat_formatters.dart';
+import 'package:jinhuan_app/features/chat/dm_room_screen.dart';
+import 'package:jinhuan_app/features/draw/draw_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _me = JinhuanUser(id: 3, username: 'me', name: '我');
@@ -34,6 +38,12 @@ class _Session extends SessionNotifier {
   @override
   SessionState build() =>
       const SessionState(currentUser: _me, isLoggedIn: true);
+}
+
+class _GuestSession extends SessionNotifier {
+  @override
+  SessionState build() =>
+      const SessionState(currentUser: SessionState.guestUser);
 }
 
 class _ChatApi extends JinhuanApiClient {
@@ -54,7 +64,8 @@ class _ChatApi extends JinhuanApiClient {
   Future<List<DmThread>> getDmThreads() async => [];
 
   @override
-  Stream<List<ChatGroup>> watchGroupsRealtime() => const Stream.empty();
+  Stream<ChatGroupListing> watchGroupsRealtime({required int userId}) =>
+      const Stream.empty();
 
   @override
   Future<void> markGroupRead(
@@ -563,7 +574,8 @@ class _InboxChatApi extends _ChatApi {
   }
 
   @override
-  Stream<List<ChatGroup>> watchGroupsRealtime() => updates.stream;
+  Stream<ChatGroupListing> watchGroupsRealtime({required int userId}) =>
+      updates.stream.map(ChatGroupListing.new);
 
   @override
   Future<ChatMessagesPage> getGroupMessagesPage(
@@ -653,6 +665,88 @@ class _DecoratedChatApi extends _ChatApi {
   }
 }
 
+const _drawShare =
+    '[draw-card:v1:0123456789abcdef:UR:jinhuan:98]\n'
+    '星河旅人 · 群聊传说\n尽欢群像 · 当代\n[UR]星光天赋\n今天的幸运卡';
+const _drawData = <String, dynamic>{
+  'id': '0123456789abcdef',
+  'rarity': 'UR',
+  'name': '星河旅人',
+  'theme_name': '尽欢群像',
+  'score': 98,
+  'era': '当代',
+};
+
+class _DrawShareApi extends _ChatApi {
+  int cardReads = 0;
+  bool failCard = false;
+
+  @override
+  Future<ChatGroupListing> getChatGroups() async => const ChatGroupListing([
+    ChatGroup(id: 1, name: '测试群', latestId: 101, lastRead: 101),
+  ]);
+
+  @override
+  Future<List<DmThread>> getDmThreads() async => [
+    DmThread(id: 1, peer: _sender, lastAt: DateTime.utc(2026, 12, 4)),
+  ];
+
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async => ChatMessagesPage(
+    items: [
+      ChatMessage(
+        id: 101,
+        floor: 1,
+        groupId: 1,
+        sender: _sender,
+        body:
+            '[quote="群友, msg:100"]\n被引用的正文\n[/quote]\n${_drawShare.replaceAll('\n', '\r\n')}',
+        createdAt: DateTime.utc(2026, 12, 4),
+      ),
+    ],
+    lastRead: 101,
+  );
+
+  @override
+  Future<List<DmMessage>> getDmMessages(
+    int threadId, {
+    int? after,
+    int? since,
+  }) async => [
+    DmMessage(
+      id: 101,
+      threadId: 1,
+      senderId: _sender.id,
+      senderName: _sender.name,
+      body: _drawShare.replaceAll('\n', '\r\n'),
+      replyToText: _drawShare,
+      createdAt: DateTime.utc(2026, 12, 4),
+    ),
+  ];
+
+  @override
+  Future<void> markDmRead(int threadId, int messageId) async {}
+
+  @override
+  Future<Map<String, dynamic>> getDrawCard(String id) async {
+    cardReads++;
+    if (failCard) {
+      throw const JinhuanApiException(message: '卡面加载失败', statusCode: 503);
+    }
+    return {'card': _drawData, 'holder': null};
+  }
+
+  @override
+  Future<Map<String, dynamic>> getDrawCatalog() async => {'stat_names': []};
+}
+
 ChatMessage _message(int id) => ChatMessage(
   id: id,
   floor: id - 100,
@@ -704,6 +798,99 @@ Future<ProviderContainer> _pumpRoom(
 }
 
 void main() {
+  test('draw shares accept web and Windows line endings without accepting malformed headers', () {
+    expect(ChatDrawShare.parse(_drawShare)?.rarity, 'UR');
+    expect(
+      ChatDrawShare.parse(_drawShare.replaceAll('\n', '\r\n'))?.note,
+      '今天的幸运卡',
+    );
+    expect(
+      ChatDrawShare.parse(_drawShare.replaceFirst(':98]', ':101]')),
+      isNull,
+    );
+    expect(
+      ChatDrawShare.parse(_drawShare.replaceFirst(':UR:', ':XR:')),
+      isNull,
+    );
+    expect(
+      ChatDrawShare.parse(
+        _drawShare.replaceFirst('0123456789abcdef', '../bad'),
+      ),
+      isNull,
+    );
+    expect(ChatFormatters.messagePreview(_drawShare), '[抽一下卡牌] 星河旅人 · 群聊传说');
+    expect(ChatFormatters.messagePreview('普通消息\n第二行'), '普通消息 第二行');
+  });
+
+  testWidgets(
+    'group draw shares show the real card and retain the quoted text',
+    (tester) async {
+      final api = _DrawShareApi();
+      final container = await _pumpRoom(tester, api);
+      expect(find.byType(ChatDrawCard), findsOneWidget);
+      expect(find.byType(DrawCardFace), findsOneWidget);
+      expect(find.textContaining('[draw-card:v1:'), findsNothing);
+      expect(find.textContaining('被引用的正文'), findsOneWidget);
+      expect(api.cardReads, 1);
+      await tester.tap(find.byType(DrawCardFace));
+      await tester.pumpAndSettle();
+      expect(find.text('卡牌详情'), findsOneWidget);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(api.cardReads, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'private messages render draw shares and summarize their replies',
+    (tester) async {
+      final api = _DrawShareApi();
+      final container = await _pumpRoom(tester, api);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: JinhuanTheme.light,
+            home: const DmRoomScreen(threadId: 1),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatDrawCard), findsOneWidget);
+      expect(find.byType(DrawCardFace), findsOneWidget);
+      expect(find.textContaining('[draw-card:v1:'), findsNothing);
+      expect(find.text('[抽一下卡牌] 星河旅人 · 群聊传说'), findsOneWidget);
+      await tester.ensureVisible(find.text('查看卡面'));
+      await tester.tap(find.text('查看卡面'));
+      await tester.pumpAndSettle();
+      expect(find.text('卡牌详情'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'failed shared card art keeps the share readable and retries in place',
+    (tester) async {
+      final api = _DrawShareApi()..failCard = true;
+      final container = await _pumpRoom(tester, api);
+      expect(find.text('卡面未加载\n点击重试'), findsOneWidget);
+      expect(find.text('星河旅人 · 群聊传说'), findsOneWidget);
+      final before = tester.getSize(find.byType(ChatDrawCard));
+      api.failCard = false;
+      await tester.tap(find.text('卡面未加载\n点击重试'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DrawCardFace), findsOneWidget);
+      expect(tester.getSize(find.byType(ChatDrawCard)), before);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
   testWidgets('groups adjacent messages from the same sender across days', (
     tester,
   ) async {
@@ -1661,6 +1848,31 @@ void main() {
     },
   );
 
+  testWidgets('opens the draw page and sign-in from the group list', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith(_GuestSession.new),
+          jinhuanApiClientProvider.overrideWithValue(_ChatApi()),
+        ],
+        child: MaterialApp(
+          theme: JinhuanTheme.light,
+          home: const ChatHubScreen(),
+        ),
+      ),
+    );
+    await tester.tap(find.text('抽一下'));
+    await tester.pumpAndSettle();
+    expect(find.text('登录后可抽卡、购买卡包和查看图鉴'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('账号密码'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('updates the group list live and reports reads on quick back', (
     tester,
   ) async {
@@ -1687,6 +1899,7 @@ void main() {
       name: '测试群',
       latestId: 101,
       latestText: '推送的新消息',
+      latestBy: '群友',
       lastRead: 100,
       unread: 1,
     );
@@ -1695,7 +1908,7 @@ void main() {
       const ChatGroup(id: 1, name: '测试群', latestText: '旧消息'),
     ]);
     await tester.pumpAndSettle();
-    expect(find.text('推送的新消息'), findsOneWidget);
+    expect(find.text('群友：推送的新消息'), findsOneWidget);
     expect(find.text('旧消息'), findsNothing);
     expect(container.read(chatProvider).totalGroupUnread, 1);
 

@@ -294,11 +294,17 @@ class ChatSkinCascade {
   final Map<String, String> _defaults;
   final Map<ChatSkinLayer, List<_Track>> _tracks;
 
-  bool get animated => _tracks.values.any((tracks) => tracks.isNotEmpty);
+  bool get animated =>
+      _tracks.values.expand((tracks) => tracks).any((track) => !track.paused);
+
+  int get viewportVariants => _tracks.values
+      .expand((tracks) => tracks)
+      .fold(1, (count, track) => math.max(count, track.variantCount));
 
   Map<ChatSkinLayer, Map<String, String>> sample(
     double seconds, {
     Map<String, String> boxImportant = const {},
+    int variant = 0,
   }) {
     final inherited = <String, String>{..._defaults};
     final result = <ChatSkinLayer, Map<String, String>>{};
@@ -314,7 +320,7 @@ class ChatSkinCascade {
       }
 
       for (final track in _tracks[layer] ?? const <_Track>[]) {
-        track.at(seconds).forEach(apply);
+        track.at(seconds, variant).forEach(apply);
       }
       // The catalog's border rules precede the component stylesheet.
       if (layer == ChatSkinLayer.box) boxImportant.forEach(apply);
@@ -456,14 +462,41 @@ _Track? _track(
           )
           .firstOrNull ??
       'ease';
+  final delay = declarations['animation-delay']?.value ?? '';
+  final paused =
+      (declarations['animation-play-state']?.value ??
+          (words.contains('paused') ? 'paused' : 'running')) ==
+      'paused';
   return _Track(
     frames,
     times.first,
-    _seconds(declarations['animation-delay']?.value ?? '') ??
-        times.elementAtOrNull(1) ??
-        0,
+    _seconds(delay) ?? times.elementAtOrNull(1) ?? 0,
     timing,
     words,
+    paused,
+    paused ? _randomDelay(delay) : null,
+  );
+}
+
+({double first, double step, int count})? _randomDelay(String value) {
+  if (!value.startsWith('random(') || !value.endsWith(')')) return null;
+  final parts = splitSkinCss(value.substring(7, value.length - 1), ',');
+  if (parts.length != 3) return null;
+  final [first, last, step] = parts.map(_seconds).toList();
+  if (first == null ||
+      last == null ||
+      step == null ||
+      !first.isFinite ||
+      !last.isFinite ||
+      !step.isFinite ||
+      last < first ||
+      step <= 0) {
+    return null;
+  }
+  return (
+    first: first,
+    step: step,
+    count: ((last - first) / step).clamp(0, 255).floor() + 1,
   );
 }
 
@@ -484,16 +517,27 @@ class _Track {
     this.delay,
     this.timing,
     this.options,
+    this.paused,
+    this.randomDelay,
   );
   final List<_Frame> frames;
   final double duration;
   final double delay;
   final String timing;
   final List<String> options;
+  final bool paused;
+  final ({double first, double step, int count})? randomDelay;
 
-  Map<String, String> at(double time) {
-    if (time < delay) return const {};
-    final cycles = math.max(0.0, (time - delay) / duration);
+  int get variantCount => randomDelay?.count ?? 1;
+
+  Map<String, String> at(double time, int variant) {
+    final range = randomDelay;
+    final offset = range == null
+        ? delay
+        : range.first + (range.count - 1 - variant % range.count) * range.step;
+    if (paused) time = 0;
+    if (time < offset) return const {};
+    final cycles = math.max(0.0, (time - offset) / duration);
     var progress = options.contains('infinite')
         ? cycles % 1
         : math.min(cycles, 1.0);

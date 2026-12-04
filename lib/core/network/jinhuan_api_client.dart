@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -76,6 +78,8 @@ class JinhuanApiClient {
   final String baseUrl;
   final String? sessionCookie;
   final Dio _dio;
+  ChatInboxConnection? _chatInbox;
+  bool _chatSessionChanged = false;
 
   String? get _cookieHeader {
     final cookie = sessionCookie;
@@ -318,6 +322,65 @@ class JinhuanApiClient {
   }
 
   /// Two-phase upload via `POST /api/uploads`.
+  Future<Map<String, dynamic>> getDrawCatalog() =>
+      _getJson('/api/draw/catalog');
+
+  Future<Map<String, dynamic>> getDrawHome() => _getJson('/api/draw/home');
+
+  Future<Map<String, dynamic>> openDrawPack({
+    required String packId,
+    required String requestId,
+    required bool useFree,
+  }) => _postJson('/api/draw/open', {
+    'pack_id': packId,
+    'request_id': requestId,
+    'use_free': useFree,
+  });
+
+  Future<Map<String, dynamic>> getDrawCollection({
+    String? theme,
+    String? rarity,
+    bool favorite = false,
+  }) => _getJson(
+    '/api/draw/collection',
+    queryParameters: {
+      'theme': ?theme,
+      'rarity': ?rarity,
+      if (favorite) 'fav': '1',
+    },
+  );
+
+  Future<Map<String, dynamic>> getDrawCard(String id) =>
+      _getJson('/api/draw/cards/${Uri.encodeComponent(id)}');
+
+  Future<Map<String, dynamic>> setDrawCardFavorite(String id, bool on) =>
+      _putJson('/api/draw/cards/${Uri.encodeComponent(id)}/favorite', {
+        'on': on,
+      });
+
+  Future<Map<String, dynamic>> getDrawMarket() => _getJson('/api/draw/market');
+
+  Future<Map<String, dynamic>> refreshDrawMarket() =>
+      _postJson('/api/draw/market/refresh', const {});
+
+  Future<Map<String, dynamic>> buyDrawPack(String packId, {int? slot}) =>
+      _postJson('/api/draw/market/buy', {
+        'pack_id': packId,
+        'market_slot_idx': ?slot,
+      });
+
+  Future<Map<String, dynamic>> claimDrawLegend(int level) =>
+      _postJson('/api/draw/market/claim-legend', {'level': level});
+
+  Future<Map<String, dynamic>> claimDrawMilestone(int level) =>
+      _postJson('/api/draw/claim-milestone', {'level': level});
+
+  Future<Map<String, dynamic>> redeemDrawGift(String code) =>
+      _postJson('/api/draw/gift', {'code': code});
+
+  Future<Map<String, dynamic>> getDrawLeaderboard() =>
+      _getJson('/api/draw/leaderboard');
+
   Future<Map<String, dynamic>> uploadMedia({
     required List<int> bytes,
     required String filename,
@@ -533,11 +596,7 @@ class JinhuanApiClient {
   // ==================== Chat & DM APIs ====================
 
   Future<ChatGroupListing> getChatGroups() async {
-    final data = await _getJson('/api/chat/groups');
-    return ChatGroupListing(
-      ChatGroup.listFromJson(data['groups']),
-      canManage: data['can_manage'] is bool ? data['can_manage'] as bool : null,
-    );
+    return ChatGroupListing.fromJson(await _chatJson('GET', '/chat/groups'));
   }
 
   Future<Map<String, dynamic>> getChatGroupMembers(
@@ -925,8 +984,9 @@ class JinhuanApiClient {
     int? since,
     bool includeTotal = true,
   }) async {
-    final data = await _getJson(
-      '/api/chat/groups/$groupId/messages',
+    final data = await _chatJson(
+      'GET',
+      '/chat/groups/$groupId/messages',
       queryParameters: {
         'after': ?after,
         'before': ?before,
@@ -968,8 +1028,28 @@ class JinhuanApiClient {
     'Cookie': ?_cookieHeader,
   };
 
-  Stream<List<ChatGroup>> watchGroupsRealtime() =>
-      watchChatInbox(uri: _chatSocketUri, headers: _chatSocketHeaders);
+  Stream<ChatGroupListing> watchGroupsRealtime({required int userId}) async* {
+    if (_chatSessionChanged) return;
+    _chatInbox?.close();
+    final connection = _chatInbox = ChatInboxConnection(
+      uri: _chatSocketUri,
+      headers: _chatSocketHeaders,
+      userId: userId,
+      onSessionChanged: _closeChatSession,
+    );
+    try {
+      yield* connection.snapshots;
+    } finally {
+      connection.close();
+      if (identical(_chatInbox, connection)) _chatInbox = null;
+    }
+  }
+
+  void _closeChatSession() {
+    _chatSessionChanged = true;
+    _chatInbox?.close();
+    _chatInbox = null;
+  }
 
   Stream<ChatRealtimeUpdate> watchGroupRealtime(
     int groupId,
@@ -1014,10 +1094,11 @@ class JinhuanApiClient {
     int? readerId,
   }) async {
     if (messageId <= 0) return;
-    await _postJson('/api/chat/groups/$groupId/read', {
-      'id': messageId,
-      'reader_id': ?readerId,
-    });
+    await _chatJson(
+      'POST',
+      '/chat/groups/$groupId/read',
+      body: {'id': messageId, 'reader_id': ?readerId},
+    );
   }
 
   Future<ChatMessage?> sendGroupMessage(
@@ -1025,10 +1106,12 @@ class JinhuanApiClient {
     required String body,
     int? replyTo,
   }) async {
-    final data = await _postJson('/api/chat/groups/$groupId/messages', {
-      'body': body,
-      'reply_to': ?replyTo,
-    });
+    final data = await _chatJson(
+      'POST',
+      '/chat/groups/$groupId/messages',
+      body: {'body': body, 'reply_to': ?replyTo},
+      commandType: _ChatCommand.send,
+    );
     return data['message'] is Map<String, dynamic>
         ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
@@ -1043,21 +1126,35 @@ class JinhuanApiClient {
   }
 
   Future<ChatMessage?> toggleMessageReaction(int msgId, String emoji) async {
-    final data = await _postJson('/api/chat/messages/$msgId/reactions', {
-      'emoji': emoji,
-    });
+    final data = await _chatJson(
+      'POST',
+      '/chat/messages/$msgId/reactions',
+      body: {'emoji': emoji},
+      commandType: _ChatCommand.mutation,
+    );
     return data['message'] is Map<String, dynamic>
         ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
   }
 
   Future<ChatMessage?> addMessageBoost(int msgId, String text) async {
-    final data = await _postJson('/api/chat/messages/$msgId/boosts', {
-      'text': text,
-    });
+    final data = await _chatJson(
+      'POST',
+      '/chat/messages/$msgId/boosts',
+      body: {'text': text},
+      commandType: _ChatCommand.mutation,
+    );
     return data['message'] is Map<String, dynamic>
         ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
+  }
+
+  Future<void> recallGroupMessage(int msgId) async {
+    await _chatJson(
+      'DELETE',
+      '/chat/messages/$msgId',
+      commandType: _ChatCommand.mutation,
+    );
   }
 
   Future<int> convertMessageToPost(int msgId, {String? tags}) async {
@@ -1141,6 +1238,10 @@ class JinhuanApiClient {
     return data['message'] is Map<String, dynamic>
         ? DmMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
+  }
+
+  Future<void> markDmRead(int threadId, int messageId) async {
+    await _putJson('/api/dm/threads/$threadId/read', {'through': messageId});
   }
 
   // ==================== Fish Valley & Skins APIs ====================
@@ -1243,6 +1344,109 @@ class JinhuanApiClient {
 
   // ==================== HTTP Helpers ====================
 
+  Future<Map<String, dynamic>> _chatJson(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    Map<String, dynamic>? queryParameters,
+    _ChatCommand? commandType,
+  }) async {
+    const sessionChanged = JinhuanApiException(
+      message: '群聊登录状态已变化，请重新登录',
+      statusCode: 401,
+      code: 'chat_rpc_session_changed',
+    );
+    if (_chatSessionChanged) throw sessionChanged;
+
+    final inbox = _chatInbox;
+    String? command;
+    var replay = false;
+    if (inbox != null && inbox.acceptsRequests) {
+      final rpcPath = queryParameters == null
+          ? path
+          : Uri(
+              path: path,
+              queryParameters: queryParameters.map(
+                (key, value) => MapEntry(key, value.toString()),
+              ),
+            ).toString();
+      if (commandType != null) {
+        command = _chatCommandId();
+        if (commandType == _ChatCommand.send) {
+          body = {...?body, 'command_id': command};
+        }
+      }
+      try {
+        final result = await inbox.request(
+          method,
+          rpcPath,
+          body: body,
+          command: command,
+        );
+        if (_chatSessionChanged) throw sessionChanged;
+        final data = result.data;
+        final code = data is Map<String, dynamic> ? data['code'] : null;
+        final useHttp =
+            method == 'GET' &&
+            (code == 'chat_rpc_response_too_large' ||
+                code == 'chat_rpc_group_list_changed');
+        if (!useHttp) {
+          return _unwrapJson(
+            Response<dynamic>(
+              requestOptions: RequestOptions(path: path),
+              statusCode: result.status,
+              data: data,
+            ),
+          );
+        }
+      } on ChatRpcFallback catch (error) {
+        if (_chatSessionChanged) throw sessionChanged;
+        replay = command != null && error.dispatched;
+      }
+    }
+    try {
+      final response = await _dio.request<dynamic>(
+        replay ? '/api/chat-rpc/v1' : '/api$path',
+        queryParameters: replay ? {'path': path} : queryParameters,
+        data: body,
+        options: Options(
+          method: method,
+          headers: {
+            if (command != null) ...{
+              'X-Jinhuan-Chat-Command': command,
+              'X-Jinhuan-Chat-User': inbox!.userId.toString(),
+            },
+          },
+          validateStatus: replay ? (status) => status != null : null,
+        ),
+      );
+      if (_chatSessionChanged) throw sessionChanged;
+      if (replay && response.headers.value('x-jinhuan-chat-replay') != '1') {
+        throw const JinhuanApiException(message: '操作结果还未确认，请刷新群聊确认');
+      }
+      return _unwrapJson(response);
+    } on DioException catch (error) {
+      if (_chatSessionChanged) throw sessionChanged;
+      if (replay && error.response == null) {
+        throw const JinhuanApiException(message: '操作结果还未确认，请刷新群聊确认');
+      }
+      throw _errorFromDio(error);
+    }
+  }
+
+  static final _commandRandom = Random.secure();
+
+  static String newRequestId() {
+    final hex = List.generate(
+      32,
+      (_) => _commandRandom.nextInt(16).toRadixString(16),
+    ).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-4${hex.substring(13, 16)}-a${hex.substring(17, 20)}-${hex.substring(20)}';
+  }
+
+  String _chatCommandId() =>
+      base64Url.encode(List.generate(18, (_) => _commandRandom.nextInt(256)));
+
   Future<Map<String, dynamic>> _getJson(
     String path, {
     Map<String, dynamic>? queryParameters,
@@ -1344,11 +1548,18 @@ class JinhuanApiClient {
   }
 }
 
+enum _ChatCommand { send, mutation }
+
 final jinhuanApiClientProvider = Provider<JinhuanApiClient>((ref) {
   final config = ref.watch(
     appPreferencesProvider.select(
       (prefs) => (url: prefs.mainServerUrl, cookie: prefs.sessionCookie),
     ),
   );
-  return JinhuanApiClient(baseUrl: config.url, sessionCookie: config.cookie);
+  final api = JinhuanApiClient(
+    baseUrl: config.url,
+    sessionCookie: config.cookie,
+  );
+  ref.onDispose(api._closeChatSession);
+  return api;
 });

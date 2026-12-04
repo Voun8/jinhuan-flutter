@@ -7,6 +7,107 @@ import 'package:jinhuan_app/core/network/jinhuan_api_client.dart';
 
 void main() {
   test(
+    'uses negotiated RPC and replays an interrupted send with the same ID',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final origin = 'http://127.0.0.1:${server.port}';
+      final sent = Completer<Map<String, dynamic>>();
+      final history = Completer<String>();
+      final replay = Completer<(String, String?, String?, String?, Object?)>();
+      server.listen((request) async {
+        if (request.uri.path == '/api/chat/ws') {
+          final socket = await WebSocketTransformer.upgrade(request);
+          socket.add(
+            jsonEncode({'type': 'rpc_ready', 'version': 1, 'user_id': 5}),
+          );
+          socket.listen((event) {
+            final frame = jsonDecode(event as String) as Map<String, dynamic>;
+            if (frame['type'] == 'inbox') {
+              socket.add(
+                jsonEncode({
+                  'type': 'inbox',
+                  'data': {'groups': []},
+                }),
+              );
+            } else if (frame['method'] == 'GET') {
+              history.complete(frame['path'] as String);
+              socket.add(
+                jsonEncode({
+                  'type': 'rpc_result',
+                  'id': frame['id'],
+                  'status': 200,
+                  'data': {
+                    'items': [
+                      {'id': 11, 'body': '历史消息'},
+                    ],
+                  },
+                }),
+              );
+            } else {
+              sent.complete(frame);
+              unawaited(socket.close());
+            }
+          });
+        } else if (request.uri.path == '/api/chat-rpc/v1') {
+          replay.complete((
+            request.uri.queryParameters['path']!,
+            request.headers.value('x-jinhuan-chat-command'),
+            request.headers.value('x-jinhuan-chat-user'),
+            request.headers.value('origin'),
+            jsonDecode(await utf8.decoder.bind(request).join()),
+          ));
+          request.response.headers
+            ..contentType = ContentType.json
+            ..set('x-jinhuan-chat-replay', '1');
+          request.response.write(
+            jsonEncode({
+              'message': {'id': 12, 'body': '新消息'},
+            }),
+          );
+          await request.response.close();
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+        }
+      });
+      final api = JinhuanApiClient(
+        baseUrl: origin,
+        sessionCookie: 'sid=sample',
+      );
+      final ready = Completer<void>();
+      final subscription = api.watchGroupsRealtime(userId: 5).listen((_) {
+        ready.complete();
+      });
+      addTearDown(subscription.cancel);
+      await ready.future.timeout(const Duration(seconds: 5));
+
+      final page = await api.getGroupMessagesPage(7, before: 12);
+      expect(
+        await history.future,
+        '/chat/groups/7/messages?before=12&include_total=1',
+      );
+      expect(page.items.single.body, '历史消息');
+      final message = await api.sendGroupMessage(7, body: '新消息');
+      final frame = await sent.future;
+      final command = frame['command'] as String;
+      expect(command, matches(r'^[a-zA-Z0-9_-]{16,80}$'));
+      expect(frame['path'], '/chat/groups/7/messages');
+      final (path, replayCommand, userId, replayOrigin, replayBody) =
+          await replay.future;
+      expect((path, replayCommand, userId, replayOrigin), (
+        '/chat/groups/7/messages',
+        command,
+        '5',
+        origin,
+      ));
+      expect(replayBody, frame['body']);
+      expect(frame['body'], {'body': '新消息', 'command_id': command});
+      expect(message?.id, 12);
+    },
+  );
+
+  test(
     'subscribes to the inbox with the session and parses group previews',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -27,6 +128,8 @@ void main() {
             jsonEncode({
               'type': 'inbox',
               'data': {
+                'can_manage': true,
+                'dm_unread': 4,
                 'groups': [
                   {
                     'id': 7,
@@ -46,15 +149,19 @@ void main() {
         baseUrl: origin,
         sessionCookie: 'sid=sample',
       );
-      final groups = await api.watchGroupsRealtime().first.timeout(
-        const Duration(seconds: 5),
-      );
+      final inbox = await api
+          .watchGroupsRealtime(userId: 5)
+          .first
+          .timeout(const Duration(seconds: 5));
       expect(await socketRequest.future, (
         '/api/chat/ws',
         origin,
         'sid=sample',
       ));
       expect(await subscribed.future, {'type': 'inbox'});
+      expect(inbox.canManage, true);
+      expect(inbox.dmUnread, 4);
+      final groups = inbox.groups;
       expect(groups.single.latestId, 35);
       expect(groups.single.latestText, '新消息');
       expect(groups.single.lastRead, 21);

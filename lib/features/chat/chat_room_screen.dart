@@ -31,6 +31,8 @@ import 'chat_link_preview.dart';
 import 'chat_message_body.dart';
 import 'chat_message_skin.dart';
 import 'chat_reading_preferences.dart';
+import 'chat_special_message.dart';
+import '../draw/draw_screen.dart';
 import 'red_packet_widgets.dart';
 
 /// Saved viewport anchor pushed before jumping to a quoted message or unread anchor.
@@ -1048,12 +1050,22 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                   icon: LucideIcons.undo2,
                   label: '撤回消息',
                   accent: p.err,
-                  onTap: () {
+                  onTap: () async {
                     Navigator.of(sheetCtx).pop();
-                    ref
-                        .read(chatProvider.notifier)
-                        .recallMessage(widget.groupId, msg.id);
-                    JinhuanToast.show(context, '已撤回该消息');
+                    try {
+                      await ref
+                          .read(chatProvider.notifier)
+                          .recallMessage(widget.groupId, msg.id);
+                      if (mounted) JinhuanToast.show(context, '已撤回该消息');
+                    } on JinhuanApiException catch (error) {
+                      if (mounted) {
+                        JinhuanToast.show(
+                          context,
+                          error.message,
+                          type: JinhuanToastType.error,
+                        );
+                      }
+                    }
                   },
                 ),
             ],
@@ -2524,6 +2536,9 @@ class _GroupMessageTile extends ConsumerWidget {
     final p = context.jinhuan;
 
     if (message.isDailyRank) return ChatDailyRankCard(body: message.body);
+    if (message.systemKind == 'release_notice') {
+      return ChatReleaseNotice(body: message.body, deleted: message.deleted);
+    }
 
     if (message.isSystem || message.deleted) {
       return Center(
@@ -2548,22 +2563,32 @@ class _GroupMessageTile extends ConsumerWidget {
         ref.watch(chatReadingPreferencesProvider).value ??
         const ChatReadingPreferences();
     final alignRight = message.mine && reading.ownMessagesOnRight;
+    final server = Uri.parse(ref.read(jinhuanApiClientProvider).serverOrigin);
     void openLink(Uri uri) => openChatLink(
       context,
       uri,
       confirmExternal: reading.confirmExternalLinks,
-      siteHost: Uri.parse(ref.read(jinhuanApiClientProvider).serverOrigin).host,
+      siteHost: server.host,
     );
     final maxBubbleWidth = (MediaQuery.sizeOf(context).width - 69).clamp(
       0.0,
       640.0,
     );
     final hasRedPacket = message.redPacket != null;
+    final shareBody = ChatFormatters.stripQuotes(message.body);
+    final drawCard = hasRedPacket ? null : ChatDrawShare.parse(shareBody);
+    final hasShare = drawCard != null;
+    final textBody = hasShare
+        ? ChatFormatters.quotePattern
+              .allMatches(message.body)
+              .map((match) => match[0]!)
+              .join('\n')
+        : message.body;
     final images = message.viewableImages;
     final body = message.body.trim();
     final stickers = jinhuanStandaloneStickerKeys(body);
     final showTextBubble =
-        body.isNotEmpty &&
+        textBody.trim().isNotEmpty &&
         stickers.isEmpty &&
         !(hasRedPacket && body.startsWith('[红包]')) &&
         !(images.isNotEmpty && body == message.linkedImage);
@@ -2624,10 +2649,22 @@ class _GroupMessageTile extends ConsumerWidget {
               showSkin: reading.showBubbleSkins,
               width: maxBubbleWidth,
               child: ChatMessageBody(
-                body: message.body,
+                body: textBody,
                 onJumpToMessage: onJumpToQuote,
                 onOpenPost: onOpenQuotePost,
                 onOpenLink: openLink,
+              ),
+            ),
+          ),
+        if (drawCard != null)
+          GestureDetector(
+            onLongPress: onOpenActions,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+              child: ChatDrawCard(
+                card: drawCard,
+                onInspect: () => DrawScreen.open(context, cardId: drawCard.id),
+                onOpenDraw: () => DrawScreen.open(context),
               ),
             ),
           ),
@@ -2645,7 +2682,7 @@ class _GroupMessageTile extends ConsumerWidget {
               ],
             ),
           ),
-        if (reading.linkPreviews)
+        if (reading.linkPreviews && !hasShare)
           ChatLinkPreviews(
             message: message,
             width: maxBubbleWidth,
@@ -2657,7 +2694,10 @@ class _GroupMessageTile extends ConsumerWidget {
         for (final (index, image) in images.indexed)
           Padding(
             padding: EdgeInsets.only(
-              top: showTextBubble || stickers.isNotEmpty || index > 0 ? 6 : 0,
+              top:
+                  showTextBubble || hasShare || stickers.isNotEmpty || index > 0
+                  ? 6
+                  : 0,
             ),
             child: _ChatImage(
               key: ValueKey((message.id, index, image.url, image.thumbnail)),
@@ -2996,7 +3036,7 @@ class _QuoteReplyPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.jinhuan;
     final name = reply.name.isEmpty ? reply.username : reply.name;
-    final summary = ChatFormatters.stripQuotes(reply.text);
+    final summary = ChatFormatters.messagePreview(reply.text);
     final text = reply.deleted
         ? '消息已撤回'
         : summary.isNotEmpty

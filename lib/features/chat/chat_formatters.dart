@@ -1,5 +1,6 @@
 import '../../core/widgets/red_packet_card.dart';
 import '../../data/models/chat_model.dart';
+import 'chat_share_data.dart';
 
 /// Shared formatting and mapping helpers for the Jinhuan Chat feature.
 abstract final class ChatFormatters {
@@ -9,6 +10,28 @@ abstract final class ChatFormatters {
 
   static String stripQuotes(String text) =>
       text.replaceAll(quotePattern, '').trim();
+
+  static String messagePreview(String body) {
+    final text = normalizeChatShare(stripQuotes(body));
+    final share = drawSharePreview(text);
+    if (share != null) return share;
+    return text.replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static String? drawSharePreview(String body) {
+    final draw = ChatDrawShare.parse(body);
+    return draw == null ? null : '[抽一下卡牌] ${draw.headline}';
+  }
+
+  static String groupPreview(ChatGroup group) {
+    final sender = group.latestBy?.trim() ?? '';
+    final text = messagePreview(group.latestText ?? '');
+    if (sender.isEmpty && text.isEmpty && group.latestId == 0) {
+      return '${group.members} 位成员';
+    }
+    final preview = text.isEmpty ? '[图片]' : text;
+    return sender.isEmpty ? preview : '$sender：$preview';
+  }
 
   /// Formats integer D币 counts with thousand separators (e.g. `1,280,520`).
   static String formatCoins(int amount) {

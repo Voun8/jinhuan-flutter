@@ -506,10 +506,20 @@ class ChatReplyPreview {
 }
 
 class ChatGroupListing {
-  const ChatGroupListing(this.groups, {this.canManage});
+  const ChatGroupListing(this.groups, {this.canManage, this.dmUnread});
+
+  factory ChatGroupListing.fromJson(Map<String, dynamic> data) =>
+      ChatGroupListing(
+        ChatGroup.listFromJson(data['groups']),
+        canManage: data['can_manage'] is bool
+            ? data['can_manage'] as bool
+            : null,
+        dmUnread: data['dm_unread'] is int ? data['dm_unread'] as int : null,
+      );
 
   final List<ChatGroup> groups;
   final bool? canManage;
+  final int? dmUnread;
 }
 
 class ChatGroup {

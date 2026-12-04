@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
@@ -21,19 +22,18 @@ class ChatSkinStyle {
       : null;
 
   Future<void> precache(BuildContext context, {required bool mine}) async {
-    final layers = sheet
-        .cascade((
-          dark: context.jinhuan.isDark,
-          mine: mine,
-          reduced: MediaQuery.disableAnimationsOf(context),
-          width: MediaQuery.sizeOf(context).width,
-        ))
-        .sample(0);
+    final cascade = sheet.cascade((
+      dark: context.jinhuan.isDark,
+      mine: mine,
+      reduced: MediaQuery.disableAnimationsOf(context),
+      width: MediaQuery.sizeOf(context).width,
+    ));
     final urls = <(String, bool)>{
-      for (final layer in layers.values)
-        for (final declaration in layer.entries)
-          for (final source in ChatSkinArt.sources(declaration.value))
-            (source, declaration.key.startsWith('border-image')),
+      for (var variant = 0; variant < cascade.viewportVariants; variant++)
+        for (final layer in cascade.sample(0, variant: variant).values)
+          for (final declaration in layer.entries)
+            for (final source in ChatSkinArt.sources(declaration.value))
+              (source, declaration.key.startsWith('border-image')),
     };
     await Future.wait([
       for (final (source, asBorder) in urls)
@@ -87,19 +87,33 @@ class ChatSkinSurface extends StatelessWidget {
         final width = constraints.hasBoundedWidth
             ? constraints.maxWidth
             : media.size.width;
-        Widget buildFrame(double seconds, Widget child) => _frame(
-          p.text,
-          p.surface,
-          media.size,
-          width,
-          cascade?.sample(seconds, boxImportant: imageBorder),
-          imageBorder,
-          child,
-        );
+        Widget buildFrame(double seconds, Widget child, {int variant = 0}) =>
+            _frame(
+              p.text,
+              p.surface,
+              media.size,
+              width,
+              cascade?.sample(
+                seconds,
+                boxImportant: imageBorder,
+                variant: variant,
+              ),
+              imageBorder,
+              child,
+            );
 
-        return cascade?.animated == true && !media.disableAnimations
-            ? _SkinTicker(builder: buildFrame, child: child)
-            : buildFrame(0, child);
+        Widget render(int variant, Widget child) =>
+            cascade?.animated == true && !media.disableAnimations
+            ? _SkinTicker(
+                builder: (seconds, child) =>
+                    buildFrame(seconds, child, variant: variant),
+                child: child,
+              )
+            : buildFrame(0, child, variant: variant);
+
+        return (cascade?.viewportVariants ?? 1) > 1
+            ? _ViewportSkinVariant(builder: render, child: child)
+            : render(0, child);
       },
     );
   }
@@ -302,6 +316,67 @@ class ChatSkinSurface extends StatelessWidget {
           ),
         ),
       );
+}
+
+class _ViewportSkinVariant extends StatefulWidget {
+  const _ViewportSkinVariant({required this.builder, required this.child});
+
+  final Widget Function(int variant, Widget child) builder;
+  final Widget child;
+
+  @override
+  State<_ViewportSkinVariant> createState() => _ViewportSkinVariantState();
+}
+
+class _ViewportSkinVariantState extends State<_ViewportSkinVariant> {
+  static final _random = math.Random();
+  int _variant = _random.nextInt(1 << 30);
+  ScrollPosition? _position;
+  bool _checkPending = false;
+  bool _visible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = Scrollable.maybeOf(context)?.position;
+    if (_position != next) {
+      _position?.removeListener(_checkVisibility);
+      _position = next?..addListener(_checkVisibility);
+    }
+  }
+
+  void _checkVisibility() {
+    if (_position == null || _checkPending) return;
+    _checkPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkPending = false;
+      if (!mounted) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final RenderObject? viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport is! RenderBox || !viewport.hasSize) return;
+      final bounds = MatrixUtils.transformRect(
+        box.getTransformTo(viewport),
+        Offset.zero & box.size,
+      );
+      final visible = bounds.overlaps(viewport.paintBounds);
+      if (_visible && !visible) setState(() => _variant++);
+      _visible = visible;
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _checkVisibility();
+    return widget.builder(_variant, widget.child);
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_checkVisibility);
+    super.dispose();
+  }
 }
 
 class _SkinTicker extends StatefulWidget {

@@ -20,6 +20,7 @@ class ChatState {
     this.groupHasMoreNewer = const {},
     this.groupTotalFloors = const {},
     this.dmThreads = const [],
+    this.dmUnread,
     this.dmMessages = const {},
     this.stickers = const [
       StickerItem(id: 's1', pack: 'jh', emoji: '😂', label: '笑哭'),
@@ -43,6 +44,7 @@ class ChatState {
   final Map<int, bool> groupHasMoreNewer;
   final Map<int, int> groupTotalFloors;
   final List<DmThread> dmThreads;
+  final int? dmUnread;
   final Map<int, List<DmMessage>> dmMessages;
   final List<StickerItem> stickers;
   final bool isLoading;
@@ -52,7 +54,8 @@ class ChatState {
   int get totalGroupUnread =>
       groups.fold<int>(0, (sum, g) => sum + (g.muted ? 0 : g.unread));
 
-  int get totalDmUnread => dmThreads.fold<int>(0, (sum, t) => sum + t.unread);
+  int get totalDmUnread =>
+      dmUnread ?? dmThreads.fold<int>(0, (sum, t) => sum + t.unread);
 
   int get totalUnread => totalGroupUnread + totalDmUnread;
 
@@ -97,6 +100,7 @@ class ChatState {
     Map<int, bool>? groupHasMoreNewer,
     Map<int, int>? groupTotalFloors,
     List<DmThread>? dmThreads,
+    int? dmUnread,
     Map<int, List<DmMessage>>? dmMessages,
     List<StickerItem>? stickers,
     bool? isLoading,
@@ -112,6 +116,7 @@ class ChatState {
       groupHasMoreNewer: groupHasMoreNewer ?? this.groupHasMoreNewer,
       groupTotalFloors: groupTotalFloors ?? this.groupTotalFloors,
       dmThreads: dmThreads ?? this.dmThreads,
+      dmUnread: dmUnread ?? this.dmUnread,
       dmMessages: dmMessages ?? this.dmMessages,
       stickers: stickers ?? this.stickers,
       isLoading: isLoading ?? this.isLoading,
@@ -145,7 +150,8 @@ class ChatNotifier extends Notifier<ChatState> {
   int _groupRequest = 0;
   int _appliedGroupRequest = 0;
   int _appliedPermissionsRequest = 0;
-  StreamSubscription<List<ChatGroup>>? _inbox;
+  int _dmRequest = 0;
+  StreamSubscription<ChatGroupListing>? _inbox;
   Timer? _inboxRetry;
   bool _inboxLive = false;
   int _inboxFailures = 0;
@@ -168,11 +174,17 @@ class ChatNotifier extends Notifier<ChatState> {
       onResume: () {
         _inboxFailures = 0;
         _startInbox(api);
-        if (!_inboxLive) unawaited(_refreshGroups(api));
+        if (!_inboxLive) {
+          unawaited(_refreshGroups(api));
+          unawaited(_refreshDmThreads(api));
+        }
       },
     );
     final poll = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_isForeground && !_inboxLive) unawaited(_refreshGroups(api));
+      if (_isForeground && !_inboxLive) {
+        unawaited(_refreshGroups(api));
+        unawaited(_refreshDmThreads(api));
+      }
     });
     ref.onDispose(() {
       lifecycle.dispose();
@@ -195,16 +207,22 @@ class ChatNotifier extends Notifier<ChatState> {
 
   void _startInbox(JinhuanApiClient api) {
     if (!_isForeground || _inbox != null || _inboxRetry != null) return;
-    _inbox = api.watchGroupsRealtime().listen(
-      (groups) {
-        _inboxLive = true;
-        _inboxFailures = 0;
-        _applyGroupSnapshot(groups, ++_groupRequest);
-      },
-      onDone: () => _inboxDisconnected(api),
-      onError: (Object error) => _inboxDisconnected(api),
-      cancelOnError: true,
-    );
+    final userId = ref.read(sessionProvider).currentUser.id;
+    _inbox = api
+        .watchGroupsRealtime(userId: userId)
+        .listen(
+          (listing) {
+            _inboxLive = true;
+            _inboxFailures = 0;
+            final dmChanged =
+                listing.dmUnread != null && listing.dmUnread != state.dmUnread;
+            _applyGroupListing(listing, ++_groupRequest);
+            if (dmChanged) unawaited(_refreshDmThreads(api));
+          },
+          onDone: () => _inboxDisconnected(api),
+          onError: (Object error) => _inboxDisconnected(api),
+          cancelOnError: true,
+        );
   }
 
   void _stopInbox() {
@@ -239,13 +257,7 @@ class ChatNotifier extends Notifier<ChatState> {
     try {
       final listing = await api.getChatGroups();
       if (!ref.mounted || version != _sessionVersion) return;
-      if (request >= _appliedPermissionsRequest && listing.canManage != null) {
-        _appliedPermissionsRequest = request;
-        if (listing.canManage != state.canManageGroups) {
-          state = state.copyWith(canManageGroups: listing.canManage);
-        }
-      }
-      _applyGroupSnapshot(listing.groups, request);
+      _applyGroupListing(listing, request);
     } catch (error) {
       if (!ref.mounted ||
           version != _sessionVersion ||
@@ -259,13 +271,25 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
-  void _applyGroupSnapshot(List<ChatGroup> groups, int request) {
-    if (request <= _appliedGroupRequest) return;
+  void _applyGroupListing(ChatGroupListing listing, int request) {
+    bool? canManage;
+    if (request >= _appliedPermissionsRequest && listing.canManage != null) {
+      _appliedPermissionsRequest = request;
+      canManage = listing.canManage;
+    }
+    if (request <= _appliedGroupRequest) {
+      if (canManage != null && canManage != state.canManageGroups) {
+        state = state.copyWith(canManageGroups: canManage);
+      }
+      return;
+    }
     _appliedGroupRequest = request;
     final currentById = {for (final group in state.groups) group.id: group};
     state = state.copyWith(
+      canManageGroups: canManage,
+      dmUnread: listing.dmUnread,
       groups: [
-        for (final group in groups)
+        for (final group in listing.groups)
           _mergeGroupSnapshot(group, currentById[group.id]),
       ],
     );
@@ -300,25 +324,33 @@ class ChatNotifier extends Notifier<ChatState> {
     state = state.copyWith(isLoading: true, clearNotice: true);
     await Future.wait<void>([
       _refreshGroups(api, reportError: true),
-      api.getDmThreads().then(
-        (threads) {
-          if (ref.mounted && version == _sessionVersion) {
-            state = state.copyWith(dmThreads: threads);
-          }
-        },
-        onError: (Object error) {
-          if (ref.mounted && version == _sessionVersion) {
-            state = state.copyWith(
-              lastNotice: error is JinhuanApiException
-                  ? error.message
-                  : '加载私信失败',
-            );
-          }
-        },
-      ),
+      _refreshDmThreads(api, reportError: true),
     ]);
     if (!ref.mounted || version != _sessionVersion) return;
     state = state.copyWith(isLoading: false);
+  }
+
+  Future<void> _refreshDmThreads(
+    JinhuanApiClient api, {
+    bool reportError = false,
+  }) async {
+    final version = _sessionVersion;
+    final request = ++_dmRequest;
+    try {
+      final threads = await api.getDmThreads();
+      if (ref.mounted && version == _sessionVersion && request == _dmRequest) {
+        state = state.copyWith(dmThreads: threads);
+      }
+    } catch (error) {
+      if (reportError &&
+          ref.mounted &&
+          version == _sessionVersion &&
+          request == _dmRequest) {
+        state = state.copyWith(
+          lastNotice: error is JinhuanApiException ? error.message : '加载私信失败',
+        );
+      }
+    }
   }
 
   /// Opens a group room. Just like `52dmeme.com` web chat:
@@ -704,18 +736,24 @@ class ChatNotifier extends Notifier<ChatState> {
     return group.copyWith(lastRead: lastRead, unread: unread);
   }
 
-  Future<void> loadDmMessages(int threadId) async {
+  Future<void> loadDmMessages(int threadId, {bool markRead = false}) async {
+    final version = _sessionVersion;
+    final api = ref.read(jinhuanApiClientProvider);
     state = state.copyWith(isLoadingMessages: true);
     try {
-      final msgs = await ref
-          .read(jinhuanApiClientProvider)
-          .getDmMessages(threadId);
-      if (!ref.mounted) return;
+      final msgs = await api.getDmMessages(threadId);
+      if (!ref.mounted || version != _sessionVersion) return;
       final nextMap = Map<int, List<DmMessage>>.from(state.dmMessages);
       nextMap[threadId] = msgs;
       state = state.copyWith(dmMessages: nextMap, isLoadingMessages: false);
+      if (markRead && msgs.isNotEmpty) {
+        await api.markDmRead(threadId, msgs.last.id);
+        if (!ref.mounted || version != _sessionVersion) return;
+        if (!_inboxLive) unawaited(_refreshGroups(api));
+        await _refreshDmThreads(api);
+      }
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || version != _sessionVersion) return;
       state = state.copyWith(
         isLoadingMessages: false,
         lastNotice: e is JinhuanApiException ? e.message : '加载私信失败',
@@ -732,14 +770,6 @@ class ChatNotifier extends Notifier<ChatState> {
     if (msgs.isNotEmpty) {
       reportGroupRead(groupId, msgs.last.id);
     }
-  }
-
-  void markDmRead(int threadId) {
-    final nextThreads = state.dmThreads
-        .map((t) => t.id == threadId ? t.copyWith(unread: 0) : t)
-        .toList();
-    state = state.copyWith(dmThreads: nextThreads);
-    loadDmMessages(threadId);
   }
 
   Future<void> _changeGroup(
@@ -865,11 +895,12 @@ class ChatNotifier extends Notifier<ChatState> {
   }) async {
     final body = rawBody.trim();
     if (body.isEmpty) return null;
+    final version = _sessionVersion;
     try {
       final sent = await ref
           .read(jinhuanApiClientProvider)
           .sendGroupMessage(groupId, body: body, replyTo: replyTo?.id);
-      if (!ref.mounted) return sent;
+      if (!ref.mounted || version != _sessionVersion) return null;
       if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
         final existing = List<ChatMessage>.from(
           state.groupMessages[groupId] ?? const [],
@@ -886,7 +917,7 @@ class ChatNotifier extends Notifier<ChatState> {
       }
       return sent;
     } catch (e) {
-      if (!ref.mounted) return null;
+      if (!ref.mounted || version != _sessionVersion) return null;
       state = state.copyWith(
         lastNotice: e is JinhuanApiException ? e.message : '发送消息失败',
       );
@@ -916,22 +947,31 @@ class ChatNotifier extends Notifier<ChatState> {
     int msgId,
     String emoji,
   ) async {
+    final version = _sessionVersion;
     final updated = await ref
         .read(jinhuanApiClientProvider)
         .toggleMessageReaction(msgId, emoji);
-    if (updated != null && ref.mounted) _replaceMessage(groupId, updated);
+    if (updated != null && ref.mounted && version == _sessionVersion) {
+      _replaceMessage(groupId, updated);
+    }
     return updated;
   }
 
   Future<ChatMessage?> addBoost(int groupId, int msgId, String text) async {
+    final version = _sessionVersion;
     final updated = await ref
         .read(jinhuanApiClientProvider)
         .addMessageBoost(msgId, text);
-    if (updated != null && ref.mounted) _replaceMessage(groupId, updated);
+    if (updated != null && ref.mounted && version == _sessionVersion) {
+      _replaceMessage(groupId, updated);
+    }
     return updated;
   }
 
   Future<void> recallMessage(int groupId, int msgId) async {
+    final version = _sessionVersion;
+    await ref.read(jinhuanApiClientProvider).recallGroupMessage(msgId);
+    if (!ref.mounted || version != _sessionVersion) return;
     final list = List<ChatMessage>.from(
       state.groupMessages[groupId] ?? const [],
     );
@@ -1186,15 +1226,17 @@ class ChatNotifier extends Notifier<ChatState> {
   Future<void> sendDmMessage(int threadId, String rawBody) async {
     final body = rawBody.trim();
     if (body.isEmpty) return;
+    final version = _sessionVersion;
+    final api = ref.read(jinhuanApiClientProvider);
     try {
-      final sent = await ref
-          .read(jinhuanApiClientProvider)
-          .sendDmMessage(
-            threadId,
-            body: body,
-            nonce: 'dm_${DateTime.now().microsecondsSinceEpoch}',
-          );
-      if (sent != null && ref.mounted) {
+      final sent = await api.sendDmMessage(
+        threadId,
+        body: body,
+        nonce:
+            'dm_${DateTime.now().microsecondsSinceEpoch}_${math.Random().nextInt(1 << 32)}',
+      );
+      if (!ref.mounted || version != _sessionVersion) return;
+      if (sent != null) {
         final existing = List<DmMessage>.from(
           state.dmMessages[threadId] ?? const [],
         );
@@ -1205,8 +1247,11 @@ class ChatNotifier extends Notifier<ChatState> {
       } else {
         await loadDmMessages(threadId);
       }
+      if (ref.mounted && version == _sessionVersion) {
+        await _refreshDmThreads(api);
+      }
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || version != _sessionVersion) return;
       state = state.copyWith(
         lastNotice: e is JinhuanApiException ? e.message : '发送私信失败',
       );

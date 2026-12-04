@@ -160,10 +160,16 @@ class SessionNotifier extends Notifier<SessionState> {
   /// Refreshes ONLY the real D币 wallet balance from `/api/farm/wallet`.
   Future<void> refreshWalletBalance() async {
     if (!state.isLoggedIn) return;
+    final userId = state.currentUser.id;
     try {
       final api = ref.read(jinhuanApiClientProvider);
       final realCoins = await api.getWalletBalance();
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          !state.isLoggedIn ||
+          state.currentUser.id != userId ||
+          !identical(api, ref.read(jinhuanApiClientProvider))) {
+        return;
+      }
       state = state.copyWith(
         currentUser: state.currentUser.copyWith(coins: realCoins),
       );

@@ -17,6 +17,7 @@ import 'package:jinhuan_app/features/chat/chat_skin_border_image.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_css.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_surface.dart';
 import 'package:jinhuan_app/features/chat/chat_skin_values.dart';
+import 'package:jinhuan_app/features/chat/chat_special_message.dart';
 import 'package:xml/xml.dart';
 
 const _hash =
@@ -25,6 +26,88 @@ const _sampleSvg =
     'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 '
     'viewBox=%220 0 8 8%22%3E%3Ccircle cx=%224%22 cy=%224%22 '
     'r=%223%22 fill=%22cyan%22/%3E%3C/svg%3E';
+
+void _testNewMessageStyles() {
+  testWidgets('paused random skins change only after leaving the viewport', (
+    tester,
+  ) async {
+    final sheet = ChatSkinSheet.parse(
+      '''
+      .cskin-bubble-example {
+        animation: cast 4s steps(1,end) -1s 1 normal both paused;
+        animation-delay: random(-3s,-1s,2s);
+        animation-play-state: paused !important;
+      }
+      @keyframes cast {
+        0% { color: #ff0000; }
+        50%, 100% { color: #0000ff; }
+      }
+    ''',
+      ChatSkinPart.bubble,
+      'example',
+    );
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: JinhuanTheme.light,
+        home: Center(
+          child: SizedBox(
+            width: 260,
+            height: 150,
+            child: SingleChildScrollView(
+              controller: scroll,
+              child: Column(
+                children: [
+                  ChatSkinSurface(
+                    part: ChatSkinPart.bubble,
+                    style: ChatSkinStyle(sheet, 'https://52dmeme.com'),
+                    child: const Text('派遣样式'),
+                  ),
+                  const SizedBox(height: 400),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    Color? ink() =>
+        DefaultTextStyle.of(tester.element(find.text('派遣样式'))).style.color;
+    final first = ink();
+    expect(first, anyOf(const Color(0xffff0000), const Color(0xff0000ff)));
+    await tester.pump(const Duration(seconds: 5));
+    expect(ink(), first);
+    scroll.jumpTo(160);
+    await tester.pump();
+    await tester.pump();
+    scroll.jumpTo(0);
+    await tester.pump();
+    expect(ink(), isNot(first));
+    await tester.pump(const Duration(seconds: 5));
+    expect(ink(), isNot(first));
+  });
+
+  testWidgets(
+    'release notice preserves its text and opens the update details',
+    (tester) async {
+      const body = '【更新提醒】群聊更新\n• 打开群聊时自动同步。\n• 支持查看历史。';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: JinhuanTheme.light,
+          home: const Scaffold(
+            body: ChatReleaseNotice(body: body, deleted: false),
+          ),
+        ),
+      );
+      expect(find.text(body), findsOneWidget);
+      await tester.tap(find.text('查看更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('系统更新'), findsOneWidget);
+      expect(find.widgetWithText(SelectableText, body), findsOneWidget);
+    },
+  );
+}
 
 class _ChatAppearanceApi extends JinhuanApiClient {
   _ChatAppearanceApi() : super(baseUrl: 'https://52dmeme.com');
@@ -131,6 +214,8 @@ class _SkinSession extends SessionNotifier {
 }
 
 void main() {
+  _testNewMessageStyles();
+
   test('normalizes SVG skin gradients before rendering', () {
     const source = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">

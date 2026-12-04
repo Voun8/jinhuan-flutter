@@ -13,13 +13,12 @@ import '../../data/models/user_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
 import 'chat_formatters.dart';
+import 'chat_special_message.dart';
+import '../draw/draw_screen.dart';
 
 /// Clean 1-on-1 Direct Message room wired to [chatProvider].
 class DmRoomScreen extends ConsumerStatefulWidget {
-  const DmRoomScreen({
-    super.key,
-    required this.threadId,
-  });
+  const DmRoomScreen({super.key, required this.threadId});
 
   final int threadId;
 
@@ -38,7 +37,9 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(chatProvider.notifier).markDmRead(widget.threadId);
+      ref
+          .read(chatProvider.notifier)
+          .loadDmMessages(widget.threadId, markRead: true);
       _scrollToBottom(jump: true);
     });
   }
@@ -109,9 +110,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
               const SizedBox(height: 4),
               Text(
                 '@${peer.username} · Lv${peer.trustLevel} · 气泡「${skinMeta.displayName}」',
-                style: Theme.of(sheetCtx)
-                    .textTheme
-                    .bodySmall
+                style: Theme.of(sheetCtx).textTheme.bodySmall
                     ?.copyWith(color: p.text3),
               ),
               if (peer.bio.trim().isNotEmpty) ...[
@@ -162,7 +161,8 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     final thread = chatState.dmThreads
         .where((t) => t.id == widget.threadId)
         .firstOrNull;
-    final peer = thread?.peer ??
+    final peer =
+        thread?.peer ??
         const JinhuanUser(id: 0, username: 'friend', name: '迷友');
     final messages = chatState.messagesForThread(widget.threadId);
 
@@ -206,9 +206,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                           : (peer.bio.isNotEmpty ? peer.bio : '在线 · 私密对话'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context)
-                          .textTheme
-                          .labelSmall
+                      style: Theme.of(context).textTheme.labelSmall
                           ?.copyWith(color: p.text3),
                     ),
                   ],
@@ -468,6 +466,16 @@ class _DmMessageTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.jinhuan;
     final isMe = message.mine;
+    final body = ChatFormatters.stripQuotes(message.body);
+    final drawCard = ChatDrawShare.parse(body);
+    final quote =
+        message.replyToText ??
+        (drawCard == null
+            ? ''
+            : ChatFormatters.quotePattern
+                  .allMatches(message.body)
+                  .map((match) => ChatFormatters.messagePreview(match[2]!))
+                  .join('\n'));
 
     if (message.deleted) {
       return Center(
@@ -479,9 +487,7 @@ class _DmMessageTile extends StatelessWidget {
           ),
           child: Text(
             '该私信已撤回',
-            style: Theme.of(context)
-                .textTheme
-                .labelSmall
+            style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: p.text3),
           ),
         ),
@@ -500,14 +506,12 @@ class _DmMessageTile extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
       children: [
-        if (!isMe) ...[
-          avatar,
-          const SizedBox(width: 9),
-        ],
+        if (!isMe) ...[avatar, const SizedBox(width: 9)],
         Flexible(
           child: Column(
-            crossAxisAlignment:
-                isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            crossAxisAlignment: isMe
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
             children: [
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
@@ -556,8 +560,7 @@ class _DmMessageTile extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (message.replyToText != null &&
-                          message.replyToText!.trim().isNotEmpty) ...[
+                      if (quote.trim().isNotEmpty) ...[
                         Container(
                           margin: const EdgeInsets.only(bottom: 6),
                           padding: const EdgeInsets.symmetric(
@@ -569,17 +572,25 @@ class _DmMessageTile extends StatelessWidget {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            message.replyToText!,
+                            ChatFormatters.messagePreview(quote),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 11.5),
                           ),
                         ),
                       ],
-                      Text(
-                        message.body,
-                        style: const TextStyle(fontSize: 14.5, height: 1.48),
-                      ),
+                      if (drawCard != null)
+                        ChatDrawCard(
+                          card: drawCard,
+                          onInspect: () =>
+                              DrawScreen.open(context, cardId: drawCard.id),
+                          onOpenDraw: () => DrawScreen.open(context),
+                        )
+                      else
+                        Text(
+                          message.body,
+                          style: const TextStyle(fontSize: 14.5, height: 1.48),
+                        ),
                     ],
                   ),
                 ),
@@ -587,10 +598,7 @@ class _DmMessageTile extends StatelessWidget {
             ],
           ),
         ),
-        if (isMe) ...[
-          const SizedBox(width: 9),
-          avatar,
-        ],
+        if (isMe) ...[const SizedBox(width: 9), avatar],
       ],
     );
   }
