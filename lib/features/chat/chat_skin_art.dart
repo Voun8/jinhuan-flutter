@@ -22,6 +22,18 @@ class ChatSkinArt {
 
   factory ChatSkinArt.image(ImageProvider image) => ChatSkinArt._(image: image);
 
+  static Iterable<String> sources(String value) =>
+      _url.allMatches(value).map((match) => match[0]!);
+
+  Future<void> precache(BuildContext context, {required bool asBorder}) async {
+    final provider = asBorder ? borderImage : image;
+    if (provider != null) {
+      await precacheImage(provider, context, onError: (_, _) {});
+    } else if (svg case final source?) {
+      await SvgStringLoader(source).loadBytes(context);
+    }
+  }
+
   static ChatSkinArt? fromCss(String css, String origin) {
     final match = _url.firstMatch(css);
     if (match == null) return null;

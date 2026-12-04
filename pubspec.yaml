@@ -46,6 +46,8 @@ dependencies:
   url_launcher: ^6.3.2
   xml: ^7.0.1
   image_picker: ^1.2.1
+  cached_network_image: 3.4.1
+  flutter_cache_manager: 3.5.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

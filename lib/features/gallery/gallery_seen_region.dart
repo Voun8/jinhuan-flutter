@@ -19,7 +19,7 @@ class GallerySeenRegion extends ConsumerStatefulWidget {
   final int postId;
   final bool unseen;
   final bool waitForImage;
-  final Widget Function(VoidCallback? onImageLoaded) builder;
+  final Widget Function(Key? imageKey, VoidCallback? onImageLoaded) builder;
 
   @override
   ConsumerState<GallerySeenRegion> createState() => _GallerySeenRegionState();
@@ -28,6 +28,7 @@ class GallerySeenRegion extends ConsumerStatefulWidget {
 class _GallerySeenRegionState extends ConsumerState<GallerySeenRegion>
     with WidgetsBindingObserver {
   ScrollPosition? _position;
+  final _imageKey = GlobalKey();
   Timer? _timer;
   bool _framePending = false;
   bool _imageReady = false;
@@ -57,11 +58,15 @@ class _GallerySeenRegionState extends ConsumerState<GallerySeenRegion>
   void didUpdateWidget(GallerySeenRegion oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.postId != widget.postId ||
-        oldWidget.unseen != widget.unseen) {
+        oldWidget.unseen != widget.unseen ||
+        oldWidget.waitForImage != widget.waitForImage) {
       _timer?.cancel();
       _timer = null;
     }
-    if (oldWidget.postId != widget.postId) _imageReady = false;
+    if (oldWidget.postId != widget.postId ||
+        oldWidget.waitForImage != widget.waitForImage) {
+      _imageReady = false;
+    }
     _checkAfterLayout();
   }
 
@@ -71,6 +76,9 @@ class _GallerySeenRegionState extends ConsumerState<GallerySeenRegion>
     _timer = null;
     if (state == AppLifecycleState.resumed) _checkAfterLayout();
   }
+
+  @override
+  void didChangeMetrics() => _checkAfterLayout();
 
   void _checkAfterLayout() {
     if (!_canMark) {
@@ -111,18 +119,26 @@ class _GallerySeenRegionState extends ConsumerState<GallerySeenRegion>
     if (card is! RenderBox || !card.hasSize) return false;
     final viewport = RenderAbstractViewport.maybeOf(card) as RenderBox?;
     if (viewport == null || !viewport.hasSize) return false;
+    final target = widget.waitForImage
+        ? _imageKey.currentContext?.findRenderObject()
+        : card;
+    if (target is! RenderBox || !target.hasSize) return false;
     final bounds =
-        card.localToGlobal(Offset.zero, ancestor: viewport) & card.size;
+        target.localToGlobal(Offset.zero, ancestor: viewport) & target.size;
     final padding = MediaQuery.paddingOf(context);
     final visible = Rect.fromLTRB(
-      0,
+      padding.left,
       padding.top + kToolbarHeight,
-      viewport.size.width,
+      viewport.size.width - padding.right,
       viewport.size.height - padding.bottom,
     );
     final intersection = bounds.intersect(visible);
-    final minHeight = math.min(visible.height, bounds.height) / 2;
-    return !intersection.isEmpty && intersection.height >= minHeight;
+    final width = math.min(visible.width, bounds.width);
+    final height = math.min(visible.height, bounds.height);
+    final heightRatio = bounds.height > visible.height ? 0.85 : 0.97;
+    return !intersection.isEmpty &&
+        intersection.width >= width * 0.97 &&
+        intersection.height >= height * heightRatio;
   }
 
   void _imageLoaded() {
@@ -140,8 +156,10 @@ class _GallerySeenRegionState extends ConsumerState<GallerySeenRegion>
   }
 
   @override
-  Widget build(BuildContext context) =>
-      widget.builder(widget.waitForImage && !_imageReady ? _imageLoaded : null);
+  Widget build(BuildContext context) => widget.builder(
+    widget.waitForImage ? _imageKey : null,
+    widget.waitForImage && !_imageReady ? _imageLoaded : null,
+  );
 }
 
 class GalleryUnseenDot extends StatelessWidget {

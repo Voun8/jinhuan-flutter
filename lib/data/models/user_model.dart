@@ -186,6 +186,7 @@ class JinhuanUser {
     this.deco = const UserDeco(),
     this.badges = const [],
     this.isBot = false,
+    this.anon,
   });
 
   final int id;
@@ -205,6 +206,7 @@ class JinhuanUser {
   final UserDeco deco;
   final List<String> badges;
   final bool isBot;
+  final Map<String, dynamic>? anon;
 
   String get displayName => name.isNotEmpty ? name : username;
 
@@ -245,6 +247,7 @@ class JinhuanUser {
       deco: deco ?? this.deco,
       badges: badges ?? this.badges,
       isBot: isBot ?? this.isBot,
+      anon: anon,
     );
   }
 
@@ -278,6 +281,9 @@ class JinhuanUser {
           ? rawBadges.map((e) => e.toString()).toList()
           : const [],
       isBot: json['is_bot'] == true || json['ai'] == true,
+      anon: json['anon'] is Map<String, dynamic>
+          ? json['anon'] as Map<String, dynamic>
+          : null,
     );
   }
 
@@ -303,6 +309,7 @@ class JinhuanUser {
       'deco': deco.toJson(),
       'badges': badges,
       'is_bot': isBot,
+      'anon': ?anon,
     };
   }
 

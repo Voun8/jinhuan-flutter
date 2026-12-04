@@ -10,8 +10,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:jinhuan_app/core/network/jinhuan_api_client.dart';
 import 'package:jinhuan_app/core/theme/jinhuan_theme.dart';
 import 'package:jinhuan_app/core/widgets/bubble_skin_box.dart';
+import 'package:jinhuan_app/core/widgets/jinhuan_avatar.dart';
 import 'package:jinhuan_app/core/widgets/jinhuan_emoji_picker.dart';
 import 'package:jinhuan_app/data/models/chat_model.dart';
+import 'package:jinhuan_app/data/models/skin_model.dart';
 import 'package:jinhuan_app/data/models/user_model.dart';
 import 'package:jinhuan_app/data/repositories/chat_repository.dart';
 import 'package:jinhuan_app/data/repositories/session_repository.dart';
@@ -20,7 +22,9 @@ import 'package:jinhuan_app/features/chat/chat_room_screen.dart';
 import 'package:jinhuan_app/features/chat/chat_group_settings_sheet.dart';
 import 'package:jinhuan_app/features/chat/chat_group_image.dart';
 import 'package:jinhuan_app/features/chat/chat_away_digest.dart';
+import 'package:jinhuan_app/features/chat/chat_daily_rank_card.dart';
 import 'package:jinhuan_app/features/chat/chat_reading_preferences.dart';
+import 'package:jinhuan_app/features/chat/chat_skin_surface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _me = JinhuanUser(id: 3, username: 'me', name: '我');
@@ -158,7 +162,19 @@ class _LiveChatApi extends _ChatApi {
 class _AwayChatApi extends _ChatApi {
   _AwayChatApi(this.start);
   final DateTime start;
+  final readAcknowledgement = Completer<void>();
   bool arrived = false;
+
+  @override
+  Future<void> markGroupRead(
+    int groupId,
+    int messageId, {
+    int? readerId,
+  }) async {
+    await readAcknowledgement.future;
+    await super.markGroupRead(groupId, messageId, readerId: readerId);
+  }
+
   @override
   Future<ChatGroupListing> getChatGroups() async => const ChatGroupListing([
     ChatGroup(id: 1, name: '测试群', latestId: 102, lastRead: 101, unread: 1),
@@ -478,6 +494,49 @@ class _ChatStickerApi extends _ChatMediaApi {
   );
 }
 
+class _ConsecutiveMessagesApi extends _ChatMediaApi {
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async {
+    final start = DateTime.utc(2026, 12, 3, 15, 48);
+    return ChatMessagesPage(
+      items: [
+        for (final (index, offset) in [
+          0,
+          1,
+          6,
+          7,
+          10,
+          1440,
+          1441,
+          1442,
+        ].indexed)
+          _message(101 + index).copyWith(
+            createdAt: start.add(Duration(minutes: offset)),
+            sender: index == 6
+                ? const JinhuanUser(id: 5, username: 'other', name: '另一位群友')
+                : _sender,
+            replyTo: index == 3
+                ? const ChatReplyPreview(
+                    id: 101,
+                    username: 'sender',
+                    name: '群友',
+                    text: '被回复的消息',
+                  )
+                : null,
+          ),
+      ],
+      lastRead: 108,
+    );
+  }
+}
+
 class _InboxChatApi extends _ChatApi {
   final updates = StreamController<List<ChatGroup>>();
   final initialGroups = Completer<List<ChatGroup>>();
@@ -515,6 +574,83 @@ class _InboxChatApi extends _ChatApi {
     int? since,
     bool includeTotal = true,
   }) async => ChatMessagesPage(items: [_message(101)], lastRead: 100);
+}
+
+class _DecoratedChatApi extends _ChatApi {
+  _DecoratedChatApi({this.decorated = false, this.sender});
+
+  final bool decorated;
+  final JinhuanUser? sender;
+  final stylesheet = Completer<String>();
+  int styleRequests = 0;
+
+  @override
+  Future<ChatGroupListing> getChatGroups() async => const ChatGroupListing([
+    ChatGroup(id: 1, name: '测试群', isAnonymous: true, latestId: 102),
+  ]);
+
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async {
+    if (after != null || before != null) {
+      return const ChatMessagesPage(items: []);
+    }
+    return ChatMessagesPage(
+      items: [
+        _message(101).copyWith(
+          sender:
+              sender ??
+              JinhuanUser.fromJson({
+                'id': 4,
+                'username': 'private-name',
+                'name': '群友',
+                'anon': {'name': '匿名鱼友'},
+                if (decorated)
+                  'deco': {
+                    'community': {'bubble': 'first-frame'},
+                  },
+              }),
+        ),
+        if (!decorated)
+          ChatMessage.fromJson({
+            'id': 102,
+            'group_id': 1,
+            'floor': 2,
+            'system_kind': 'rank_award',
+            'system_ref': 'rank:daily:2026-12-03',
+            'created_at': 1796256000,
+            'body':
+                '每日榜单 · 2026-12-03\n日榜\n发言｜①鱼友 43条\n'
+                '早安｜①鱼友 08:13\n晚安｜①鱼友 01:17\n'
+                '总榜\n发言｜①鱼友 128条\n称号\n鱼友获得新称号',
+          }),
+      ],
+      lastRead: 102,
+    );
+  }
+
+  @override
+  Future<List<CommunitySkinItem>> getCommunitySkins() async => [
+    CommunitySkinItem.fromJson({
+      'id': 'first-frame',
+      'name': '测试套装',
+      'components': {
+        'bubble': {'type': 'text/css', 'sha256': 'a' * 64},
+      },
+    }),
+  ];
+
+  @override
+  Future<String> getCommunitySkinCss(String id, String kind, String hash) {
+    styleRequests++;
+    return stylesheet.future;
+  }
 }
 
 ChatMessage _message(int id) => ChatMessage(
@@ -568,6 +704,129 @@ Future<ProviderContainer> _pumpRoom(
 }
 
 void main() {
+  testWidgets('groups adjacent messages from the same sender across days', (
+    tester,
+  ) async {
+    final container = await _pumpRoom(tester, _ConsecutiveMessagesApi());
+    for (var id = 101; id <= 108; id++) {
+      final avatars = find.descendant(
+        of: find.byKey(ValueKey(id)),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is JinhuanAvatar && widget.size == 36,
+        ),
+      );
+      expect(avatars, id >= 102 && id <= 106 ? findsNothing : findsOneWidget);
+    }
+    expect(find.text('被回复的消息'), findsOneWidget);
+    final first = tester.getTopLeft(find.text('实时消息 101'));
+    final next = tester.getTopLeft(find.text('实时消息 102'));
+    final last = tester.getTopLeft(find.text('实时消息 106'));
+    final newGroup = tester.getTopLeft(find.text('实时消息 107'));
+    expect(next.dx, closeTo(first.dx, 1));
+    expect(next.dy - first.dy, lessThan(newGroup.dy - last.dy));
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
+  testWidgets('mounts the chat row with its equipped stylesheet', (
+    tester,
+  ) async {
+    final api = _DecoratedChatApi(decorated: true);
+    final container = await _pumpRoom(tester, api, settle: false);
+    await tester.pump();
+    await tester.pump();
+    expect(api.styleRequests, 1);
+    expect(find.byKey(const ValueKey(101)).hitTestable(), findsNothing);
+
+    api.stylesheet.complete(
+      '.cskin-bubble-first-frame { padding: 12px; background: #ffffff; }',
+    );
+    await tester.pumpAndSettle();
+    final bubble = find.byType(ChatSkinSurface);
+    expect(bubble.hitTestable(), findsOneWidget);
+    expect(tester.widget<ChatSkinSurface>(bubble).style, isNotNull);
+    expect(find.byType(BubbleSkinBox), findsNothing);
+    expect(api.styleRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
+  testWidgets('long pressing a chat avatar mentions its public identity', (
+    tester,
+  ) async {
+    final container = await _pumpRoom(tester, _DecoratedChatApi());
+    final avatar = find.descendant(
+      of: find.byKey(const ValueKey(101)),
+      matching: find.byType(JinhuanAvatar),
+    );
+    final composer = find
+        .descendant(
+          of: find.byWidgetPredicate(
+            (widget) =>
+                widget is TextField &&
+                widget.decoration?.hintText == '匿名发言中，畅所欲言...',
+          ),
+          matching: find.byType(EditableText),
+        )
+        .hitTestable();
+    await tester.enterText(composer, '你好');
+    await tester.longPress(avatar);
+    await tester.pumpAndSettle();
+    final input = tester.widget<EditableText>(composer);
+    expect(input.controller.text, '你好 @匿名鱼友 ');
+    expect(input.focusNode.hasFocus, isTrue);
+
+    await tester.longPress(avatar);
+    await tester.pumpAndSettle();
+    expect(input.controller.text, '你好 @匿名鱼友 ');
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
+  testWidgets(
+    'wraps the timestamp after the chat identity on a narrow screen',
+    (tester) async {
+      const name = '超时空蚂蚁四川网板里的群友昵称很长';
+      final api = _DecoratedChatApi(
+        sender: const JinhuanUser(
+          id: 4,
+          username: 'sender',
+          name: name,
+          deco: UserDeco(officialTitle: 'gentleman'),
+        ),
+      );
+      final container = await _pumpRoom(tester, api);
+      final namePosition = tester.getCenter(find.text(name));
+      final titlePosition = tester.getCenter(find.text('正人君子'));
+      final timePosition = tester.getCenter(find.textContaining('#1 ·'));
+      expect(titlePosition.dy, closeTo(namePosition.dy, 1));
+      expect(timePosition.dy, greaterThan(titlePosition.dy));
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets('daily rank announcements have collapsible totals and titles', (
+    tester,
+  ) async {
+    final container = await _pumpRoom(tester, _DecoratedChatApi());
+    expect(find.byType(ChatDailyRankCard), findsOneWidget);
+    expect(find.text('每日榜单 · 2026-12-03'), findsOneWidget);
+    expect(find.text('各榜前三 · 水群统计至次日 04:00'), findsOneWidget);
+    expect(find.text('①鱼友 43条'), findsOneWidget);
+    expect(find.text('①鱼友 128条'), findsNothing);
+    expect(find.text('鱼友获得新称号'), findsNothing);
+
+    await tester.tap(find.text('查看总榜前三'));
+    await tester.pumpAndSettle();
+    expect(find.text('①鱼友 128条'), findsOneWidget);
+    await tester.tap(find.text('查看称号与升级'));
+    await tester.pumpAndSettle();
+    expect(find.text('鱼友获得新称号'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
   testWidgets(
     'keeps the same chat background when scrolling away from latest',
     (tester) async {
@@ -1007,6 +1266,7 @@ void main() {
     (tester) async {
       var now = DateTime.utc(2026, 12, 3, 12);
       final api = _AwayChatApi(now);
+      addTearDown(api.readAcknowledgement.complete);
       final container = await _pumpRoom(tester, api, clock: () => now);
       final oldDivider = find.text('以下是新消息（1 条未读）');
       expect(oldDivider, findsOneWidget);
@@ -1111,7 +1371,8 @@ void main() {
       expect(api.olderRequests, [61, 41]);
       expect(container.read(chatProvider).hasMoreOlder(1), isFalse);
 
-      final farOffset = scroll.offset;
+      final moving = find.text('消息 41');
+      final beforeLatest = tester.getTopLeft(moving).dy;
       expect(
         scroll.position.extentAfter,
         greaterThan(2 * scroll.position.viewportDimension),
@@ -1119,7 +1380,8 @@ void main() {
       await tester.tap(find.textContaining('回到最新').hitTestable());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 65));
-      expect(scroll.offset, greaterThan(farOffset));
+      // Measuring history rows can shift the sliver's scroll coordinates.
+      expect(tester.getTopLeft(moving).dy, lessThan(beforeLatest));
       expect(scroll.offset, lessThan(scroll.position.maxScrollExtent - 1));
       await tester.pumpAndSettle();
       final latest = find.text('消息 80').hitTestable();

@@ -335,7 +335,7 @@ class JinhuanApiClient {
 
   // ==================== Gallery APIs ====================
 
-  Future<List<MemePost>> getPosts({
+  Future<MemePostsPage> getPosts({
     String sort = 'new',
     int limit = 20,
     int offset = 0,
@@ -345,6 +345,7 @@ class JinhuanApiClient {
     String? series,
     bool featured = false,
     bool unseen = false,
+    int? before,
     String? text,
     String? nsfw,
     Set<int> guestSeen = const {},
@@ -359,6 +360,7 @@ class JinhuanApiClient {
       'series': ?series,
       if (featured) 'featured': 1,
       if (unseen) 'unseen': 1,
+      'before': ?before,
       'text': ?text,
       'nsfw': ?nsfw,
     };
@@ -372,13 +374,15 @@ class JinhuanApiClient {
             ),
           );
     final raw = data['items'];
-    if (raw is List) {
-      return raw
-          .whereType<Map<String, dynamic>>()
-          .map(MemePost.fromJson)
-          .toList();
-    }
-    return const [];
+    final items = raw is List
+        ? raw.whereType<Map<String, dynamic>>().map(MemePost.fromJson).toList()
+        : const <MemePost>[];
+    return (
+      items: items,
+      offset: (data['offset'] as num?)?.toInt() ?? offset,
+      anchor: (data['anchor'] as num?)?.toInt(),
+      more: data['more'] as bool? ?? items.length >= limit,
+    );
   }
 
   Future<void> markPostSeen(int postId) async {

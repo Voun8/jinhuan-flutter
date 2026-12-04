@@ -1,5 +1,12 @@
 import 'user_model.dart';
 
+typedef MemePostsPage = ({
+  List<MemePost> items,
+  int offset,
+  int? anchor,
+  bool more,
+});
+
 enum GalleryContentMode {
   hide('隐藏敏感', '0'),
   blur('模糊显示'),

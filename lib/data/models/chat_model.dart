@@ -727,6 +727,7 @@ class ChatMessage {
     this.mediaExpired = false,
     this.deleted = false,
     this.systemKind,
+    this.systemRef,
     required this.createdAt,
     this.editedAt,
     required this.sender,
@@ -751,6 +752,7 @@ class ChatMessage {
   final bool mediaExpired;
   final bool deleted;
   final String? systemKind;
+  final String? systemRef;
   final DateTime createdAt;
   final DateTime? editedAt;
   final JinhuanUser sender;
@@ -763,6 +765,10 @@ class ChatMessage {
   final bool mine;
 
   bool get isSystem => systemKind != null;
+  bool get isDailyRank =>
+      !deleted &&
+      systemKind == 'rank_award' &&
+      (systemRef?.startsWith('rank:daily:') ?? body.startsWith('每日榜单'));
   bool get hasRedPacket => redPacket != null;
   String? get linkedImage {
     for (final match in RegExp(r'https?://[^\s<>"\]]+').allMatches(body)) {
@@ -800,6 +806,7 @@ class ChatMessage {
     bool? mediaExpired,
     bool? deleted,
     String? systemKind,
+    String? systemRef,
     DateTime? createdAt,
     DateTime? editedAt,
     JinhuanUser? sender,
@@ -824,6 +831,7 @@ class ChatMessage {
       mediaExpired: mediaExpired ?? this.mediaExpired,
       deleted: deleted ?? this.deleted,
       systemKind: systemKind ?? this.systemKind,
+      systemRef: systemRef ?? this.systemRef,
       createdAt: createdAt ?? this.createdAt,
       editedAt: editedAt ?? this.editedAt,
       sender: sender ?? this.sender,
@@ -874,6 +882,7 @@ class ChatMessage {
       mediaExpired: json['media_expired'] == true,
       deleted: json['deleted'] == true,
       systemKind: json['system_kind']?.toString(),
+      systemRef: json['system_ref']?.toString(),
       createdAt: ts != null
           ? DateTime.fromMillisecondsSinceEpoch(
               ts > 1000000000000 ? ts : ts * 1000,
@@ -924,6 +933,7 @@ class ChatMessage {
       'media_expired': mediaExpired,
       'deleted': deleted,
       'system_kind': systemKind,
+      'system_ref': ?systemRef,
       'created_at': createdAt.millisecondsSinceEpoch ~/ 1000,
       if (editedAt != null)
         'edited_at': editedAt!.millisecondsSinceEpoch ~/ 1000,

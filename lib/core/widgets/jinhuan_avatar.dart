@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
+import 'jinhuan_cached_image.dart';
 
 /// User avatar with 5-tier Jinhuan badge ring (`tier` 0..5), optional online
 /// indicator dot, and crisp deterministic initials fallback.
@@ -314,10 +315,6 @@ class _AvatarCore extends StatelessWidget {
     [Color(0xFF2D7A78), Color(0xFF5FB2A9)], // Jade Mint
   ];
 
-  String? get _resolvedImageUrl => resolveJinhuanMediaUrl(imageUrl);
-
-  bool get _hasNetworkImage => _resolvedImageUrl != null;
-
   String get _initials {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return '欢';
@@ -363,18 +360,16 @@ class _AvatarCore extends StatelessWidget {
       ),
     );
 
-    if (!_hasNetworkImage) return fallback;
+    final url = resolveJinhuanMediaUrl(imageUrl);
+    if (url == null) return fallback;
 
-    return Image.network(
-      _resolvedImageUrl!,
+    return Image(
+      image: jinhuanCachedImage(context, url, size),
       width: size,
       height: size,
       fit: BoxFit.cover,
       errorBuilder: (context, error, stackTrace) => fallback,
-      loadingBuilder: (context, child, loadingProgress) {
-        if (loadingProgress == null) return child;
-        return fallback;
-      },
+      frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
     );
   }
 }

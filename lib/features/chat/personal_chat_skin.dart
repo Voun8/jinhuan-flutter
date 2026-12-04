@@ -36,6 +36,13 @@ class PersonalChatSkin {
   ImageProvider _asset(String role) =>
       NetworkImage('$origin/assets/personal-v2/$id-$role.webp');
 
+  Future<void> precache(BuildContext context, Set<String> roles) async {
+    await Future.wait([
+      for (final role in roles)
+        precacheImage(_asset(role), context, onError: (_, _) {}),
+    ]);
+  }
+
   Widget _art(String role, BoxFit fit) => Image(
     image: _asset(role),
     fit: fit,

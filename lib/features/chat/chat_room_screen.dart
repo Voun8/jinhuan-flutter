@@ -24,6 +24,7 @@ import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
 import '../gallery/meme_detail_screen.dart';
 import 'chat_away_digest.dart';
+import 'chat_daily_rank_card.dart';
 import 'chat_formatters.dart';
 import 'chat_group_settings_sheet.dart';
 import 'chat_link_preview.dart';
@@ -219,7 +220,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     if (_liveUpdates != null) return;
     final retryAt = _liveRetryAt;
     if (retryAt == null || !DateTime.now().isBefore(retryAt)) {
-      final stream = chat.watchGroupRealtime(widget.groupId);
+      final stream = chat.watchGroupRealtime(
+        widget.groupId,
+        prepare: _prepareMessages,
+      );
       if (stream != null) {
         _liveUpdates = stream.listen(
           (ready) {
@@ -260,7 +264,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     }
     final page = await ref
         .read(chatProvider.notifier)
-        .loadGroupMessages(widget.groupId, around: widget.initialMessageId);
+        .loadGroupMessages(
+          widget.groupId,
+          around: widget.initialMessageId,
+          prepare: _prepareMessages,
+        );
     if (!mounted) return;
     if (page == null) {
       setState(() {
@@ -313,6 +321,16 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     _syncLiveMessages(poll: false);
   }
 
+  Future<void>? _prepareMessages(Iterable<ChatMessage> messages) {
+    if (!mounted) return null;
+    final reading = ref.read(chatReadingPreferencesProvider).value;
+    return ChatMessageSkin.prepare(
+      ref,
+      messages,
+      showBubbleSkins: reading?.showBubbleSkins ?? true,
+    );
+  }
+
   bool _computeNearBottom() {
     if (!_scrollController.hasClients) return true;
     final pos = _scrollController.position;
@@ -353,8 +371,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
   }
 
   int _timelineStart(List<ChatMessage> messages) {
-    final id = _timelineStartId;
-    final index = id == null ? -1 : messages.indexWhere((m) => m.id == id);
+    final index = messages.indexWhere((m) => m.id == _timelineStartId);
     return index < 0 ? 0 : index;
   }
 
@@ -430,7 +447,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     try {
       await ref
           .read(chatProvider.notifier)
-          .loadOlderGroupMessages(widget.groupId);
+          .loadOlderGroupMessages(widget.groupId, prepare: _prepareMessages);
     } finally {
       if (mounted) setState(() => _loadingOlder = false);
     }
@@ -442,7 +459,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     final chat = ref.read(chatProvider.notifier);
     final window = chat.groupWindowVersion(widget.groupId);
     try {
-      await chat.loadNewerGroupMessages(widget.groupId, poll: poll);
+      await chat.loadNewerGroupMessages(
+        widget.groupId,
+        poll: poll,
+        prepare: _prepareMessages,
+      );
     } finally {
       _loadingNewer = false;
     }
@@ -612,6 +633,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         .fetchMessagesAround(widget.groupId, targetId);
     if (!mounted || _historyTargetId != targetId) return;
     final found = page?.items.any((m) => m.id == targetId) ?? false;
+    if (found) await _prepareMessages(page!.items);
+    if (!mounted || _historyTargetId != targetId) return;
     setState(() {
       _historyLoading = false;
       if (found) {
@@ -667,7 +690,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     if (_messageIndex(anchor.messageId) < 0) {
       final page = await ref
           .read(chatProvider.notifier)
-          .loadGroupMessages(widget.groupId, around: anchor.messageId);
+          .loadGroupMessages(
+            widget.groupId,
+            around: anchor.messageId,
+            prepare: _prepareMessages,
+          );
       if (!mounted || page == null) {
         _finishPositioning();
         return;
@@ -707,7 +734,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       });
       final page = await ref
           .read(chatProvider.notifier)
-          .loadGroupMessages(widget.groupId, forceLatest: true);
+          .loadGroupMessages(
+            widget.groupId,
+            forceLatest: true,
+            prepare: _prepareMessages,
+          );
       if (!mounted) return;
       if (page == null) {
         JinhuanToast.show(context, '暂时无法加载最新消息，请重试');
@@ -787,6 +818,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           .loadGroupMessages(
             widget.groupId,
             around: entry.after > 0 ? entry.after : 1,
+            prepare: _prepareMessages,
           );
       if (mounted && page != null) {
         targetId = _entryUnreadDivider(page.items, page.more);
@@ -1065,7 +1097,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     );
   }
 
-  void _insertEmoji(String token) {
+  void _insertText(String token) {
     final value = _inputController.value;
     final selection = value.selection;
     final start = selection.isValid ? selection.start : value.text.length;
@@ -1075,6 +1107,24 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       selection: TextSelection.collapsed(offset: start + token.length),
     );
     setState(() {});
+  }
+
+  void _mentionUser(String username, {required bool history}) {
+    if (!ref.read(sessionProvider).isLoggedIn) return;
+    if (history) _closeHistoryOverlay();
+    final value = _inputController.value;
+    final start = value.selection.isValid
+        ? value.selection.start
+        : value.text.length;
+    final before = value.text.substring(0, start);
+    final mention = '@$username ';
+    if (!before.endsWith(mention)) {
+      final separator = before.isNotEmpty && before.trimRight() == before
+          ? ' '
+          : '';
+      _insertText('$separator$mention');
+    }
+    _inputFocusNode.requestFocus();
   }
 
   void _showEmojiPickerDialog(ChatMessage msg) {
@@ -1625,16 +1675,18 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                       ? null
                       : () => showChatAwayAiSummary(context, group.id),
                 ),
-              _buildMessageTile(message, group),
+              _buildMessageTile(
+                message,
+                group,
+                previous: index > 0 ? messages[index - 1] : null,
+              ),
             ],
           ),
         ),
       );
     }
 
-    // Keep the first row of the loaded window at the viewport's scroll origin.
-    // The upper sliver grows away from it as older pages arrive, so no frame
-    // needs to show a different row or compensate with a scroll jump.
+    // Keep the first loaded row at the origin as the upper sliver grows.
     return CustomScrollView(
       controller: _scrollController,
       physics: _ChatViewportPhysics(
@@ -1671,23 +1723,33 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         SliverPadding(
           key: _timelineCenter,
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-          sliver: SuperSliverList.builder(
+          sliver: _ChatCenterSliver(
             listController: _messageList,
-            addSemanticIndexes: false,
-            itemCount: messages.length - start + (hasMoreNewer ? 1 : 0),
-            findChildIndexCallback: (key) {
-              final index = key is ValueKey<int>
-                  ? messageIndices[key.value]
-                  : null;
-              return index != null && index >= start ? index - start : null;
-            },
-            itemBuilder: (_, index) => start + index < messages.length
-                ? row(start + index)
-                : _buildPageBoundaryButton(
-                    label: '加载更新的消息',
-                    icon: LucideIcons.chevronDown,
-                    onTap: _loadNewerMessages,
-                  ),
+            firstRow: (
+              messages[start].id,
+              _continuesSender(
+                messages[start],
+                start > 0 ? messages[start - 1] : null,
+              ),
+            ),
+            child: SuperSliverList.builder(
+              listController: _messageList,
+              addSemanticIndexes: false,
+              itemCount: messages.length - start + (hasMoreNewer ? 1 : 0),
+              findChildIndexCallback: (key) {
+                final index = key is ValueKey<int>
+                    ? messageIndices[key.value]
+                    : null;
+                return index != null && index >= start ? index - start : null;
+              },
+              itemBuilder: (_, index) => start + index < messages.length
+                  ? row(start + index)
+                  : _buildPageBoundaryButton(
+                      label: '加载更新的消息',
+                      icon: LucideIcons.chevronDown,
+                      onTap: _loadNewerMessages,
+                    ),
+            ),
           ),
         ),
       ],
@@ -1791,8 +1853,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                       listController: _historyList,
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
                       itemCount: items.length,
-                      itemBuilder: (context, index) =>
-                          _buildMessageTile(items[index], group, history: true),
+                      itemBuilder: (context, index) => _buildMessageTile(
+                        items[index],
+                        group,
+                        previous: index > 0 ? items[index - 1] : null,
+                        history: true,
+                      ),
                     ),
             ),
           ],
@@ -1801,21 +1867,47 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     );
   }
 
+  bool _continuesSender(ChatMessage message, ChatMessage? previous) =>
+      previous != null &&
+      !previous.deleted &&
+      !message.deleted &&
+      !previous.isSystem &&
+      !message.isSystem &&
+      previous.sender.id == message.sender.id &&
+      previous.sender.username == message.sender.username;
+
   Widget _buildMessageTile(
     ChatMessage message,
     ChatGroup group, {
+    required ChatMessage? previous,
     bool history = false,
   }) {
     final reply = message.replyTo;
     final packet = message.redPacket;
+    final sender = message.sender;
+    final continuation = _continuesSender(message, previous);
+    final anon = sender.anon;
+    final alias = anon?['generic'] == true ? null : anon?['name']?.toString();
+    final username = anon == null
+        ? sender.username
+        : alias != null && alias.isNotEmpty
+        ? alias
+        : sender.displayName;
+    final canMention =
+        (!message.mine || (!group.isAnonymous && anon == null)) &&
+        username.trim().isNotEmpty;
     return Padding(
       key: ValueKey(message.id),
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: EdgeInsets.only(top: continuation ? 1 : 6, bottom: 6),
       child: _GroupMessageTile(
         message: message,
+        continuation: continuation,
         isAnonymousGroup: group.isAnonymous,
         highlighted: _highlightedMsgId == message.id,
         isQuickRepeating: _quickRepeatingIds.contains(message.id),
+        onMentionSender: canMention
+            ? () => _mentionUser(username, history: history)
+            : null,
         onOpenActions: () => _showMessageActionSheet(message),
         onJumpToReply: reply != null && reply.id > 0 && !reply.deleted
             ? () => _jumpToMessage(reply.id, recordBack: !history)
@@ -2073,13 +2165,75 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
               firstChild: const SizedBox.shrink(),
               secondChild: JinhuanEmojiPickerBoard(
                 height: 270,
-                onPick: _insertEmoji,
+                onPick: _insertText,
               ),
             ),
           ],
         ),
       ),
     );
+  }
+}
+
+class _ChatCenterSliver extends SingleChildRenderObjectWidget {
+  const _ChatCenterSliver({
+    required this.listController,
+    required this.firstRow,
+    required super.child,
+  });
+
+  final ListController listController;
+  final (int, bool) firstRow;
+
+  @override
+  _RenderChatCenterSliver createRenderObject(BuildContext context) =>
+      _RenderChatCenterSliver(listController, firstRow);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderChatCenterSliver renderObject,
+  ) {
+    renderObject.firstRow = firstRow;
+  }
+}
+
+class _RenderChatCenterSliver extends RenderProxySliver {
+  _RenderChatCenterSliver(this._list, this._firstRow);
+
+  final ListController _list;
+  (int, bool) _firstRow;
+  (int, bool, double)? _lastMeasurement;
+
+  set firstRow((int, bool) value) {
+    if (_firstRow == value) return;
+    _firstRow = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (geometry!.scrollOffsetCorrection != null) return;
+    final previous = _lastMeasurement;
+    _lastMeasurement = null;
+    if (constraints.scrollOffset > 0 ||
+        constraints.remainingPaintExtent == 0 ||
+        !_list.isAttached ||
+        _list.numberOfItems == 0) {
+      return;
+    }
+
+    final (extent, estimated) = _list.extentForIndex(0);
+    if (estimated) return;
+    final (id, continued) = _firstRow;
+    _lastMeasurement = (id, continued, extent);
+    if (previous case (final oldId, final wasContinued, final oldExtent)
+        when id == oldId && wasContinued != continued && extent != oldExtent) {
+      // The origin stays at the top of this row. Keep its body in place when
+      // a newly loaded predecessor changes the height of the sender header.
+      geometry = SliverGeometry(scrollOffsetCorrection: extent - oldExtent);
+    }
   }
 }
 
@@ -2335,6 +2489,7 @@ class _ActionSheetTile extends StatelessWidget {
 class _GroupMessageTile extends ConsumerWidget {
   const _GroupMessageTile({
     required this.message,
+    required this.continuation,
     required this.isAnonymousGroup,
     required this.onOpenActions,
     required this.onToggleReaction,
@@ -2343,12 +2498,14 @@ class _GroupMessageTile extends ConsumerWidget {
     required this.onOpenImage,
     this.highlighted = false,
     this.isQuickRepeating = false,
+    this.onMentionSender,
     this.onJumpToReply,
     this.onTapRedPacket,
     this.onQuickRepeatRedPacket,
   });
 
   final ChatMessage message;
+  final bool continuation;
   final bool isAnonymousGroup;
   final VoidCallback onOpenActions;
   final ValueChanged<String> onToggleReaction;
@@ -2357,6 +2514,7 @@ class _GroupMessageTile extends ConsumerWidget {
   final ValueChanged<int> onOpenImage;
   final bool highlighted;
   final bool isQuickRepeating;
+  final VoidCallback? onMentionSender;
   final VoidCallback? onJumpToReply;
   final VoidCallback? onTapRedPacket;
   final VoidCallback? onQuickRepeatRedPacket;
@@ -2364,6 +2522,8 @@ class _GroupMessageTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.jinhuan;
+
+    if (message.isDailyRank) return ChatDailyRankCard(body: message.body);
 
     if (message.isSystem || message.deleted) {
       return Center(
@@ -2409,33 +2569,34 @@ class _GroupMessageTile extends ConsumerWidget {
         !(images.isNotEmpty && body == message.linkedImage);
 
     final skin = ChatMessageSkin.resolve(ref, message.sender);
-    final avatar = skin.avatar(
-      message.sender,
-      showBotBadge: !isAnonymousGroup && message.sender.isBot,
+    final avatar = SizedBox(
+      width: ChatMessageSkin.avatarSize,
+      child: continuation
+          ? null
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: onMentionSender,
+              child: skin.avatar(
+                message.sender,
+                showBotBadge: !isAnonymousGroup && message.sender.isBot,
+              ),
+            ),
     );
 
-    final headerRow = Row(
-      mainAxisSize: MainAxisSize.min,
+    final clock = ChatFormatters.formatClock(message.createdAt);
+    final timestamp = Text(
+      alignRight ? '$clock · #${message.floor}' : '#${message.floor} · $clock',
+      style: JinhuanTheme.tabular(Theme.of(context).textTheme.labelSmall!),
+    );
+    final header = Wrap(
+      spacing: 6,
+      runSpacing: 3,
+      alignment: alignRight ? WrapAlignment.end : WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (alignRight) ...[
-          Text(
-            '${ChatFormatters.formatClock(message.createdAt)} · #${message.floor}',
-            style: JinhuanTheme.tabular(
-              Theme.of(context).textTheme.labelSmall!,
-            ),
-          ),
-          const SizedBox(width: 6),
-        ],
-        Flexible(child: skin.identity(context, message.sender)),
-        if (!alignRight) ...[
-          const SizedBox(width: 6),
-          Text(
-            '#${message.floor} · ${ChatFormatters.formatClock(message.createdAt)}',
-            style: JinhuanTheme.tabular(
-              Theme.of(context).textTheme.labelSmall!,
-            ),
-          ),
-        ],
+        if (alignRight) timestamp,
+        skin.identity(context, message.sender),
+        if (!alignRight) timestamp,
       ],
     );
 
@@ -2444,7 +2605,8 @@ class _GroupMessageTile extends ConsumerWidget {
           ? CrossAxisAlignment.end
           : CrossAxisAlignment.start,
       children: [
-        Padding(padding: const EdgeInsets.only(bottom: 5), child: headerRow),
+        if (!continuation)
+          Padding(padding: const EdgeInsets.only(bottom: 5), child: header),
         if (message.replyTo case final ChatReplyPreview reply)
           Padding(
             padding: const EdgeInsets.only(bottom: 5),

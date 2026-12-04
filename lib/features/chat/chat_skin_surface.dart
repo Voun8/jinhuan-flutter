@@ -19,6 +19,28 @@ class ChatSkinStyle {
   ChatSkinArt? art(String source) => source.startsWith('url(')
       ? _art.putIfAbsent(source, () => ChatSkinArt.fromCss(source, origin))
       : null;
+
+  Future<void> precache(BuildContext context, {required bool mine}) async {
+    final layers = sheet
+        .cascade((
+          dark: context.jinhuan.isDark,
+          mine: mine,
+          reduced: MediaQuery.disableAnimationsOf(context),
+          width: MediaQuery.sizeOf(context).width,
+        ))
+        .sample(0);
+    final urls = <(String, bool)>{
+      for (final layer in layers.values)
+        for (final declaration in layer.entries)
+          for (final source in ChatSkinArt.sources(declaration.value))
+            (source, declaration.key.startsWith('border-image')),
+    };
+    await Future.wait([
+      for (final (source, asBorder) in urls)
+        if (art(source) case final asset?)
+          asset.precache(context, asBorder: asBorder),
+    ]);
+  }
 }
 
 class ChatSkinSurface extends StatelessWidget {

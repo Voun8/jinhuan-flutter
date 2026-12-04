@@ -9,6 +9,8 @@ import '../models/chat_model.dart';
 import 'gallery_repository.dart';
 import 'session_repository.dart';
 
+typedef PrepareChatMessages = Future<void>? Function(Iterable<ChatMessage>);
+
 class ChatState {
   const ChatState({
     this.groups = const [],
@@ -327,6 +329,7 @@ class ChatNotifier extends Notifier<ChatState> {
     int groupId, {
     int? around,
     bool forceLatest = false,
+    PrepareChatMessages? prepare,
   }) async {
     final group = state.groups.where((g) => g.id == groupId).firstOrNull;
     final hasUnread = group != null && group.unread > 0;
@@ -359,6 +362,9 @@ class ChatNotifier extends Notifier<ChatState> {
           }
         }
       }
+      final pending = prepare?.call(page.items);
+      if (pending != null) await pending;
+      if (!ref.mounted || _groupWindowVersion[groupId] != version) return null;
       _setRealtimeCursor(groupId, page.realtimeCursor);
       _groupSyncTimes.remove(groupId);
       _advanceSyncTime(groupId, page.now);
@@ -394,7 +400,10 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   /// Fetches older messages before the first currently loaded message.
-  Future<int> loadOlderGroupMessages(int groupId) async {
+  Future<int> loadOlderGroupMessages(
+    int groupId, {
+    PrepareChatMessages? prepare,
+  }) async {
     final existing = state.groupMessages[groupId] ?? const <ChatMessage>[];
     if (existing.isEmpty || !state.hasMoreOlder(groupId)) return 0;
     final version = _groupWindowVersion[groupId];
@@ -406,6 +415,9 @@ class ChatNotifier extends Notifier<ChatState> {
     } catch (_) {
       return 0;
     }
+    if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
+    final pending = prepare?.call(page.items);
+    if (pending != null) await pending;
     if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
     final current = state.messagesForGroup(groupId);
     final existingIds = current.map((m) => m.id).toSet();
@@ -424,28 +436,38 @@ class ChatNotifier extends Notifier<ChatState> {
 
   int? groupWindowVersion(int groupId) => _groupWindowVersion[groupId];
 
-  Stream<bool>? watchGroupRealtime(int groupId) {
+  Stream<bool>? watchGroupRealtime(
+    int groupId, {
+    PrepareChatMessages? prepare,
+  }) {
     final position = _groupRealtimeCursors[groupId];
     if (position == null || state.isLoadingMessages) return null;
     final version = _groupWindowVersion[groupId];
     final api = ref.read(jinhuanApiClientProvider);
-    return api
-        .watchGroupRealtime(groupId, position)
-        .takeWhile(
-          (_) =>
-              ref.mounted &&
-              _groupWindowVersion[groupId] == version &&
-              identical(ref.read(jinhuanApiClientProvider), api),
-        )
-        .map((update) {
-          _mergeGroupDelivery(groupId, update.items, update.changed);
-          _groupRealtimeCursors[groupId] = (
-            cursor: update.cursor,
-            generation: position.generation,
-          );
-          _advanceSyncTime(groupId, update.now);
-          return update.ready;
-        });
+    bool isCurrent() =>
+        ref.mounted &&
+        _groupWindowVersion[groupId] == version &&
+        identical(ref.read(jinhuanApiClientProvider), api);
+    Stream<bool> watch() async* {
+      await for (final update in api.watchGroupRealtime(groupId, position)) {
+        if (!isCurrent()) return;
+        final pending = prepare?.call([...update.items, ...update.changed]);
+        if (pending != null) {
+          final cursor = _groupRealtimeCursors[groupId];
+          await pending;
+          if (!isCurrent() || _groupRealtimeCursors[groupId] != cursor) return;
+        }
+        _mergeGroupDelivery(groupId, update.items, update.changed);
+        _groupRealtimeCursors[groupId] = (
+          cursor: update.cursor,
+          generation: position.generation,
+        );
+        _advanceSyncTime(groupId, update.now);
+        yield update.ready;
+      }
+    }
+
+    return watch();
   }
 
   void _setRealtimeCursor(int groupId, ChatRealtimeCursor? position) {
@@ -463,7 +485,11 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   /// Fetches the next page from either the reading window or the live tail.
-  Future<int> loadNewerGroupMessages(int groupId, {bool poll = false}) async {
+  Future<int> loadNewerGroupMessages(
+    int groupId, {
+    bool poll = false,
+    PrepareChatMessages? prepare,
+  }) async {
     final existing = state.groupMessages[groupId];
     if (existing == null || (!poll && !state.hasMoreNewer(groupId))) {
       return 0;
@@ -478,6 +504,9 @@ class ChatNotifier extends Notifier<ChatState> {
             since: poll ? _groupSyncTimes[groupId] : null,
             includeTotal: false,
           );
+      if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
+      final pending = prepare?.call([...page.items, ...page.changed]);
+      if (pending != null) await pending;
       if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
       final more = page.more && page.items.isNotEmpty;
       final closedGap = state.hasMoreNewer(groupId) && !more;

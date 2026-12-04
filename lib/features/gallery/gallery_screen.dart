@@ -415,7 +415,8 @@ class _GalleryScreenState extends ConsumerState<GalleryScreen> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          state.errorMessage ?? '暂无梗图内容',
+                          state.errorMessage ??
+                              (state.onlyUnseen ? '没有未看的帖子' : '暂无梗图内容'),
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 15, color: p.text2),
                         ),
@@ -607,7 +608,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
         : 4 / 3;
     final displayRatio = naturalRatio.clamp(0.56, 3.6);
 
-    Widget buildCard(VoidCallback? onLoaded) => Container(
+    Widget buildCard(Key? imageKey, VoidCallback? onLoaded) => Container(
       decoration: BoxDecoration(
         color: p.surface,
         borderRadius: BorderRadius.circular(20),
@@ -706,6 +707,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                     ? const Color(0xFF111315)
                     : const Color(0xFFF6F6F8),
                 child: AspectRatio(
+                  key: imageKey,
                   aspectRatio: displayRatio,
                   child: Stack(
                     fit: StackFit.expand,
@@ -1610,7 +1612,7 @@ class _CompactGridCard extends StatelessWidget {
         : post.text.trim();
     final isSaved = post.favFolderIds.isNotEmpty;
 
-    Widget buildCard(VoidCallback? onLoaded) => GestureDetector(
+    Widget buildCard(Key? imageKey, VoidCallback? onLoaded) => GestureDetector(
       onTap: isBlurred ? onRevealSpoiler : onTap,
       child: Container(
         decoration: BoxDecoration(
@@ -1623,6 +1625,7 @@ class _CompactGridCard extends StatelessWidget {
           children: [
             if (image != null)
               AspectRatio(
+                key: imageKey,
                 aspectRatio: rawRatio.clamp(0.65, 1.55),
                 child: ImageFiltered(
                   imageFilter: ImageFilter.blur(

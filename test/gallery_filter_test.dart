@@ -106,66 +106,185 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('clears the dot after loaded media stays visible for 800ms', (
-    tester,
-  ) async {
-    final controller = ScrollController();
-    addTearDown(controller.dispose);
-    VoidCallback? loadImage;
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [galleryProvider.overrideWith(_ReadGallery.new)],
-        child: MaterialApp(
-          home: Scaffold(
-            body: ListView(
-              controller: controller,
-              children: [
-                const SizedBox(height: 70),
-                Consumer(
-                  builder: (context, ref, _) {
-                    final unseen = !ref
-                        .watch(galleryProvider)
-                        .posts
-                        .single
-                        .seen;
-                    return GallerySeenRegion(
-                      postId: 7,
-                      unseen: unseen,
-                      waitForImage: true,
-                      builder: (onLoaded) {
-                        loadImage = onLoaded;
-                        return SizedBox(
-                          height: 220,
-                          child: unseen
-                              ? const Center(child: GalleryUnseenDot())
-                              : null,
-                        );
-                      },
-                    );
-                  },
-                ),
-                const SizedBox(height: 650),
-              ],
+  testWidgets(
+    'only starts the 800ms timer when loaded media is nearly all visible',
+    (tester) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      VoidCallback? loadImage;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [galleryProvider.overrideWith(_ReadGallery.new)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: ListView(
+                controller: controller,
+                children: [
+                  const SizedBox(height: 70),
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final unseen = !ref
+                          .watch(galleryProvider)
+                          .posts
+                          .single
+                          .seen;
+                      return GallerySeenRegion(
+                        postId: 7,
+                        unseen: unseen,
+                        waitForImage: true,
+                        builder: (imageKey, onLoaded) {
+                          loadImage = onLoaded;
+                          return Column(
+                            children: [
+                              SizedBox(key: imageKey, width: 320, height: 220),
+                              const SizedBox(height: 260),
+                              if (unseen) const GalleryUnseenDot(),
+                              const SizedBox(height: 300),
+                            ],
+                          );
+                        },
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 650),
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.byType(GalleryUnseenDot), findsOneWidget);
-    loadImage!();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    controller.jumpTo(340);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    controller.jumpTo(0);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 799));
-    expect(find.byType(GalleryUnseenDot), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 1));
-    expect(find.byType(GalleryUnseenDot), findsNothing);
-  });
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GalleryUnseenDot), findsOneWidget);
+      loadImage!();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      controller.jumpTo(100);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GalleryUnseenDot), findsOneWidget);
+      controller.jumpTo(0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 799));
+      expect(find.byType(GalleryUnseenDot), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.byType(GalleryUnseenDot), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'keeps an opened post in the feed until the unseen query reloads',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final browseRequests = <RequestOptions>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              final query = options.queryParameters;
+              final offset = query['offset'];
+              final unseen = query['unseen'] == 1;
+              final snapshot = options.data is Map
+                  ? (options.data as Map)['seen'] as List
+                  : const [];
+              final data = options.path.endsWith('/memes')
+                  ? <String, dynamic>{
+                      'items': [
+                        if (offset == 0 && !snapshot.contains(7))
+                          {
+                            'id': 7,
+                            'title': '打开的大图',
+                            'image': '/img/large.png',
+                            'width': 360,
+                            'height': 220,
+                          },
+                        if (offset == 1 || snapshot.contains(7))
+                          {
+                            'id': 8,
+                            'kind': 'text',
+                            'title': '下一张',
+                            'content': '下一张的正文',
+                          },
+                      ],
+                      'offset': offset,
+                      'anchor': 1234,
+                      'more': unseen && offset == 0 && snapshot.isEmpty,
+                    }
+                  : <String, dynamic>{'days': []};
+              if (options.path.endsWith('/memes')) browseRequests.add(options);
+              handler.resolve(
+                Response(requestOptions: options, data: data, statusCode: 200),
+              );
+            },
+          ),
+        );
+      final container = ProviderContainer(
+        overrides: [
+          sessionProvider.overrideWith(_GuestSession.new),
+          jinhuanApiClientProvider.overrideWithValue(
+            JinhuanApiClient(baseUrl: 'https://52dmeme.com', dio: dio),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      addTearDown(dio.close);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: JinhuanTheme.light,
+            home: const GalleryScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(galleryProvider).onlyUnseen, isFalse);
+      expect(find.text('打开的大图'), findsOneWidget);
+      final notifier = container.read(galleryProvider.notifier);
+      notifier.toggleOnlyUnseen();
+      await tester.pumpAndSettle();
+      expect(find.byType(GalleryUnseenDot), findsOneWidget);
+
+      await tester.tap(find.byType(JinhuanMediaImage));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('查看图片'), findsOneWidget);
+      await tester.tap(find.byType(InteractiveViewer));
+      await tester.pumpAndSettle();
+      expect(find.text('打开的大图'), findsOneWidget);
+      expect(find.byType(GalleryUnseenDot), findsNothing);
+      expect(container.read(galleryProvider).posts.single.seen, isTrue);
+
+      final loadMore = notifier.loadMore();
+      await tester.pumpAndSettle();
+      await loadMore;
+      final nextPage = browseRequests.last;
+      expect(nextPage.path, '/api/memes');
+      expect(nextPage.queryParameters, containsPair('offset', 1));
+      expect(nextPage.queryParameters, containsPair('before', 1234));
+      expect(container.read(galleryProvider).posts.map((post) => post.id), [
+        7,
+        8,
+      ]);
+
+      final refresh = notifier.refresh();
+      await tester.pumpAndSettle();
+      await refresh;
+      expect(browseRequests.last.path, '/api/browse/memes');
+      expect(browseRequests.last.data, containsPair('seen', [7]));
+      expect(find.text('打开的大图'), findsNothing);
+      expect(find.text('下一张'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('jh_gallery_guest_seen'), ['7']);
+
+      notifier.toggleOnlyUnseen();
+      await tester.pumpAndSettle();
+      expect(container.read(galleryProvider).posts.single.seen, isTrue);
+      expect(find.text('打开的大图'), findsOneWidget);
+      expect(find.byType(GalleryUnseenDot), findsNothing);
+    },
+  );
 
   test('applies website filter parameters and ignores older results', () async {
     SharedPreferences.setMockInitialValues({});

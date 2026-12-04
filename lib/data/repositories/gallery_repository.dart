@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/storage/app_preferences.dart';
@@ -58,18 +61,9 @@ class GalleryState {
     return sorted.map((e) => e.key).take(12).toList();
   }
 
-  List<MemePost> get filteredPosts {
-    var list = List<MemePost>.from(posts);
-    if (selectedFolderId != null) {
-      list = list
-          .where((p) => p.favFolderIds.contains(selectedFolderId))
-          .toList();
-    }
-    if (onlyUnseen) {
-      list = list.where((p) => !p.seen).toList();
-    }
-    return list;
-  }
+  List<MemePost> get filteredPosts => selectedFolderId == null
+      ? posts
+      : posts.where((p) => p.favFolderIds.contains(selectedFolderId)).toList();
 
   MemePost? postById(int id) {
     for (final p in posts) {
@@ -131,18 +125,32 @@ class GalleryState {
 
 class GalleryNotifier extends Notifier<GalleryState> {
   static const int _pageSize = 30;
-  bool? _lastLoggedIn;
+  static const _guestSeenKey = 'jh_gallery_guest_seen';
+  static const _guestSeenLimit = 20000;
   int _requestId = 0;
   final _guestSeen = <int>{};
-  final _seenWrites = <int, Future<void>>{};
+  Future<SharedPreferences?>? _guestSeenPreferences;
+  final _seenWrites = <(int, int), Future<void>>{};
+  int _nextOffset = 0;
+  int? _unseenAnchor;
+  Set<int> _guestSeenSnapshot = const {};
 
-  Future<List<MemePost>> _loadPosts(JinhuanApiClient api, int offset) async {
-    final loggedIn = ref.read(sessionProvider).isLoggedIn;
+  Future<MemePostsPage> _loadPosts(
+    JinhuanApiClient api,
+    int offset, {
+    int? before,
+    Set<int> guestSeen = const {},
+  }) async {
+    final session = ref.read(sessionProvider);
     final filters = state;
-    if (filters.onlyUnseen && loggedIn) {
-      await Future.wait(_seenWrites.values.toList());
+    final nsfw = ref.read(appPreferencesProvider).galleryContentMode.nsfw;
+    if (filters.onlyUnseen && session.isLoggedIn) {
+      await Future.wait([
+        for (final entry in _seenWrites.entries)
+          if (entry.key.$1 == session.currentUser.id) entry.value,
+      ]);
     }
-    final posts = await api.getPosts(
+    return api.getPosts(
       sort: filters.sortMode == GallerySortMode.hot ? 'hot' : 'new',
       limit: _pageSize,
       offset: offset,
@@ -152,20 +160,61 @@ class GalleryNotifier extends Notifier<GalleryState> {
       series: filters.selectedSeries,
       featured: filters.sortMode == GallerySortMode.featured,
       unseen: filters.onlyUnseen,
+      before: before,
       text: filters.textFilter,
-      nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
-      guestSeen: !loggedIn && filters.onlyUnseen ? _guestSeen : const {},
+      nsfw: nsfw,
+      guestSeen: guestSeen,
     );
-    if (loggedIn || _guestSeen.isEmpty) return posts;
-    return [
-      for (final post in posts)
-        _guestSeen.contains(post.id) ? post.copyWith(seen: true) : post,
-    ];
+  }
+
+  List<MemePost> _pagePosts(MemePostsPage page) {
+    final session = ref.read(sessionProvider);
+    final locallySeen = session.isLoggedIn
+        ? {
+            for (final (userId, postId) in _seenWrites.keys)
+              if (userId == session.currentUser.id) postId,
+            for (final post in state.posts)
+              if (post.seen) post.id,
+          }
+        : _guestSeen;
+    final posts = <MemePost>[];
+    for (final post in page.items) {
+      final seen =
+          (session.isLoggedIn && post.seen) || locallySeen.contains(post.id);
+      if (state.onlyUnseen && seen) continue;
+      posts.add(seen == post.seen ? post : post.copyWith(seen: seen));
+    }
+    return posts;
+  }
+
+  Future<SharedPreferences?> _loadGuestSeen() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_guestSeenKey) ?? const [];
+      _guestSeen.addAll(saved.map(int.tryParse).whereType<int>());
+      return prefs;
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<void> _saveGuestSeen() async {
+    final prefs = await (_guestSeenPreferences ??= _loadGuestSeen());
+    try {
+      await prefs?.setStringList(
+        _guestSeenKey,
+        _guestSeen.map((id) => id.toString()).toList(),
+      );
+    } on Exception {
+      // The in-memory history remains available during this session.
+    }
   }
 
   @override
   GalleryState build() {
-    final isLoggedIn = ref.watch(sessionProvider.select((s) => s.isLoggedIn));
+    ref.watch(
+      sessionProvider.select((s) => s.isLoggedIn ? s.currentUser.id : null),
+    );
     ref.listen(
       appPreferencesProvider.select(
         (prefs) => (prefs.loaded, prefs.galleryContentMode),
@@ -176,10 +225,10 @@ class GalleryNotifier extends Notifier<GalleryState> {
         }
       },
     );
-    if (_lastLoggedIn != isLoggedIn) {
-      _lastLoggedIn = isLoggedIn;
-      Future<void>.microtask(refresh);
-    }
+    _requestId++;
+    Future<void>.microtask(() async {
+      if (ref.mounted) await refresh();
+    });
     return const GalleryState(isLoading: true);
   }
 
@@ -191,35 +240,49 @@ class GalleryNotifier extends Notifier<GalleryState> {
       clearError: true,
     );
     try {
+      final loggedIn = ref.read(sessionProvider).isLoggedIn;
+      if (!loggedIn) {
+        await (_guestSeenPreferences ??= _loadGuestSeen());
+        if (!ref.mounted || requestId != _requestId) return;
+      }
+      final guestSeen = !loggedIn && state.onlyUnseen
+          ? Set<int>.of(_guestSeen)
+          : const <int>{};
       final api = ref.read(jinhuanApiClientProvider);
       final results = await Future.wait<dynamic>([
-        _loadPosts(api, 0),
+        _loadPosts(api, 0, guestSeen: guestSeen),
         api
             .getDays(
               nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
             )
             .catchError((_) => const <DaySummary>[]),
-        ref.read(sessionProvider).isLoggedIn
+        loggedIn
             ? api.getFolders().catchError((_) => const <MemeFolder>[])
             : Future.value(const <MemeFolder>[]),
       ]);
       if (!ref.mounted || requestId != _requestId) return;
-      final items = results[0] as List<MemePost>;
+      final page = results[0] as MemePostsPage;
+      final items = _pagePosts(page);
       final days = results[1] as List<DaySummary>;
       final folders = results[2] as List<MemeFolder>;
+      _nextOffset = page.offset + page.items.length;
+      _unseenAnchor = state.onlyUnseen ? page.anchor : null;
+      _guestSeenSnapshot = guestSeen;
       state = state.copyWith(
         posts: items,
         days: days,
         folders: folders,
         isLoading: false,
-        hasMore: items.length >= _pageSize,
+        hasMore: page.more && page.items.isNotEmpty,
         clearError: true,
       );
+      if (items.isEmpty && state.hasMore) unawaited(loadMore());
     } catch (e) {
       if (!ref.mounted || requestId != _requestId) return;
       state = state.copyWith(
         posts: const [],
         isLoading: false,
+        hasMore: false,
         errorMessage: e is JinhuanApiException ? e.message : '加载图廊失败，请下拉重试',
       );
     }
@@ -231,21 +294,27 @@ class GalleryNotifier extends Notifier<GalleryState> {
     final requestId = _requestId;
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      final offset = state.onlyUnseen
-          ? state.posts.where((post) => !post.seen).length
-          : state.posts.length;
-      final more = await _loadPosts(api, offset);
+      final page = await _loadPosts(
+        api,
+        _nextOffset,
+        before: _unseenAnchor,
+        guestSeen: _guestSeenSnapshot,
+      );
       if (!ref.mounted || requestId != _requestId) return;
       final existingIds = state.posts.map((p) => p.id).toSet();
-      final merged = [
-        ...state.posts,
-        ...more.where((p) => !existingIds.contains(p.id)),
-      ];
+      final fresh = _pagePosts(page)
+          .where((post) => existingIds.add(post.id))
+          .toList();
+      final merged = [...state.posts, ...fresh];
+      final nextOffset = page.offset + page.items.length;
+      final advanced = nextOffset > _nextOffset;
+      _nextOffset = nextOffset;
       state = state.copyWith(
         posts: merged,
         isLoadingMore: false,
-        hasMore: more.length >= _pageSize,
+        hasMore: page.more && advanced,
       );
+      if (fresh.isEmpty && state.hasMore) unawaited(loadMore());
     } catch (_) {
       if (!ref.mounted || requestId != _requestId) return;
       state = state.copyWith(isLoadingMore: false);
@@ -344,20 +413,28 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   void markSeen(int postId) {
-    if (state.postById(postId)?.seen == true ||
-        _seenWrites.containsKey(postId)) {
+    final session = ref.read(sessionProvider);
+    final key = (session.currentUser.id, postId);
+    if (postId <= 0 ||
+        state.postById(postId)?.seen == true ||
+        _seenWrites.containsKey(key)) {
       return;
     }
-    final session = ref.read(sessionProvider);
     _updatePost(postId, (p) => p.copyWith(seen: true));
     if (!session.isLoggedIn) {
-      _guestSeen.add(postId);
+      if (_guestSeen.add(postId)) {
+        if (_guestSeen.length > _guestSeenLimit) {
+          _guestSeen.remove(_guestSeen.first);
+        }
+        unawaited(_saveGuestSeen());
+      }
       return;
     }
-    _seenWrites[postId] = _saveSeen(postId, session.currentUser.id);
+    _seenWrites[key] = _saveSeen(key);
   }
 
-  Future<void> _saveSeen(int postId, int userId) async {
+  Future<void> _saveSeen((int, int) key) async {
+    final (userId, postId) = key;
     try {
       await ref.read(jinhuanApiClientProvider).markPostSeen(postId);
     } catch (_) {
@@ -365,7 +442,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
         _updatePost(postId, (p) => p.copyWith(seen: false));
       }
     } finally {
-      _seenWrites.remove(postId);
+      _seenWrites.remove(key);
     }
   }
 
@@ -563,10 +640,10 @@ class GalleryNotifier extends Notifier<GalleryState> {
   }
 
   void _replacePost(MemePost updated) {
-    final next = state.posts
-        .map((p) => p.id == updated.id ? updated : p)
-        .toList();
-    state = state.copyWith(posts: next);
+    _updatePost(
+      updated.id,
+      (current) => updated.copyWith(seen: current.seen || updated.seen),
+    );
   }
 }
 
