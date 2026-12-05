@@ -270,6 +270,16 @@ class BiliJob {
   bool get isCompleted => status == 'completed';
   bool get isFailed => status == 'failed' || status == 'cancelled';
 
+  /// Returns `true` when the completed job was uploaded to a legacy web-only
+  /// host (such as Cloudflare Turnstile-gated `storage.to`) that has no raw
+  /// MP4 stream and requires the user to complete verification in a browser.
+  bool get isWebGateHost {
+    final raw = url?.trim();
+    if (raw == null || raw.isEmpty) return false;
+    final host = Uri.tryParse(raw)?.host.toLowerCase() ?? '';
+    return host == 'storage.to' || host.endsWith('.storage.to');
+  }
+
   bool isExpiredAt(DateTime now) =>
       expiresAt != null && !expiresAt!.isAfter(now);
 

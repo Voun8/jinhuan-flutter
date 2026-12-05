@@ -17,6 +17,7 @@ import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/session_repository.dart';
 import '../profile/auth_sheet.dart';
 import 'bili_api_client.dart';
+import 'bili_stream_proxy.dart';
 
 const _biliPink = Color(0xFFFB7299);
 const _biliBlue = Color(0xFF00AEEC);
@@ -274,21 +275,27 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
     HapticFeedback.lightImpact();
     setState(() => _previewingJobId = job.jobId);
     try {
-      final resolved = await ref
-          .read(jhBiliApiClientProvider)
-          .resolveVideoStream(rawUrl);
+      final client = ref.read(jhBiliApiClientProvider);
+      final resolved = await client.resolveVideoStream(rawUrl);
       if (!mounted) return;
       if (kIsWeb || !resolved.isDirectMedia) {
         if (!kIsWeb && mounted) {
-          JinhuanToast.show(context, '该链接需在浏览器中打开查看');
+          JinhuanToast.show(context, '该链接由备用网盘托管，需在浏览器验证后查看');
         }
         await launchUrl(
           Uri.parse(resolved.url),
           mode: LaunchMode.externalApplication,
         );
       } else {
+        final localStreamUrl = await BiliLocalStreamProxy.instance
+            .registerStream(
+              rawUrl: rawUrl,
+              directUrl: resolved.url,
+              resolver: client.resolveVideoStream,
+            );
+        if (!mounted) return;
         await _mediaChannel.invokeMethod<bool>('playVideo', {
-          'url': resolved.url,
+          'url': localStreamUrl,
         });
       }
     } on JhBiliException catch (e) {
@@ -1315,34 +1322,36 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
             ],
             Row(
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: isPreviewing ? null : () => _previewVideo(job),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: _biliBlue,
-                      side: BorderSide(color: _biliBlue.withValues(alpha: 0.45)),
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                if (!job.isWebGateHost) ...[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: isPreviewing ? null : () => _previewVideo(job),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _biliBlue,
+                        side: BorderSide(color: _biliBlue.withValues(alpha: 0.45)),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: isPreviewing
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: _biliBlue,
+                              ),
+                            )
+                          : const Icon(LucideIcons.play, size: 15),
+                      label: Text(
+                        isPreviewing ? '加载中…' : '在线预览',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),
-                    icon: isPreviewing
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: _biliBlue,
-                            ),
-                          )
-                        : const Icon(LucideIcons.play, size: 15),
-                    label: Text(
-                      isPreviewing ? '加载中…' : '在线预览',
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: () => _downloadAndSaveVideo(job),
@@ -1363,13 +1372,21 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
                               color: Colors.white,
                             ),
                           )
-                        : const Icon(LucideIcons.download, size: 15),
+                        : Icon(
+                            job.isWebGateHost
+                                ? LucideIcons.externalLink
+                                : LucideIcons.download,
+                            size: 15,
+                          ),
                     label: Text(
-                      isSaving
-                          ? (_downloadProgress != null && _downloadProgress! > 0
-                                ? '保存中 ${(_downloadProgress! * 100).round()}%'
-                                : '取消下载')
-                          : '下载保存',
+                      job.isWebGateHost
+                          ? '浏览器验证下载'
+                          : (isSaving
+                                ? (_downloadProgress != null &&
+                                          _downloadProgress! > 0
+                                      ? '保存中 ${(_downloadProgress! * 100).round()}%'
+                                      : '取消下载')
+                                : '下载保存'),
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -1618,6 +1635,8 @@ class _BiliHistoryTile extends StatelessWidget {
                         ),
                         if (entry.reusedCache)
                           _SmallTag(label: '缓存复用', color: p.primary),
+                        if (job.isWebGateHost)
+                          _SmallTag(label: '网页验证节点', color: p.warn),
                       ],
                     ),
                     const SizedBox(height: 3),
@@ -1704,33 +1723,38 @@ class _BiliHistoryTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
-                FilledButton.tonalIcon(
-                  onPressed: isPreviewing ? null : onPreview,
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    backgroundColor: _biliBlue.withValues(alpha: 0.13),
-                    foregroundColor: _biliBlue,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                if (!job.isWebGateHost) ...[
+                  FilledButton.tonalIcon(
+                    onPressed: isPreviewing ? null : onPreview,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      backgroundColor: _biliBlue.withValues(alpha: 0.13),
+                      foregroundColor: _biliBlue,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: isPreviewing
+                        ? const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: _biliBlue,
+                            ),
+                          )
+                        : const Icon(LucideIcons.play, size: 13),
+                    label: const Text(
+                      '预览',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                  icon: isPreviewing
-                      ? const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: _biliBlue,
-                          ),
-                        )
-                      : const Icon(LucideIcons.play, size: 13),
-                  label: const Text(
-                    '预览',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                  ),
-                ),
-                const SizedBox(width: 6),
+                  const SizedBox(width: 6),
+                ],
                 FilledButton.tonalIcon(
                   onPressed: onDownload,
                   style: FilledButton.styleFrom(
@@ -1751,13 +1775,20 @@ class _BiliHistoryTile extends StatelessWidget {
                             color: _biliPink,
                           ),
                         )
-                      : const Icon(LucideIcons.download, size: 13),
+                      : Icon(
+                          job.isWebGateHost
+                              ? LucideIcons.externalLink
+                              : LucideIcons.download,
+                          size: 13,
+                        ),
                   label: Text(
-                    isDownloading &&
-                            downloadProgress != null &&
-                            downloadProgress! > 0
-                        ? '${(downloadProgress! * 100).round()}%'
-                        : '下载',
+                    job.isWebGateHost
+                        ? '浏览器下载'
+                        : (isDownloading &&
+                                  downloadProgress != null &&
+                                  downloadProgress! > 0
+                              ? '${(downloadProgress! * 100).round()}%'
+                              : '下载'),
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w800,

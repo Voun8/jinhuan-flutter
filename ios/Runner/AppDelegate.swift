@@ -44,10 +44,17 @@ import UIKit
             return
           }
           DispatchQueue.main.async {
-            guard let rootVC = UIApplication.shared.connectedScenes
-              .compactMap({ $0 as? UIWindowScene })
-              .flatMap({ $0.windows })
-              .first(where: { $0.isKeyWindow })?.rootViewController else {
+            let scenes = UIApplication.shared.connectedScenes
+              .compactMap { $0 as? UIWindowScene }
+              .sorted {
+                ($0.activationState == .foregroundActive ? 0 : 1) <
+                  ($1.activationState == .foregroundActive ? 0 : 1)
+              }
+            let windows = scenes.flatMap { $0.windows }.filter { !$0.isHidden }
+            guard let rootVC = (
+              windows.first(where: { $0.isKeyWindow && $0.rootViewController != nil })
+              ?? windows.first(where: { $0.rootViewController != nil })
+            )?.rootViewController else {
               result(FlutterError(code: "NO_VIEW", message: "无法打开播放器", details: nil))
               return
             }
@@ -57,7 +64,13 @@ import UIKit
             }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
-            let player = AVPlayer(url: videoUrl)
+            let asset = AVURLAsset(
+              url: videoUrl,
+              options: ["AVURLAssetOutOfBandMIMETypeKey": "video/mp4"]
+            )
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 4.0
+            let player = AVPlayer(playerItem: item)
             let playerVC = AVPlayerViewController()
             playerVC.player = player
             playerVC.allowsPictureInPicturePlayback = true

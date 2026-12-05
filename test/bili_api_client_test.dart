@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/features/bili/bili_api_client.dart';
+import 'package:jinhuan_app/features/bili/bili_stream_proxy.dart';
 
 class _MockAdapter implements HttpClientAdapter {
   _MockAdapter(this.handler);
@@ -188,6 +189,78 @@ void main() {
         ),
         throwsA(isA<JhBiliException>()),
       );
+    });
+
+    test('BiliLocalStreamProxy translates HEAD to 1-byte GET and proxies Range GET', () async {
+      final fakeData = Uint8List.fromList(List<int>.generate(4096, (i) => i % 256));
+      final methodsSeen = <String>[];
+
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      addTearDown(() => BiliLocalStreamProxy.instance.dispose());
+
+      upstream.listen((req) async {
+        methodsSeen.add(req.method);
+        // Simulate S3 GetObject rejecting HEAD with 403!
+        if (req.method == 'HEAD') {
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (range != null && range.startsWith('bytes=')) {
+          final parts = range.substring(6).split('-');
+          final start = int.parse(parts[0]);
+          final end = parts[1].isEmpty
+              ? fakeData.length - 1
+              : int.parse(parts[1]).clamp(0, fakeData.length - 1);
+          final slice = fakeData.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${fakeData.length}',
+          );
+          req.response.headers.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentLength = fakeData.length;
+        req.response.add(fakeData);
+        await req.response.close();
+      });
+
+      final upstreamUrl = 'http://127.0.0.1:${upstream.port}/filebin/raw_hash';
+      final localUrl = await BiliLocalStreamProxy.instance.registerStream(
+        rawUrl: upstreamUrl,
+        directUrl: upstreamUrl,
+        resolver: (u) async => (url: u, isDirectMedia: true),
+      );
+      expect(localUrl, endsWith('.mp4'));
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      // 1. HEAD must succeed with 200 + Content-Length without sending HEAD upstream!
+      final headReq = await client.openUrl('HEAD', Uri.parse(localUrl));
+      final headRes = await headReq.close();
+      await headRes.drain<void>();
+      expect(headRes.statusCode, HttpStatus.ok);
+      expect(headRes.headers.contentLength, 4096);
+      expect(methodsSeen, isNot(contains('HEAD')));
+
+      // 2. Range GET must return 206 Partial Content with exact bytes
+      final rangeReq = await client.getUrl(Uri.parse(localUrl));
+      rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=100-199');
+      final rangeRes = await rangeReq.close();
+      final body = await rangeRes.expand((c) => c).toList();
+      expect(rangeRes.statusCode, HttpStatus.partialContent);
+      expect(
+        rangeRes.headers.value(HttpHeaders.contentRangeHeader),
+        'bytes 100-199/4096',
+      );
+      expect(body, fakeData.sublist(100, 200));
     });
   });
 }
