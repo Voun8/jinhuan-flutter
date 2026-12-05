@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/bubble_skin_box.dart';
 import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
@@ -139,7 +141,7 @@ final _communityPartProvider = FutureProvider.family<_CommunityPart?, _PartKey>(
     }
     final image =
         component.imageUrl != null && hash != null && _hash.hasMatch(hash)
-        ? NetworkImage('$origin/api/community-skins/image/$hash')
+        ? jinhuanCachedProvider('$origin/api/community-skins/image/$hash')
         : null;
     final slice = component.slice;
     final limit = math.min(component.width ?? 13, component.height ?? 13);
@@ -192,7 +194,6 @@ class ChatMessageSkin {
     Iterable<ChatMessage> messages, {
     required bool showBubbleSkins,
   }) {
-    final context = ref.context;
     final parts = <(_PartKey, bool)>{};
     final personal = <String, Set<String>>{};
     var needsPersonalNames = false;
@@ -243,38 +244,18 @@ class ChatMessageSkin {
     }
     if (parts.isEmpty && !needsPersonalNames) return null;
 
-    final origin = ref.read(jinhuanApiClientProvider).serverOrigin;
-    Future<void> preparePart(_PartKey key, bool mine) async {
-      final part = await ref.read(_communityPartProvider(key).future);
-      if (!context.mounted || part == null) return;
-      await Future.wait([
-        if (part.image case final image?)
-          precacheImage(image, context, onError: (_, _) {}),
-        if (part.style case final style?) style.precache(context, mine: mine),
-      ]);
-    }
-
-    // Decorations are optional. A slow or unavailable asset must not hold
-    // a message batch indefinitely.
-    return Future.wait<void>([
-          for (final (key, mine) in parts) preparePart(key, mine),
-          if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
-          if (personal.isNotEmpty)
-            ref.read(personalSkinArtProvider.future).then((_) {}),
-          for (final entry in personal.entries)
-            PersonalChatSkin(
-              id: entry.key,
-              origin: origin,
-              titleY: .5,
-            ).precache(context, entry.value),
-        ])
-        .timeout(const Duration(seconds: 2), onTimeout: () => [])
-        .then<void>(
-          (_) {},
-          onError: (Object error, StackTrace stack) {
-            debugPrint('Chat decoration preload failed: $error');
-          },
-        );
+    // Warm lightweight CSS/catalog metadata in the background without blocking
+    // message display or saturating sockets with offscreen image downloads!
+    unawaited(
+      Future.wait<void>([
+        for (final (key, _) in parts)
+          ref.read(_communityPartProvider(key).future).then((_) {}),
+        if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
+        if (personal.isNotEmpty)
+          ref.read(personalSkinArtProvider.future).then((_) {}),
+      ]).catchError((Object _) => const <void>[]),
+    );
+    return null;
   }
 
   factory ChatMessageSkin.resolve(WidgetRef ref, JinhuanUser user) {

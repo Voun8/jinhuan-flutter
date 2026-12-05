@@ -69,9 +69,27 @@ class DrawMarketTab extends ConsumerWidget {
                   onBuy: () => _buy(context, api, offer, null),
                 ),
               for (final level in drawInts(legend['claimable_levels']))
-                Card(
+                Container(
+                  margin: const EdgeInsets.only(top: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xfffff8e8),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xffdfbe78)),
+                  ),
                   child: ListTile(
-                    title: Text(legendPack.name),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    leading: SizedBox(
+                      width: 42,
+                      height: 60,
+                      child: DrawMiniPackArt(pack: legendPack),
+                    ),
+                    title: Text(
+                      legendPack.name,
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
                     subtitle: Text('Lv $level 等级奖励'),
                     trailing: FilledButton.tonal(
                       onPressed: busy
@@ -80,6 +98,10 @@ class DrawMarketTab extends ConsumerWidget {
                               () => api.claimDrawLegend(level),
                               success: '已领取到背包',
                             ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xffa7772f),
+                        foregroundColor: Colors.white,
+                      ),
                       child: const Text('免费领取'),
                     ),
                   ),
@@ -158,14 +180,54 @@ class _DrawOffer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final guarantee = pack.guarantee;
-    return Card(
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xfffffdf8),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xffe3d8c3)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x10221b25),
+            blurRadius: 8,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
       child: ListTile(
-        title: Text(pack.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        leading: SizedBox(
+          width: 42,
+          height: 60,
+          child: DrawMiniPackArt(pack: pack),
+        ),
+        title: Text(
+          pack.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: Color(0xff221b25),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
         subtitle: Text(
           '${pack.count} 张${guarantee.isEmpty ? '' : ' · 保底 $guarantee+'}',
+          style: const TextStyle(
+            color: Color(0xff726878),
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
         ),
         trailing: FilledButton.tonal(
           onPressed: available && !bought ? onBuy : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: bought
+                ? const Color(0xffe6e0d4)
+                : const Color(0xff2c2440),
+            foregroundColor: bought
+                ? const Color(0xff7d7482)
+                : const Color(0xffffe6a6),
+          ),
           child: Text(bought ? '已购买' : '${pack.price ?? '—'} D 币'),
         ),
       ),

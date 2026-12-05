@@ -4,10 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/theme/theme_provider.dart';
+import '../../core/update/app_update_dialog.dart';
+import '../../core/update/app_update_service.dart';
 import '../../core/widgets/bubble_skin_box.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/session_repository.dart';
+import '../bili/bili_downloader_screen.dart';
+import '../draw/draw_screen.dart';
 import '../skins/skins_studio_screen.dart';
 import 'auth_sheet.dart';
 
@@ -25,6 +29,7 @@ class ProfileScreen extends ConsumerWidget {
     final user = session.currentUser;
     final themeMode = ref.watch(themeModeProvider);
     final skinMeta = BubbleSkinCatalog.resolve(user.deco.bubbleSkin);
+    final runtimeInfo = ref.watch(appRuntimeInfoProvider).asData?.value;
     final bottomPad = MediaQuery.paddingOf(context).bottom + 96;
 
     return Scaffold(
@@ -242,9 +247,23 @@ class ProfileScreen extends ConsumerWidget {
 
                   const SizedBox(height: 20),
 
-                  // 2. Grouped Settings: Skins & Account
+                  // 2. Grouped Settings: Tools, Skins & Account
                   _SettingsGroup(
                     children: [
+                      _SettingsRow(
+                        icon: CupertinoIcons.play_rectangle_fill,
+                        iconBg: const Color(0xFFFB7299),
+                        title: 'B站视频下载',
+                        trailingText: 'BV / 课程解析',
+                        onTap: () => BiliDownloaderScreen.open(context),
+                      ),
+                      _SettingsRow(
+                        icon: CupertinoIcons.collections_solid,
+                        iconBg: const Color(0xFFA7772F),
+                        title: '抽一下 · 典藏抽卡',
+                        trailingText: '开包 / 图鉴',
+                        onTap: () => DrawScreen.open(context),
+                      ),
                       _SettingsRow(
                         icon: CupertinoIcons.sparkles,
                         iconBg: p.primary,
@@ -264,6 +283,14 @@ class ProfileScreen extends ConsumerWidget {
                         iconBg: const Color(0xFF007AFF),
                         title: session.isLoggedIn ? '切换账号' : '账号密码 / OAuth 登录',
                         onTap: () => showJinhuanAuthSheet(context),
+                      ),
+                      _SettingsRow(
+                        icon: CupertinoIcons.arrow_2_circlepath_circle_fill,
+                        iconBg: const Color(0xFF34C759),
+                        title: '检查更新',
+                        trailingText:
+                            runtimeInfo?.displayLabel ?? 'v0.2.14 (16)',
+                        onTap: () => runManualUpdateCheck(context, ref),
                       ),
                     ],
                   ),

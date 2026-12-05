@@ -362,9 +362,10 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                                 fit: StackFit.expand,
                                 children: [
                                   ImageFiltered(
+                                    enabled: showBlur,
                                     imageFilter: ImageFilter.blur(
-                                      sigmaX: showBlur ? 20 : 0,
-                                      sigmaY: showBlur ? 20 : 0,
+                                      sigmaX: 20,
+                                      sigmaY: 20,
                                     ),
                                     child: JinhuanMediaImage(
                                       sources: [
@@ -373,6 +374,8 @@ class _MemeDetailScreenState extends ConsumerState<MemeDetailScreen> {
                                         post.imageUrl,
                                         post.thumbnail,
                                       ],
+                                      decodeWidth:
+                                          MediaQuery.sizeOf(context).width,
                                       allowHtml: !showBlur,
                                     ),
                                   ),

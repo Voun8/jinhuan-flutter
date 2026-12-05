@@ -112,21 +112,21 @@ class FancyNameText extends StatelessWidget {
     Widget nameWidget;
     if (_isFancy) {
       final colors = _resolveGradient(p.isDark);
-      nameWidget = ShaderMask(
-        blendMode: BlendMode.srcIn,
-        shaderCallback: (bounds) => LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: colors,
-        ).createShader(Rect.fromLTWH(0, 0, bounds.width, bounds.height)),
-        child: Text(
-          name,
-          maxLines: maxLines,
-          overflow: overflow,
-          style: baseStyle.copyWith(
-            color: Colors.white,
-            fontWeight: FontWeight.w700,
-          ),
+      final fontSize = baseStyle.fontSize ?? 13.5;
+      final approxWidth = (name.length * fontSize).clamp(36.0, 220.0);
+      final shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: colors,
+      ).createShader(Rect.fromLTWH(0, 0, approxWidth, fontSize * 1.35));
+      nameWidget = Text(
+        name,
+        maxLines: maxLines,
+        overflow: overflow,
+        style: baseStyle.copyWith(
+          color: null,
+          fontWeight: FontWeight.w700,
+          foreground: Paint()..shader = shader,
         ),
       );
     } else {

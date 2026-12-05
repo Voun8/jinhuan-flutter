@@ -1,7 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, ValueListenable, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +9,51 @@ import '../theme/jinhuan_theme.dart';
 
 bool get isNativeIosGlassSupported =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+/// Tracks how many pushed pages / dialogs / sheets / image viewers are active
+/// above the base shell on the root [Navigator] so background `UiKitView`s
+/// never bleed through or clip Flutter overlays (`z-index` collision).
+class JinhuanRootRouteTracker extends NavigatorObserver {
+  final ValueNotifier<int> _overlayDepth = ValueNotifier<int>(0);
+  int _totalRoutes = 0;
+
+  ValueListenable<int> get depthListenable => _overlayDepth;
+  bool get hasOverlay => _overlayDepth.value > 0;
+
+  void _sync() {
+    final overlay = (_totalRoutes - 1).clamp(0, 999);
+    if (_overlayDepth.value != overlay) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _overlayDepth.value = overlay;
+      });
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _totalRoutes++;
+    _sync();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_totalRoutes > 0) _totalRoutes--;
+    _sync();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_totalRoutes > 0) _totalRoutes--;
+    _sync();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _sync();
+  }
+}
+
+final jinhuanRootRouteObserver = JinhuanRootRouteTracker();
 
 /// Data descriptor for one item inside [NativeIosLiquidTabBar].
 @immutable
@@ -51,6 +96,20 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
   int? _lastSyncedIndex;
   bool? _lastSyncedDark;
   String? _lastSyncedBadges;
+
+  void _onOverlayDepthChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (isNativeIosGlassSupported) {
+      jinhuanRootRouteObserver.depthListenable.addListener(
+        _onOverlayDepthChanged,
+      );
+    }
+  }
 
   String _badgesSignature(List<NativeLiquidTabItem> items) =>
       items.map((e) => '${e.label}:${e.badgeCount}').join('|');
@@ -109,16 +168,19 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
 
   @override
   void dispose() {
+    jinhuanRootRouteObserver.depthListenable.removeListener(
+      _onOverlayDepthChanged,
+    );
     _channel?.setMethodCallHandler(null);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (isNativeIosGlassSupported) {
+    if (isNativeIosGlassSupported && !jinhuanRootRouteObserver.hasOverlay) {
       final bottomPad = MediaQuery.paddingOf(context).bottom;
       return SizedBox(
-        height: 62 + bottomPad,
+        height: bottomPad > 0 ? 80 : 62,
         width: double.infinity,
         child: UiKitView(
           viewType: 'jinhuan/native_tab_bar',
@@ -143,10 +205,14 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
     }
 
     // Minimalist Apple-inspired floating glass fallback for Android / Web / macOS
+    // (and iOS while a root overlay route is presented).
     final p = context.jinhuan;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final bottomMargin = isNativeIosGlassSupported
+        ? (bottomInset > 0 ? 21.0 : 10.0)
+        : bottomInset + 10.0;
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 0, 20, bottomInset + 10),
+      padding: EdgeInsets.fromLTRB(20, 0, 20, bottomMargin),
       child: LiquidGlassCapsule(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
         blurSigma: 28,
@@ -308,10 +374,72 @@ class LiquidGlassSurface extends StatefulWidget {
   State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
 }
 
+/// Returns true only when this widget is in a stationary root route with no
+/// active push/pop transition on top — preventing UIKit `UiKitView` compositing
+/// layers from clipping `CupertinoPageRoute` slide animations.
+bool _shouldUseNativeSubviewGlass(BuildContext context) {
+  if (!isNativeIosGlassSupported) return false;
+  if (jinhuanRootRouteObserver.hasOverlay) return false;
+  final route = ModalRoute.of(context);
+  if (route == null) return true;
+  if (route.canPop || !route.isCurrent) return false;
+  final anim = route.animation;
+  if (anim != null && anim.status != AnimationStatus.completed) return false;
+  final sec = route.secondaryAnimation;
+  if (sec != null && sec.status != AnimationStatus.dismissed) return false;
+  return true;
+}
+
 class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
   bool _pressed = false;
+  Animation<double>? _routeAnim;
+  Animation<double>? _secAnim;
 
   bool get _tappable => widget.onTap != null || widget.onLongPress != null;
+
+  void _onRouteAnimStatus(AnimationStatus _) {
+    if (mounted) setState(() {});
+  }
+
+  void _onOverlayDepthChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (isNativeIosGlassSupported && widget.enableBlur) {
+      jinhuanRootRouteObserver.depthListenable.addListener(
+        _onOverlayDepthChanged,
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!isNativeIosGlassSupported || !widget.enableBlur) return;
+    final route = ModalRoute.of(context);
+    if (_routeAnim != route?.animation) {
+      _routeAnim?.removeStatusListener(_onRouteAnimStatus);
+      _routeAnim = route?.animation?..addStatusListener(_onRouteAnimStatus);
+    }
+    if (_secAnim != route?.secondaryAnimation) {
+      _secAnim?.removeStatusListener(_onRouteAnimStatus);
+      _secAnim =
+          route?.secondaryAnimation?..addStatusListener(_onRouteAnimStatus);
+    }
+  }
+
+  @override
+  void dispose() {
+    jinhuanRootRouteObserver.depthListenable.removeListener(
+      _onOverlayDepthChanged,
+    );
+    _routeAnim?.removeStatusListener(_onRouteAnimStatus);
+    _secAnim?.removeStatusListener(_onRouteAnimStatus);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -323,7 +451,8 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
         ? Padding(padding: widget.padding!, child: widget.child)
         : widget.child;
 
-    final useNative = isNativeIosGlassSupported && widget.enableBlur;
+    final useNative =
+        widget.enableBlur && _shouldUseNativeSubviewGlass(context);
 
     Widget surface;
     if (useNative) {
@@ -526,6 +655,7 @@ class LiquidGlassIconButton extends StatelessWidget {
       child: LiquidGlassCapsule(
         padding: EdgeInsets.zero,
         blurSigma: blurSigma,
+        enableBlur: isNativeIosGlassSupported,
         tintColor: tintColor,
         elevation: 0.7,
         isInteractive: onPressed != null,
@@ -695,6 +825,26 @@ class LiquidGlassSegmentedControl<T> extends StatefulWidget {
 class _LiquidGlassSegmentedControlState<T>
     extends State<LiquidGlassSegmentedControl<T>> {
   MethodChannel? _channel;
+  Animation<double>? _routeAnim;
+  Animation<double>? _secAnim;
+
+  void _onRouteAnimStatus(AnimationStatus _) {
+    if (mounted) setState(() {});
+  }
+
+  void _onOverlayDepthChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (isNativeIosGlassSupported && !widget.compact) {
+      jinhuanRootRouteObserver.depthListenable.addListener(
+        _onOverlayDepthChanged,
+      );
+    }
+  }
 
   int get _selectedIndex {
     final idx = widget.segments.indexWhere((s) => s.value == widget.selected);
@@ -726,7 +876,7 @@ class _LiquidGlassSegmentedControlState<T>
   @override
   void didUpdateWidget(covariant LiquidGlassSegmentedControl<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (isNativeIosGlassSupported && !widget.compact) {
+    if (_shouldUseNativeSubviewGlass(context) && !widget.compact) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncNative());
     }
   }
@@ -735,19 +885,36 @@ class _LiquidGlassSegmentedControlState<T>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (isNativeIosGlassSupported && !widget.compact) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncNative());
+      final route = ModalRoute.of(context);
+      if (_routeAnim != route?.animation) {
+        _routeAnim?.removeStatusListener(_onRouteAnimStatus);
+        _routeAnim = route?.animation?..addStatusListener(_onRouteAnimStatus);
+      }
+      if (_secAnim != route?.secondaryAnimation) {
+        _secAnim?.removeStatusListener(_onRouteAnimStatus);
+        _secAnim =
+            route?.secondaryAnimation?..addStatusListener(_onRouteAnimStatus);
+      }
+      if (_shouldUseNativeSubviewGlass(context)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _syncNative());
+      }
     }
   }
 
   @override
   void dispose() {
+    jinhuanRootRouteObserver.depthListenable.removeListener(
+      _onOverlayDepthChanged,
+    );
+    _routeAnim?.removeStatusListener(_onRouteAnimStatus);
+    _secAnim?.removeStatusListener(_onRouteAnimStatus);
     _channel?.setMethodCallHandler(null);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (isNativeIosGlassSupported && !widget.compact) {
+    if (_shouldUseNativeSubviewGlass(context) && !widget.compact) {
       return SizedBox(
         height: widget.height.clamp(34.0, 44.0),
         width: double.infinity,

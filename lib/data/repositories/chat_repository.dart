@@ -925,6 +925,54 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
+  Future<ChatMessage?> sendGroupImageMessage(
+    int groupId, {
+    required List<int> bytes,
+    required String filename,
+    String rawBody = '',
+    ChatMessage? replyTo,
+    int? width,
+    int? height,
+  }) async {
+    if (bytes.isEmpty) return null;
+    final version = _sessionVersion;
+    try {
+      final sent = await ref
+          .read(jinhuanApiClientProvider)
+          .sendGroupImageMessage(
+            groupId,
+            bytes: bytes,
+            filename: filename,
+            body: rawBody.trim(),
+            replyTo: replyTo?.id,
+            width: width,
+            height: height,
+          );
+      if (!ref.mounted || version != _sessionVersion) return null;
+      if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
+        final existing = List<ChatMessage>.from(
+          state.groupMessages[groupId] ?? const [],
+        );
+        if (!existing.any((m) => m.id == sent.id)) {
+          existing.add(sent);
+        }
+        final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
+        nextMap[groupId] = existing;
+        state = state.copyWith(groupMessages: nextMap);
+        reportGroupRead(groupId, sent.id);
+      } else {
+        await loadGroupMessages(groupId, forceLatest: true);
+      }
+      return sent;
+    } catch (e) {
+      if (!ref.mounted || version != _sessionVersion) return null;
+      state = state.copyWith(
+        lastNotice: e is JinhuanApiException ? e.message : '发送图片失败',
+      );
+      return null;
+    }
+  }
+
   Future<void> triggerAiHuanhuanReply(
     int groupId, {
     String? prompt,

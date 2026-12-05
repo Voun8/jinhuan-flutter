@@ -130,9 +130,9 @@ void main() {
 
     expect(
       ModalRoute.of(tester.element(find.byType(DrawScreen))),
-      isA<RawDialogRoute<void>>(),
+      isA<PageRoute<void>>(),
     );
-    expect(tester.getSize(find.byType(DrawScreen)).width, lessThan(390));
+    expect(tester.getSize(find.byType(DrawScreen)).width, 390);
     await tester.tap(find.text('免费开包'));
     await tester.pumpAndSettle();
     expect(attempts, isEmpty);

@@ -5,8 +5,43 @@ import 'package:jinhuan_app/data/models/chat_model.dart';
 import 'package:jinhuan_app/data/models/gallery_model.dart';
 import 'package:jinhuan_app/data/models/guess_model.dart';
 import 'package:jinhuan_app/data/repositories/guess_repository.dart';
+import 'package:jinhuan_app/features/bili/bili_api_client.dart';
 
 void main() {
+  group('Bilibili Downloader Parser & OAuth', () {
+    test('parses BV, ep, ss, and b23.tv share text cleanly', () {
+      expect(
+        BiliInputTarget.parse(
+          '【神作】https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id=1',
+        ).target?.id,
+        'BV1GJ411x7h7',
+      );
+      expect(
+        BiliInputTarget.parse('https://b23.tv/abcDEF_123').target?.type,
+        'b23tv',
+      );
+      expect(
+        BiliInputTarget.parse('https://www.bilibili.com/cheese/play/ep12345')
+            .target
+            ?.id,
+        'ep12345',
+      );
+      final ss = BiliInputTarget.parse('ss678').target!;
+      expect(ss.isSeason, isTrue);
+      expect(BiliInputTarget.parse('av170001').error, isNotNull);
+    });
+
+    test('parses Jinhuan OAuth consent hidden fields', () {
+      const html =
+          '<form method="post" action="/oauth/authorize">'
+          '<input type="hidden" name="req" value="req_abc123">'
+          '<input type="hidden" name="csrf" value="csrf_xyz789">'
+          '</form>';
+      final tokens = parseJinhuanOAuthConsentHtml(html);
+      expect(tokens, (req: 'req_abc123', csrf: 'csrf_xyz789'));
+    });
+  });
+
   group('Chat & RedPacket Parsing', () {
     test('reads image attachments and preserves legacy chat images', () {
       final message = ChatMessage.fromJson({

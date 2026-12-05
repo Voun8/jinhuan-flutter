@@ -1,7 +1,17 @@
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'jinhuan_file_service.dart';
+
 final stickerPreviewCache = StickerPreviewCache(
-  Config('jinhuanStickerPreviews', maxNrOfCacheObjects: 1600),
+  Config(
+    'jinhuanStickerPreviews',
+    stalePeriod: const Duration(days: 60),
+    maxNrOfCacheObjects: 2400,
+    fileService: createJinhuanFileService(
+      maxConnections: 24,
+      minCacheLifetime: const Duration(days: 60),
+    ),
+  ),
 );
 
 String stickerPreviewCacheKey(String url) => 'sticker-preview:$url';
@@ -18,7 +28,7 @@ class StickerPreviewCache extends CacheManager {
   }) async* {
     final cacheKey = key ?? stickerPreviewCacheKey(url);
     final cached = await getFileFromCache(cacheKey);
-    if (cached != null) {
+    if (cached != null && await cached.file.exists()) {
       yield cached;
       return;
     }

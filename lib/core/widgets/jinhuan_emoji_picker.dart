@@ -358,13 +358,12 @@ ImageProvider<Object> _emojiImage(
   double size, {
   required bool pickerPreview,
 }) {
-  final usePickerCache = pickerPreview && !kIsWeb;
   return jinhuanCachedImage(
     context,
     url,
     size,
-    cacheManager: usePickerCache ? stickerPreviewCache : null,
-    cacheKey: usePickerCache ? stickerPreviewCacheKey(url) : null,
+    cacheManager: kIsWeb ? null : stickerPreviewCache,
+    cacheKey: kIsWeb ? null : stickerPreviewCacheKey(url),
   );
 }
 

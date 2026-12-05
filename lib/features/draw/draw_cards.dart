@@ -1,7 +1,9 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
+import '../../core/theme/jinhuan_theme.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import 'draw_data.dart';
@@ -17,33 +19,42 @@ class DrawCardScreen extends ConsumerWidget {
       showDrawDialog<void>(
         context,
         label: '卡牌详情',
+        backgroundColor: const Color(0xfff7f4ec),
         builder: (_) => DrawCardScreen(id: id),
       );
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
-    appBar: AppBar(title: const Text('卡牌详情')),
-    body: SafeArea(
-      top: false,
-      child: DrawRemote(
-        value: ref.watch(drawCardProvider(id)),
-        retry: () => ref.invalidate(drawCardProvider(id)),
-        builder: (data) {
-          final card = DrawCard(data.object('card'));
-          final holder = data.object('holder');
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            children: [
-              DrawCardDetails(card: card),
-              if (holder.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Center(child: Text('持有者 ${holder.text('name')}')),
-                const SizedBox(height: 12),
-                _DrawCardActions(card: card),
+  Widget build(BuildContext context, WidgetRef ref) => Theme(
+    data: JinhuanTheme.light,
+    child: Scaffold(
+      backgroundColor: const Color(0xfff7f4ec),
+      appBar: AppBar(
+        backgroundColor: const Color(0xfff7f4ec),
+        surfaceTintColor: Colors.transparent,
+        title: const Text('卡牌详情'),
+      ),
+      body: SafeArea(
+        top: false,
+        child: DrawRemote(
+          value: ref.watch(drawCardProvider(id)),
+          retry: () => ref.invalidate(drawCardProvider(id)),
+          builder: (data) {
+            final card = DrawCard(data.object('card'));
+            final holder = data.object('holder');
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              children: [
+                DrawCardDetails(card: card),
+                if (holder.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Center(child: Text('持有者 ${holder.text('name')}')),
+                  const SizedBox(height: 12),
+                  _DrawCardActions(card: card),
+                ],
               ],
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     ),
   );
@@ -157,17 +168,23 @@ class _DrawCardActionsState extends ConsumerState<_DrawCardActions> {
         drawMessage(context, '你还没有加入群聊');
         return;
       }
-      final group = await showDialog<ChatGroup>(
+      final group = await showCupertinoModalPopup<ChatGroup>(
         context: context,
-        builder: (context) => SimpleDialog(
+        useRootNavigator: true,
+        builder: (sheetCtx) => CupertinoActionSheet(
           title: const Text('晒卡到群聊'),
-          children: [
+          actions: [
             for (final group in listing.groups)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, group),
+              CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(sheetCtx, group),
                 child: Text(group.name),
               ),
           ],
+          cancelButton: CupertinoActionSheetAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(sheetCtx),
+            child: const Text('取消'),
+          ),
         ),
       );
       if (group == null ||
@@ -291,10 +308,10 @@ class _DrawCollectionTabState extends ConsumerState<DrawCollectionTab> {
                       sliver: SliverGrid.builder(
                         gridDelegate:
                             const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 224,
+                              maxCrossAxisExtent: 200,
                               crossAxisSpacing: 12,
                               mainAxisSpacing: 12,
-                              childAspectRatio: .78,
+                              childAspectRatio: .72,
                             ),
                         itemCount: cards.length,
                         itemBuilder: (context, index) {

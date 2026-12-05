@@ -10,6 +10,7 @@ import '../../features/gallery/gallery_screen.dart';
 import '../../features/guess/guess_hub_screen.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/skins/skins_studio_screen.dart';
+import '../update/app_update_dialog.dart';
 import '../widgets/liquid_glass.dart';
 
 abstract final class JinhuanRoutes {
@@ -29,6 +30,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
   final router = GoRouter(
     navigatorKey: rootNavigatorKey,
+    observers: [jinhuanRootRouteObserver],
     initialLocation: JinhuanRoutes.gallery,
     routes: [
       StatefulShellRoute.indexedStack(
@@ -95,6 +97,7 @@ class JinhuanAppShell extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    scheduleStartupUpdateCheck(context, ref);
     final unreadChatCount = ref.watch(
       chatProvider.select((s) => s.totalUnread),
     );

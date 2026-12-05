@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
+import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../core/widgets/jinhuan_emoji_picker.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/chat_model.dart';
@@ -238,18 +239,21 @@ class _ChatLinkCard extends ConsumerWidget {
                     padding: const EdgeInsets.only(left: 8),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(6),
-                      child: Image.network(
-                        '${api.serverOrigin}$cover',
-                        headers: kIsWeb || cookie == null || cookie.isEmpty
-                            ? null
-                            : {
-                                'Cookie': cookie.contains('=')
-                                    ? cookie
-                                    : 'sid=$cookie',
-                              },
+                      child: Image(
+                        image: jinhuanCachedProvider(
+                          '${api.serverOrigin}$cover',
+                          headers: kIsWeb || cookie == null || cookie.isEmpty
+                              ? null
+                              : {
+                                  'Cookie': cookie.contains('=')
+                                      ? cookie
+                                      : 'sid=$cookie',
+                                },
+                        ),
                         width: 56,
                         height: 56,
                         fit: BoxFit.cover,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => const SizedBox.shrink(),
                       ),
                     ),

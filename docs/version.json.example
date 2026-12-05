@@ -1,0 +1,15 @@
+{
+  "latest_version": "0.2.14",
+  "build_number": 16,
+  "min_supported_build": 1,
+  "force": false,
+  "title": "发现新版本 v0.2.14",
+  "changelog": [
+    "1. 全新「抽一下」纸面典藏台与 SSR / UR 全屏揭晓演出",
+    "2. 支持 voun.top 在线自动更新、Android 直装 APK 与 iOS 巨魔一键升级",
+    "3. 接入 Shorebird 双端热更新引擎支持"
+  ],
+  "android_apk_url": "https://voun.top/jinhuan/jinhuan-0.2.14+16.apk",
+  "ios_ipa_url": "https://voun.top/jinhuan/jinhuan-0.2.14+16.ipa",
+  "published_at": "2026-12-05"
+}

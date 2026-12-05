@@ -714,9 +714,10 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                     alignment: Alignment.center,
                     children: [
                       ImageFiltered(
+                        enabled: isBlurred,
                         imageFilter: ImageFilter.blur(
-                          sigmaX: isBlurred ? 26 : 0,
-                          sigmaY: isBlurred ? 26 : 0,
+                          sigmaX: 26,
+                          sigmaY: 26,
                         ),
                         child: JinhuanMediaImage(
                           sources: [
@@ -725,6 +726,7 @@ class _SingleColumnMemeCardState extends State<_SingleColumnMemeCard>
                             image.url,
                             post.imageUrl,
                           ],
+                          decodeWidth: MediaQuery.sizeOf(context).width,
                           allowHtml: !isBlurred,
                           onLoaded: onLoaded,
                         ),
@@ -1628,9 +1630,10 @@ class _CompactGridCard extends StatelessWidget {
                 key: imageKey,
                 aspectRatio: rawRatio.clamp(0.65, 1.55),
                 child: ImageFiltered(
+                  enabled: isBlurred,
                   imageFilter: ImageFilter.blur(
-                    sigmaX: isBlurred ? 18 : 0,
-                    sigmaY: isBlurred ? 18 : 0,
+                    sigmaX: 18,
+                    sigmaY: 18,
                   ),
                   child: JinhuanMediaImage(
                     sources: [
@@ -1639,6 +1642,7 @@ class _CompactGridCard extends StatelessWidget {
                       image.url,
                       post.imageUrl,
                     ],
+                    decodeWidth: MediaQuery.sizeOf(context).width * 0.5,
                     fit: BoxFit.cover,
                     allowHtml: !isBlurred,
                     onLoaded: onLoaded,

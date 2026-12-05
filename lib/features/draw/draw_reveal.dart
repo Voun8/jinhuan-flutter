@@ -22,7 +22,8 @@ class DrawRevealDialog extends StatefulWidget {
   }) => showDrawDialog<void>(
     context,
     label: '开包结果',
-    backgroundColor: const Color(0xff10101e),
+    backgroundColor: const Color(0xff0b0918),
+    fullScreen: true,
     builder: (_) => DrawRevealDialog(cards: cards, title: title),
   );
 
@@ -107,7 +108,7 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
     return Theme(
       data: darkTheme,
       child: Material(
-        color: const Color(0xff10101e),
+        color: const Color(0xff0b0918),
         child: DefaultTextStyle(
           style: darkTheme.textTheme.bodyMedium!.copyWith(
             color: Colors.white,
@@ -120,10 +121,14 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
               final time = _clock.value * ceremony.seconds;
               final landed = time >= ceremony.landedAt;
               final animating = _clock.value < 1;
+              final isUr = ceremony == DrawCeremony.ultra;
+              final isSsr = ceremony == DrawCeremony.legendary;
+              final isSr = ceremony == DrawCeremony.superRare;
+
               final content = Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
+                    padding: const EdgeInsets.fromLTRB(18, 8, 10, 0),
                     child: Row(
                       children: [
                         Expanded(
@@ -131,13 +136,34 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                             widget.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.5,
+                            ),
                           ),
                         ),
-                        Text(
-                          '${_index + 1} / ${widget.cards.length}',
-                          style: const TextStyle(color: Colors.white60),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.18),
+                            ),
+                          ),
+                          child: Text(
+                            '${_index + 1} / ${widget.cards.length}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
+                        const SizedBox(width: 4),
                         TextButton(
                           onPressed: () => Navigator.pop(context),
                           child: const Text('关闭'),
@@ -165,13 +191,21 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                           ),
                           child: LayoutBuilder(
                             builder: (context, constraints) {
+                              // Card aspect ratio matches printed collector card (0.56)
+                              final maxCardH = constraints.maxHeight * .88;
                               final width = math.min(
-                                280.0,
+                                286.0,
                                 math.min(
-                                  constraints.maxWidth - 60,
-                                  constraints.maxHeight * .78 - 30,
+                                  constraints.maxWidth - 44,
+                                  maxCardH * 0.56,
                                 ),
-                              );
+                              ).clamp(150.0, 286.0);
+
+                              // Hold card invisible during SSR/UR/SR pre-reveal charge (`card.hold` in draw.js!)
+                              final cardVisible =
+                                  ceremony.revealAt <= 0 ||
+                                  time >= ceremony.revealAt - 0.02;
+
                               final flip = Curves.easeInOutCubic.transform(
                                 drawInterval(
                                   time,
@@ -179,125 +213,244 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                                   ceremony.flipDuration,
                                 ),
                               );
-                              final front = flip >= .5;
-                              final settle = Curves.easeOutBack.transform(
+                              final front = isUr
+                                  ? time >= ceremony.revealAt
+                                  : flip >= .5;
+                              final settle = Curves.easeOutCubic.transform(
                                 drawInterval(
                                   time,
                                   ceremony.revealAt,
-                                  ceremony.flipDuration + .4,
+                                  ceremony.flipDuration + .35,
                                 ),
                               );
-                              final splashStart = ceremony == DrawCeremony.ultra
-                                  ? 2.0
-                                  : .38;
-                              final splash =
-                                  drawInterval(time, splashStart, .4) *
-                                  (1 -
-                                      drawInterval(
-                                        time,
-                                        ceremony.revealAt - .35,
-                                        .65,
-                                      ));
+
+                              final extraTurns = isSsr
+                                  ? 1.0 // 540° total with flip
+                                  : isSr
+                                  ? 0.5 // 360° total
+                                  : 0.0;
+                              final spinAngle = isUr
+                                  ? 0.0
+                                  : (front
+                                            ? math.pi * (1 - flip)
+                                            : -math.pi * flip) -
+                                        math.pi * 2 * extraTurns * (1 - flip);
+                              final tiltX = isUr ? (1 - settle) * 0.31 : 0.0;
+                              final riseY = isSr
+                                  ? (1 - settle) * 100
+                                  : isSsr
+                                  ? (1 - settle) * 60
+                                  : (1 - settle) * 38;
+                              final baseScale = isUr
+                                  ? 0.55 + settle * 0.45
+                                  : isSsr
+                                  ? 0.44 + settle * 0.56
+                                  : isSr
+                                  ? 0.62 + settle * 0.38
+                                  : 0.84 + settle * 0.16;
+
+                              // Soft radial flash bloom at reveal moment (`dr-flash`)
+                              final flashProgress = drawInterval(
+                                time,
+                                ceremony.revealAt,
+                                1.05,
+                              );
+                              final flashAlpha =
+                                  flashProgress > 0 && flashProgress < 1
+                                  ? math.sin(flashProgress * math.pi) *
+                                        (ceremony.index >= 3 ? .42 : .24)
+                                  : 0.0;
+
+                              // Giant SSR / UR Liquid Emblem (`dr-ur-splash` in draw.css:76-86)
+                              final splashStart = isUr ? 2.0 : .38;
+                              final splashT = drawInterval(
+                                time,
+                                splashStart,
+                                2.05,
+                              );
+                              final splashOpacity =
+                                  (ceremony.index >= 3 &&
+                                      splashT > 0 &&
+                                      splashT < 1)
+                                  ? (splashT < 0.24
+                                        ? splashT / 0.24
+                                        : (splashT > 0.76
+                                              ? (1 - splashT) / 0.24
+                                              : 1.0))
+                                  : 0.0;
+                              final splashScale = splashT < 0.26
+                                  ? 1.48 - 0.48 * (splashT / 0.26)
+                                  : (1.0 +
+                                        0.05 *
+                                            math.sin(
+                                              (splashT - 0.26) * math.pi,
+                                            ));
+
+                              // UR expanding shockwave ring (`dr-ur-ring`)
+                              final urRingT = isUr
+                                  ? drawInterval(time, 2.32, 1.3)
+                                  : 0.0;
+
                               return Stack(
                                 alignment: Alignment.center,
                                 children: [
-                                  for (
-                                    var i = math.min(
-                                      2,
-                                      widget.cards.length - _index - 1,
-                                    );
-                                    i > 0;
-                                    i--
-                                  )
-                                    Transform.translate(
-                                      offset: Offset(i * 7, i * 9),
-                                      child: Transform.rotate(
-                                        angle: i * .045,
-                                        child: SizedBox(
-                                          width: width,
-                                          child: const _CardBack(),
-                                        ),
-                                      ),
-                                    ),
-                                  Transform.translate(
-                                    offset: Offset(0, (1 - settle) * 22),
-                                    child: Transform(
-                                      alignment: Alignment.center,
-                                      transform: Matrix4.identity()
-                                        ..setEntry(3, 2, .0016)
-                                        ..rotateY(
-                                          front
-                                              ? math.pi * (1 - flip)
-                                              : -math.pi * flip,
-                                        )
-                                        ..scaleByDouble(
-                                          .9 + settle * .1,
-                                          .9 + settle * .1,
-                                          1,
-                                          1,
-                                        ),
-                                      child: SizedBox(
-                                        width: width,
+                                  if (flashAlpha > 0)
+                                    Positioned.fill(
+                                      child: IgnorePointer(
                                         child: DecoratedBox(
                                           decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(
-                                              18,
+                                            gradient: RadialGradient(
+                                              center: const Alignment(0, -0.08),
+                                              radius: 0.88,
+                                              colors: [
+                                                Colors.white.withValues(
+                                                  alpha: flashAlpha,
+                                                ),
+                                                ceremony.color.withValues(
+                                                  alpha: flashAlpha * .7,
+                                                ),
+                                                Colors.transparent,
+                                              ],
                                             ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: ceremony.color
-                                                    .withValues(
-                                                      alpha: landed ? .3 : .12,
-                                                    ),
-                                                blurRadius: landed ? 38 : 20,
-                                                spreadRadius: 1,
-                                              ),
-                                            ],
                                           ),
-                                          child: front
-                                              ? CustomPaint(
-                                                  foregroundPainter:
-                                                      ceremony ==
-                                                          DrawCeremony.ultra
-                                                      ? DrawHologramPainter(
-                                                          time,
-                                                        )
-                                                      : null,
-                                                  child: face,
-                                                )
-                                              : const _CardBack(),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  if (ceremony.index >= 3 && splash > 0)
+
+                                  // Underlying card stack when opening multi-card packs
+                                  if (cardVisible)
+                                    for (
+                                      var i = math.min(
+                                        2,
+                                        widget.cards.length - _index - 1,
+                                      );
+                                      i > 0;
+                                      i--
+                                    )
+                                      Transform.translate(
+                                        offset: Offset(i * 7.0, i * 8.0),
+                                        child: Transform.rotate(
+                                          angle: i * .035,
+                                          child: SizedBox(
+                                            width: width,
+                                            child: const _CardBack(),
+                                          ),
+                                        ),
+                                      ),
+
+                                  // Main 3D Collector Card (held hidden until `ceremony.revealAt`!)
+                                  if (cardVisible)
+                                    Opacity(
+                                      opacity: isUr
+                                          ? drawInterval(
+                                              time,
+                                              ceremony.revealAt,
+                                              0.55,
+                                            )
+                                          : 1.0,
+                                      child: Transform.translate(
+                                        offset: Offset(0, riseY),
+                                        child: Transform(
+                                          alignment: Alignment.center,
+                                          transform: Matrix4.identity()
+                                            ..setEntry(3, 2, .0016)
+                                            ..rotateX(tiltX)
+                                            ..rotateY(spinAngle)
+                                            ..scaleByDouble(
+                                              baseScale,
+                                              baseScale,
+                                              1,
+                                              1,
+                                            ),
+                                          child: SizedBox(
+                                            width: width,
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: ceremony.color
+                                                        .withValues(
+                                                          alpha: landed
+                                                              ? .44
+                                                              : .22,
+                                                        ),
+                                                    blurRadius: landed
+                                                        ? 44
+                                                        : 24,
+                                                    spreadRadius: 2,
+                                                  ),
+                                                ],
+                                              ),
+                                              child: front
+                                                  ? CustomPaint(
+                                                      foregroundPainter: isUr
+                                                          ? DrawHologramPainter(
+                                                              time,
+                                                            )
+                                                          : null,
+                                                      child: face,
+                                                    )
+                                                  : const _CardBack(),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+
+                                  // UR Expanding Neon Shockwave Ring (`dr-ur-ring`)
+                                  if (urRingT > 0 && urRingT < 1)
                                     IgnorePointer(
                                       child: Opacity(
-                                        opacity: splash,
+                                        opacity: urRingT < 0.15
+                                            ? urRingT / 0.15
+                                            : (1 - urRingT),
                                         child: Transform.scale(
-                                          scale:
-                                              1.12 -
-                                              .12 *
-                                                  drawInterval(
-                                                    time,
-                                                    splashStart,
-                                                    1,
-                                                  ),
+                                          scale: 0.25 + urRingT * 2.6,
+                                          child: Container(
+                                            width: 190,
+                                            height: 190,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: Colors.white,
+                                                width: 4.5,
+                                              ),
+                                              boxShadow: const [
+                                                BoxShadow(
+                                                  color: Color(0xffff6fd0),
+                                                  blurRadius: 26,
+                                                ),
+                                                BoxShadow(
+                                                  color: Color(0xff6fb0ff),
+                                                  blurRadius: 18,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+
+                                  // Giant SSR / UR Liquid Emblem (`dr-ur-splash`)
+                                  if (ceremony.index >= 3 && splashOpacity > 0)
+                                    IgnorePointer(
+                                      child: Opacity(
+                                        opacity: splashOpacity.clamp(0.0, 1.0),
+                                        child: Transform.scale(
+                                          scale: splashScale,
                                           child: ShaderMask(
                                             shaderCallback: (bounds) =>
                                                 LinearGradient(
-                                                  colors:
-                                                      ceremony ==
-                                                          DrawCeremony.ultra
+                                                  begin: Alignment.topLeft,
+                                                  end: Alignment.bottomRight,
+                                                  colors: isUr
                                                       ? drawHoloColors
-                                                      : [
-                                                          const Color(
-                                                            0xfffff4d3,
-                                                          ),
-                                                          ceremony.color,
-                                                          const Color(
-                                                            0xffffaa45,
-                                                          ),
+                                                      : const [
+                                                          Color(0xffffffeb),
+                                                          Color(0xffffd873),
+                                                          Color(0xffff9f0a),
                                                         ],
                                                 ).createShader(bounds),
                                             child: Text(
@@ -305,16 +458,26 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                                               key: const ValueKey(
                                                 'draw-rarity-splash',
                                               ),
-                                              style: const TextStyle(
-                                                fontSize: 88,
+                                              style: TextStyle(
+                                                fontSize: isUr ? 118 : 96,
                                                 height: 1,
-                                                letterSpacing: 9,
+                                                letterSpacing: isUr ? 8 : 6,
                                                 fontWeight: FontWeight.w900,
                                                 color: Colors.white,
                                                 shadows: [
                                                   Shadow(
-                                                    color: Colors.white38,
-                                                    blurRadius: 32,
+                                                    color: isUr
+                                                        ? const Color(
+                                                            0xffff4f9a,
+                                                          )
+                                                        : const Color(
+                                                            0xffff9f0a,
+                                                          ),
+                                                    blurRadius: 28,
+                                                  ),
+                                                  const Shadow(
+                                                    color: Colors.white54,
+                                                    blurRadius: 12,
                                                   ),
                                                 ],
                                               ),
@@ -332,20 +495,22 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           landed && card.json['is_new'] == true
-                              ? '首次获得'
+                              ? '✦ 首次获得'
                               : ceremony.phase(time),
                           style: TextStyle(
                             color: ceremony.color,
-                            letterSpacing: 2,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.8,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -378,6 +543,18 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                                     ? () =>
                                           DrawCardScreen.open(context, card.id)
                                     : null,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xfff8f1e1),
+                                  side: const BorderSide(
+                                    color: Color(0x66d9b97a),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(22),
+                                  ),
+                                ),
                                 child: const Text('收藏或晒卡'),
                               ),
                             ),
@@ -393,10 +570,23 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
                                         }
                                       }
                                     : null,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xffa7772f),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(22),
+                                  ),
+                                ),
                                 child: Text(
                                   _index == widget.cards.length - 1
                                       ? '完成'
                                       : '下一张',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ),
@@ -426,52 +616,69 @@ class _DrawRevealDialogState extends State<DrawRevealDialog>
   }
 }
 
+/// Star-chart + hot-stamped gold frame card back (`getCardBackArt` in `draw.js`).
 class _CardBack extends StatelessWidget {
   const _CardBack();
 
   @override
   Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: .78,
+    aspectRatio: 0.56,
     child: DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xffb8a175), width: 1.4),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xff30344d), Color(0xff111423), Color(0xff35314b)],
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xffe5c684), width: 2),
+        gradient: const RadialGradient(
+          center: Alignment(0, -0.15),
+          radius: 1.1,
+          colors: [Color(0xff2a2450), Color(0xff171334), Color(0xff0a0918)],
+          stops: [0.0, 0.6, 1.0],
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(10),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0xff756950)),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: const Color(0x88f6e6bd),
+              width: 1.1,
+            ),
           ),
           child: Center(
-            child: Transform.rotate(
-              angle: math.pi / 4,
-              child: Container(
-                width: 88,
-                height: 88,
-                decoration: BoxDecoration(
-                  border: Border.all(color: const Color(0xffb8a175)),
-                ),
-                child: Transform.rotate(
-                  angle: -math.pi / 4,
-                  child: const Center(
-                    child: Text(
-                      '尽欢',
-                      style: TextStyle(
-                        fontSize: 24,
-                        letterSpacing: 4,
-                        color: Color(0xffe5d5b4),
-                      ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: const Color(0xffd9b46a),
+                      width: 1.4,
+                    ),
+                    color: const Color(0x22d9b46a),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    '✦',
+                    style: TextStyle(
+                      color: Color(0xfff6e6bd),
+                      fontSize: 22,
                     ),
                   ),
                 ),
-              ),
+                const SizedBox(height: 10),
+                const Text(
+                  '尽 欢 典 藏',
+                  style: TextStyle(
+                    color: Color(0xffe5c684),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 4,
+                  ),
+                ),
+              ],
             ),
           ),
         ),

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:xml/xml.dart';
 
+import '../../core/widgets/jinhuan_cached_image.dart';
+
 class ChatSkinArt {
   ChatSkinArt._({this.image, this.svg});
 
@@ -40,7 +42,7 @@ class ChatSkinArt {
     final url = match[1] ?? match[2] ?? match[3]!;
     if (!_source.hasMatch(url)) return null;
     if (url.startsWith('/')) {
-      return ChatSkinArt.image(NetworkImage('$origin$url'));
+      return ChatSkinArt.image(jinhuanCachedProvider('$origin$url'));
     }
     try {
       final data = UriData.parse(url);

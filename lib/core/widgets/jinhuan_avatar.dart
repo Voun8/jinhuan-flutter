@@ -238,6 +238,7 @@ class _LegendaryAnimatedRing extends StatefulWidget {
 class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  ScrollPosition? _scrollPosition;
 
   @override
   void initState() {
@@ -249,7 +250,29 @@ class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = Scrollable.maybeOf(context)?.position;
+    if (_scrollPosition != next) {
+      _scrollPosition?.isScrollingNotifier.removeListener(_onScrollState);
+      _scrollPosition = next;
+      _scrollPosition?.isScrollingNotifier.addListener(_onScrollState);
+      _onScrollState();
+    }
+  }
+
+  void _onScrollState() {
+    final scrolling = _scrollPosition?.isScrollingNotifier.value ?? false;
+    if (scrolling && _controller.isAnimating) {
+      _controller.stop(canceled: false);
+    } else if (!scrolling && !_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
   void dispose() {
+    _scrollPosition?.isScrollingNotifier.removeListener(_onScrollState);
     _controller.dispose();
     super.dispose();
   }
@@ -257,7 +280,8 @@ class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    return AnimatedBuilder(
+    return RepaintBoundary(
+      child: AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
         return Container(
@@ -288,6 +312,7 @@ class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
           color: p.surface,
         ),
         child: ClipOval(child: widget.child),
+      ),
       ),
     );
   }

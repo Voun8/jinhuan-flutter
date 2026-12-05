@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +8,11 @@ import 'core/theme/theme_provider.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 1500
+      ..maximumSizeBytes = 180 << 20;
+  }
   runApp(const ProviderScope(child: JinhuanApp()));
 }
 

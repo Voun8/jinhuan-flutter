@@ -1,4 +1,6 @@
+import AVKit
 import Flutter
+import Photos
 import UIKit
 
 @main
@@ -27,6 +29,196 @@ import UIKit
         NativeSegmentedControlFactory(messenger: registrar.messenger()),
         withId: "jinhuan/native_segmented"
       )
+
+      let mediaChannel = FlutterMethodChannel(
+        name: "jinhuan/media_save",
+        binaryMessenger: registrar.messenger()
+      )
+      mediaChannel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "playVideo":
+          guard let args = call.arguments as? [String: Any],
+                let urlStr = args["url"] as? String,
+                let videoUrl = URL(string: urlStr) else {
+            result(FlutterError(code: "INVALID_URL", message: "无效的视频地址", details: nil))
+            return
+          }
+          DispatchQueue.main.async {
+            guard let rootVC = UIApplication.shared.connectedScenes
+              .compactMap({ $0 as? UIWindowScene })
+              .flatMap({ $0.windows })
+              .first(where: { $0.isKeyWindow })?.rootViewController else {
+              result(FlutterError(code: "NO_VIEW", message: "无法打开播放器", details: nil))
+              return
+            }
+            var topVC = rootVC
+            while let presented = topVC.presentedViewController {
+              topVC = presented
+            }
+            let player = AVPlayer(url: videoUrl)
+            let playerVC = AVPlayerViewController()
+            playerVC.player = player
+            playerVC.allowsPictureInPicturePlayback = true
+            topVC.present(playerVC, animated: true) {
+              player.play()
+              result(true)
+            }
+          }
+
+        case "saveVideoFile":
+          guard let args = call.arguments as? [String: Any],
+                let path = args["path"] as? String else {
+            result(FlutterError(code: "INVALID_ARGS", message: "视频文件路径为空", details: nil))
+            return
+          }
+          let fileUrl = URL(fileURLWithPath: path)
+          let saveBlock: () -> Void = {
+            PHPhotoLibrary.shared().performChanges({
+              let request = PHAssetCreationRequest.forAsset()
+              request.addResource(with: .video, fileURL: fileUrl, options: nil)
+            }) { success, error in
+              DispatchQueue.main.async {
+                if success {
+                  result(true)
+                } else {
+                  result(
+                    FlutterError(
+                      code: "SAVE_FAILED",
+                      message: error?.localizedDescription ?? "保存视频失败",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          }
+          if #available(iOS 14, *) {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+              if status == .authorized || status == .limited {
+                saveBlock()
+              } else {
+                DispatchQueue.main.async {
+                  result(
+                    FlutterError(
+                      code: "PERMISSION_DENIED",
+                      message: "请在系统设置中允许尽欢访问相册",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          } else {
+            PHPhotoLibrary.requestAuthorization { status in
+              if status == .authorized {
+                saveBlock()
+              } else {
+                DispatchQueue.main.async {
+                  result(
+                    FlutterError(
+                      code: "PERMISSION_DENIED",
+                      message: "请在系统设置中允许尽欢访问相册",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          }
+
+        case "saveImage":
+          guard let args = call.arguments as? [String: Any],
+                let typedData = args["bytes"] as? FlutterStandardTypedData else {
+            result(FlutterError(code: "INVALID_ARGS", message: "图片数据为空", details: nil))
+            return
+          }
+          let data = typedData.data
+          let saveBlock: () -> Void = {
+            PHPhotoLibrary.shared().performChanges({
+              let request = PHAssetCreationRequest.forAsset()
+              request.addResource(with: .photo, data: data, options: nil)
+            }) { success, error in
+              DispatchQueue.main.async {
+                if success {
+                  result(true)
+                } else {
+                  result(
+                    FlutterError(
+                      code: "SAVE_FAILED",
+                      message: error?.localizedDescription ?? "保存失败",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          }
+          if #available(iOS 14, *) {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+              if status == .authorized || status == .limited {
+                saveBlock()
+              } else {
+                DispatchQueue.main.async {
+                  result(
+                    FlutterError(
+                      code: "PERMISSION_DENIED",
+                      message: "请在系统设置中允许尽欢访问相册",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          } else {
+            PHPhotoLibrary.requestAuthorization { status in
+              if status == .authorized {
+                saveBlock()
+              } else {
+                DispatchQueue.main.async {
+                  result(
+                    FlutterError(
+                      code: "PERMISSION_DENIED",
+                      message: "请在系统设置中允许尽欢访问相册",
+                      details: nil
+                    )
+                  )
+                }
+              }
+            }
+          }
+
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+
+      let updaterChannel = FlutterMethodChannel(
+        name: "jinhuan/app_updater",
+        binaryMessenger: registrar.messenger()
+      )
+      updaterChannel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "getAppInfo":
+          let info = Bundle.main.infoDictionary ?? [:]
+          let versionName = (info["CFBundleShortVersionString"] as? String) ?? "0.0.0"
+          let buildStr = (info["CFBundleVersion"] as? String) ?? "0"
+          let buildNumber = Int(buildStr) ?? 0
+          let bundleId = Bundle.main.bundleIdentifier ?? ""
+          DispatchQueue.main.async {
+            let trollUrl = URL(string: "apple-magnifier://")
+            let hasTrollStore = trollUrl.map { UIApplication.shared.canOpenURL($0) } ?? false
+            result([
+              "versionName": versionName,
+              "buildNumber": buildNumber,
+              "packageName": bundleId,
+              "isTrollStoreAvailable": hasTrollStore,
+            ])
+          }
+
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
   }
 }
@@ -174,6 +366,19 @@ private final class NativeLiquidGlassTabBarFactory: NSObject, FlutterPlatformVie
   }
 }
 
+private final class JinhuanNativeTabBar: UITabBar {
+  override var safeAreaInsets: UIEdgeInsets {
+    var insets = super.safeAreaInsets
+    if #available(iOS 26.0, *), insets.bottom > 0 {
+      // Standalone UITabBar (outside UITabBarController) adds its own ~11pt floating
+      // capsule margin on top of safeAreaInsets.bottom (34pt -> 45pt). Capping to 10pt
+      // places the Liquid Glass capsule at 21pt from screen bottom, matching native iOS 26.
+      insets.bottom = min(insets.bottom, 10)
+    }
+    return insets
+  }
+}
+
 private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, UITabBarDelegate {
   private let container: UIView
   private let tabBar: UITabBar
@@ -189,7 +394,7 @@ private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, 
     self.container.backgroundColor = .clear
     self.container.isOpaque = false
 
-    self.tabBar = UITabBar(frame: frame)
+    self.tabBar = JinhuanNativeTabBar(frame: frame)
     self.channel = FlutterMethodChannel(
       name: "jinhuan/native_tab_bar_\(viewId)",
       binaryMessenger: messenger

@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
+import 'jinhuan_cached_image.dart';
 
 /// Procedural meme illustration style presets for offline Demo Mode.
 enum MemeArtStyle {
@@ -91,27 +92,16 @@ class MemeArtworkBox extends StatelessWidget {
 
     Widget visual;
     if (_hasNetworkUrl) {
-      visual = Image.network(
-        _resolvedNetworkUrl!,
+      visual = Image(
+        image: jinhuanCachedProvider(_resolvedNetworkUrl!),
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
+        gaplessPlayback: true,
         errorBuilder: (context, error, stackTrace) => procedural,
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          final p = context.jinhuan;
-          return Container(
-            color: p.surface2,
-            alignment: Alignment.center,
-            child: SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.2,
-                color: p.primary,
-              ),
-            ),
-          );
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          return ColoredBox(color: context.jinhuan.surface2);
         },
       );
     } else {

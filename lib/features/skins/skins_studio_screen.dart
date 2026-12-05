@@ -6,6 +6,7 @@ import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/bubble_skin_box.dart';
 import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
@@ -291,9 +292,14 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: (frameUrl ?? badgeUrl) != null
-                    ? Image.network(
-                        (frameUrl ?? badgeUrl)!,
+                    ? Image(
+                        image: jinhuanCachedImage(
+                          context,
+                          (frameUrl ?? badgeUrl)!,
+                          54,
+                        ),
                         fit: BoxFit.cover,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => Center(
                           child: Icon(
                             CupertinoIcons.sparkles,

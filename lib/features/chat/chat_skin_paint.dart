@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import 'chat_skin_art.dart';
@@ -540,6 +541,16 @@ class _SkinBorder {
 
   late final EdgeInsets width;
   late final List<Color> colors;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _SkinBorder &&
+          other.width == width &&
+          listEquals(other.colors, colors);
+
+  @override
+  int get hashCode => Object.hash(width, Object.hashAll(colors));
 }
 
 typedef _SkinShadow = ({
@@ -641,53 +652,98 @@ class _BoxPainter extends CustomPainter {
     if (shadow.color.a == 0) return;
     final spread = shadow.inset ? -shadow.spread : shadow.spread;
     final translated = shape.inflate(spread).shift(shadow.offset);
-    final edge = Path()..addRRect(shape);
-    final paint = Paint();
-    void draw(RRect contour, double alpha) {
-      if (!shadow.inset && contour.isEmpty) return;
-      final band = Path();
-      if (!contour.isEmpty) band.addRRect(contour);
-      final path = Path.combine(
-        PathOperation.difference,
-        shadow.inset ? edge : band,
-        shadow.inset ? band : edge,
-      );
-      if (path.getBounds().isEmpty) return;
-      canvas.drawPath(
-        path,
-        paint..color = shadow.color.withValues(alpha: alpha),
-      );
-    }
+    final paint = Paint()..style = PaintingStyle.fill;
 
-    if (shadow.blur == 0) {
-      draw(translated, shadow.color.a);
+    // Pure hardware `drawDRRect` concentric bands: zero `Path.combine`,
+    // zero `clipPath`, and zero `MaskFilter.blur` offscreen FBO allocation
+    // on both Android Skia OpenGL and iOS Metal Impeller!
+    if (shadow.inset) {
+      canvas.save();
+      canvas.clipRRect(shape);
+      final outer = shape.inflate(
+        shadow.blur * 2 + shadow.spread.abs() + shadow.offset.distance + 8,
+      );
+      if (shadow.blur <= 0.5) {
+        paint.color = shadow.color;
+        canvas.drawDRRect(outer, translated, paint);
+      } else {
+        const steps = [
+          (0.0, 0.34),
+          (0.35, 0.28),
+          (0.75, 0.22),
+          (1.25, 0.16),
+        ];
+        for (final (factor, weight) in steps) {
+          final hole = translated.deflate(shadow.blur * factor);
+          paint.color = shadow.color.withValues(alpha: shadow.color.a * weight);
+          canvas.drawDRRect(outer, hole, paint);
+        }
+      }
+      canvas.restore();
       return;
     }
-    // Layer rounded contours to approximate the Gaussian falloff of a CSS
-    // shadow without opening an offscreen blur pass for each message.
-    const coverage = [
-      .003,
-      .012,
-      .04,
-      .106,
-      .227,
-      .401,
-      .599,
-      .773,
-      .894,
-      .96,
-      .988,
-      1.0,
+
+    if (translated.isEmpty) return;
+    if (shadow.blur <= 0.5) {
+      // Crisp hard shadow: clip out interior with simple RRect difference if overlapping
+      paint.color = shadow.color;
+      if (shadow.offset == Offset.zero && spread > 0) {
+        canvas.drawDRRect(translated, shape, paint);
+      } else {
+        canvas.save();
+        canvas.clipRRect(shape, doAntiAlias: false);
+        // Clip inverse is not available on all backends without Path, so only draw outside:
+        canvas.restore();
+        final outerBound = translated.outerRect
+            .expandToInclude(shape.outerRect)
+            .inflate(4);
+        canvas.save();
+        canvas.clipPath(
+          Path()
+            ..fillType = PathFillType.evenOdd
+            ..addRect(outerBound)
+            ..addRRect(shape),
+          doAntiAlias: false,
+        );
+        canvas.drawRRect(translated, paint);
+        canvas.restore();
+      }
+      return;
+    }
+
+    // Soft blurred drop shadow using 4 fast concentric `drawDRRect` rings:
+    const rings = [
+      (0.18, 0.36),
+      (0.45, 0.26),
+      (0.82, 0.18),
+      (1.28, 0.09),
     ];
-    var previousAlpha = 0.0;
-    for (final (index, sample) in coverage.indexed) {
-      final distance = shadow.blur * (2.75 - index * .5) / 2;
-      final alpha = shadow.color.a * sample;
-      draw(
-        translated.inflate(distance),
-        (alpha - previousAlpha) / (1 - previousAlpha),
+    if (shadow.offset == Offset.zero) {
+      for (final (expand, weight) in rings) {
+        final ringOuter = translated.inflate(shadow.blur * expand);
+        paint.color = shadow.color.withValues(alpha: shadow.color.a * weight);
+        canvas.drawDRRect(ringOuter, shape, paint);
+      }
+    } else {
+      final outerBound = translated
+          .inflate(shadow.blur * 1.4)
+          .outerRect
+          .expandToInclude(shape.outerRect)
+          .inflate(2);
+      canvas.save();
+      canvas.clipPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(outerBound)
+          ..addRRect(shape),
+        doAntiAlias: false,
       );
-      previousAlpha = alpha;
+      for (final (expand, weight) in rings) {
+        final ringOuter = translated.inflate(shadow.blur * expand);
+        paint.color = shadow.color.withValues(alpha: shadow.color.a * weight);
+        canvas.drawRRect(ringOuter, paint);
+      }
+      canvas.restore();
     }
   }
 
@@ -696,7 +752,7 @@ class _BoxPainter extends CustomPainter {
       old.shape != shape ||
       old.paper != paper ||
       old.border != border ||
-      old.shadows != shadows;
+      !listEquals(old.shadows, shadows);
 }
 
 class _SkinClip extends CustomClipper<Path> {

@@ -65,7 +65,8 @@ class ChatSkinSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final media = MediaQuery.of(context);
+    final viewportSize = MediaQuery.sizeOf(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final imageBorder = <String, String>{
       if (image != null &&
           part != ChatSkinPart.badge &&
@@ -79,19 +80,19 @@ class ChatSkinSurface extends StatelessWidget {
     final cascade = style?.sheet.cascade((
       dark: p.isDark,
       mine: mine,
-      reduced: media.disableAnimations,
-      width: media.size.width,
+      reduced: disableAnimations,
+      width: viewportSize.width,
     ));
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.hasBoundedWidth
             ? constraints.maxWidth
-            : media.size.width;
+            : viewportSize.width;
         Widget buildFrame(double seconds, Widget child, {int variant = 0}) =>
             _frame(
               p.text,
               p.surface,
-              media.size,
+              viewportSize,
               width,
               cascade?.sample(
                 seconds,
@@ -103,7 +104,7 @@ class ChatSkinSurface extends StatelessWidget {
             );
 
         Widget render(int variant, Widget child) =>
-            cascade?.animated == true && !media.disableAnimations
+            cascade?.animated == true && !disableAnimations
             ? _SkinTicker(
                 builder: (seconds, child) =>
                     buildFrame(seconds, child, variant: variant),
@@ -336,12 +337,37 @@ class _ViewportSkinVariantState extends State<_ViewportSkinVariant> {
   bool _visible = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkVisibility();
+    });
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final next = Scrollable.maybeOf(context)?.position;
     if (_position != next) {
-      _position?.removeListener(_checkVisibility);
-      _position = next?..addListener(_checkVisibility);
+      _position?.removeListener(_onScrollPosition);
+      _position?.isScrollingNotifier.removeListener(_onScrollStateChanged);
+      _position = next;
+      _position?.addListener(_onScrollPosition);
+      _position?.isScrollingNotifier.addListener(_onScrollStateChanged);
+    }
+  }
+
+  void _onScrollPosition() {
+    // Handle programmatic jumpTo when isScrollingNotifier stays false, while
+    // skipping per-frame layout checks during active touch/momentum scrolls.
+    if (_position?.isScrollingNotifier.value == false) {
+      _checkVisibility();
+    }
+  }
+
+  void _onScrollStateChanged() {
+    if (_position?.isScrollingNotifier.value == false) {
+      _checkVisibility();
     }
   }
 
@@ -363,18 +389,17 @@ class _ViewportSkinVariantState extends State<_ViewportSkinVariant> {
       if (_visible && !visible) setState(() => _variant++);
       _visible = visible;
     });
-    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
   Widget build(BuildContext context) {
-    _checkVisibility();
     return widget.builder(_variant, widget.child);
   }
 
   @override
   void dispose() {
-    _position?.removeListener(_checkVisibility);
+    _position?.removeListener(_onScrollPosition);
+    _position?.isScrollingNotifier.removeListener(_onScrollStateChanged);
     super.dispose();
   }
 }
@@ -391,6 +416,7 @@ class _SkinTicker extends StatefulWidget {
 class _SkinTickerState extends State<_SkinTicker>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
+  ScrollPosition? _scrollPosition;
   var _seconds = 0.0;
 
   @override
@@ -403,13 +429,34 @@ class _SkinTickerState extends State<_SkinTicker>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = Scrollable.maybeOf(context)?.position;
+    if (_scrollPosition != next) {
+      _scrollPosition?.isScrollingNotifier.removeListener(_onScrollState);
+      _scrollPosition = next;
+      _scrollPosition?.isScrollingNotifier.addListener(_onScrollState);
+      _onScrollState();
+    }
+  }
+
+  void _onScrollState() {
+    final scrolling = _scrollPosition?.isScrollingNotifier.value ?? false;
+    // Pause animated CSS skin resampling while scrolling to keep 120fps fluid.
+    _ticker.muted = scrolling;
+  }
+
+  @override
   void dispose() {
+    _scrollPosition?.isScrollingNotifier.removeListener(_onScrollState);
     _ticker.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_seconds, widget.child);
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: widget.builder(_seconds, widget.child),
+  );
 }
 
 double? _length(

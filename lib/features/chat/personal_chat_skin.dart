@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
+import '../../core/widgets/jinhuan_cached_image.dart';
 import 'chat_skin_border_image.dart';
 import 'chat_skin_values.dart';
 
@@ -34,7 +35,7 @@ class PersonalChatSkin {
   static bool supports(String? id) => id != null && _id.hasMatch(id);
 
   ImageProvider _asset(String role) =>
-      NetworkImage('$origin/assets/personal-v2/$id-$role.webp');
+      jinhuanCachedProvider('$origin/assets/personal-v2/$id-$role.webp');
 
   Future<void> precache(BuildContext context, Set<String> roles) async {
     await Future.wait([

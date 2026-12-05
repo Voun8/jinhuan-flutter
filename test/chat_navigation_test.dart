@@ -835,7 +835,10 @@ void main() {
       await tester.tap(find.byType(DrawCardFace));
       await tester.pumpAndSettle();
       expect(find.text('卡牌详情'), findsOneWidget);
-      expect(find.byType(Dialog), findsOneWidget);
+      expect(
+        ModalRoute.of(tester.element(find.text('卡牌详情'))),
+        isA<PageRoute<void>>(),
+      );
       expect(api.cardReads, 1);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1136,7 +1139,9 @@ void main() {
     final container = await _pumpRoom(tester, api);
     try {
       expect(find.byTooltip('群管理'), findsNothing);
-      expect(find.text('群红包袋'), findsOneWidget);
+      expect(find.byTooltip('发红包'), findsOneWidget);
+      expect(find.byTooltip('群红包袋'), findsOneWidget);
+      expect(find.byTooltip('表情贴纸'), findsOneWidget);
       await tester.tap(find.byTooltip('群设置'));
       await tester.pumpAndSettle();
       expect(

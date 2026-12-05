@@ -10,6 +10,7 @@ import '../../data/models/gallery_model.dart';
 import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../storage/app_preferences.dart';
+import 'dio_transport.dart';
 import 'chat_realtime_client.dart';
 
 class JinhuanApiException implements Exception {
@@ -38,6 +39,9 @@ class JinhuanApiException implements Exception {
 class JinhuanApiClient {
   JinhuanApiClient({required this.baseUrl, this.sessionCookie, Dio? dio})
     : _dio = dio ?? Dio() {
+    if (dio == null) {
+      configureKeepAliveDio(_dio);
+    }
     _dio.options = BaseOptions(
       baseUrl: baseUrl,
       connectTimeout: const Duration(seconds: 12),
@@ -1115,6 +1119,36 @@ class JinhuanApiClient {
     return data['message'] is Map<String, dynamic>
         ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
         : null;
+  }
+
+  Future<ChatMessage?> sendGroupImageMessage(
+    int groupId, {
+    required List<int> bytes,
+    required String filename,
+    String body = '',
+    int? replyTo,
+    int? width,
+    int? height,
+  }) async {
+    final form = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: filename),
+      'body': body,
+      if (replyTo != null && replyTo > 0) 'reply_to': replyTo.toString(),
+      if (width != null && width > 0) 'width': width.toString(),
+      if (height != null && height > 0) 'height': height.toString(),
+    });
+    try {
+      final res = await _dio.post<dynamic>(
+        '/api/chat/groups/$groupId/messages',
+        data: form,
+      );
+      final data = _unwrapJson(res);
+      return data['message'] is Map<String, dynamic>
+          ? ChatMessage.fromJson(data['message'] as Map<String, dynamic>)
+          : null;
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
   }
 
   Future<void> toggleGroupPin(int groupId, bool pinned) async {
