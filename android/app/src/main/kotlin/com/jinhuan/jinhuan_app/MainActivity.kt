@@ -285,7 +285,9 @@ class MainActivity : FlutterActivity() {
     }
     videoView.setOnErrorListener { _, _, _ ->
       spinner.visibility = android.view.View.GONE
-      false
+      android.widget.Toast.makeText(this, "视频流加载失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+      dialog.dismiss()
+      true
     }
 
     val closeBtn = ImageButton(this).apply {

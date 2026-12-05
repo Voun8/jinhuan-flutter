@@ -23,6 +23,13 @@ class JhBiliException implements Exception {
   String toString() => message;
 }
 
+class JhBiliBrowserRequiredException extends JhBiliException {
+  const JhBiliBrowserRequiredException(this.browserUrl)
+    : super('该历史链接需跳转系统浏览器打开下载');
+
+  final String browserUrl;
+}
+
 class BiliInputTarget {
   const BiliInputTarget({
     required this.type,
@@ -731,19 +738,44 @@ class JhBiliApiClient {
   }
 
   /// Resolves `filebin.net/<bin>/<file>.mp4` (or any redirect wrapper) directly
-  /// to the underlying signed S3 MP4 stream URL without hitting any HTML
-  /// `"Proceed to download"` interstitial gate!
-  Future<String> resolveDirectVideoUrl(String rawUrl) async {
-    if (kIsWeb) return rawUrl;
-    var current = rawUrl.trim();
-    for (var hop = 0; hop < 3; hop++) {
+  /// to the underlying signed S3 MP4 stream URL without hitting `filebin.net`'s
+  /// HTML `"Please read / Proceed to download"` interstitial gate.
+  ///
+  /// Returns `(url, isDirectMedia)` where `isDirectMedia` is `false` if the
+  /// host is an interactive web page (e.g. legacy Cloudflare-gated `storage.to`)
+  /// that must be opened in an external browser rather than `AVPlayer`/`Dio`.
+  Future<({String url, bool isDirectMedia})> resolveVideoStream(
+    String rawUrl,
+  ) async {
+    final trimmed = rawUrl.trim();
+    if (kIsWeb || trimmed.isEmpty) {
+      return (url: trimmed, isDirectMedia: false);
+    }
+
+    var current = trimmed;
+    final hopCookies = <String, String>{};
+    var retriedCookieGate = false;
+
+    for (var hop = 0; hop < 5; hop++) {
       final uri = Uri.tryParse(current);
       if (uri == null) break;
-      // Signed S3 storage URLs are already direct media streams
+
+      final host = uri.host.toLowerCase();
+      // Signed S3 storage URLs are already direct media streams (no cookies needed)
       if (uri.queryParameters.containsKey('X-Amz-Signature') ||
-          uri.host.startsWith('storage.')) {
-        return current;
+          host.startsWith('storage.filebin.') ||
+          host.contains('.s3.') ||
+          host.contains('r2.cloudflarestorage.com')) {
+        return (url: current, isDirectMedia: true);
       }
+
+      // Pre-seed filebin.net's interstitial acknowledgement cookie so hop 1
+      // immediately receives `302 Found -> https://storage.filebin.net/...`.
+      if ((host == 'filebin.net' || host.endsWith('.filebin.net')) &&
+          !host.startsWith('storage.')) {
+        hopCookies.putIfAbsent('verified', () => '2024-05-24');
+      }
+
       try {
         final res = await _dio.get<ResponseBody>(
           current,
@@ -751,14 +783,21 @@ class JhBiliApiClient {
             responseType: ResponseType.stream,
             followRedirects: false,
             validateStatus: (s) => s != null && s < 500,
-            headers: const {
-              'Accept': '*/*',
-              'Range': 'bytes=0-0',
+            headers: {
+              'Accept': 'video/mp4,video/*;q=0.9,*/*;q=0.8',
+              'Range': 'bytes=0-1',
+              if (hopCookies.isNotEmpty) 'Cookie': _formatCookieMap(hopCookies),
             },
           ),
         );
-        // Immediately close any opened stream body
+        // Immediately close opened stream body so socket isn't held
         await res.data?.stream.listen((_) {}).cancel();
+
+        final newCookies = _parseSetCookies(res.headers.map['set-cookie']);
+        if (newCookies.isNotEmpty) {
+          hopCookies.addAll(newCookies);
+        }
+
         final status = res.statusCode ?? 0;
         if (status >= 300 && status < 400) {
           final loc = res.headers.value('location');
@@ -767,35 +806,112 @@ class JhBiliApiClient {
             continue;
           }
         }
-        return current;
+
+        if (status == 404 || status == 410) {
+          throw const JhBiliException('云端缓存文件已过期或被清理，请重新提交解析');
+        }
+
+        final contentType = (res.headers.value('content-type') ?? '')
+            .toLowerCase();
+
+        // If filebin rotated its `verified` cookie date and returned an HTML
+        // interstitial alongside a fresh `Set-Cookie`, retry once with it.
+        if (status == 200 &&
+            contentType.contains('text/html') &&
+            newCookies.isNotEmpty &&
+            !retriedCookieGate) {
+          retriedCookieGate = true;
+          continue;
+        }
+
+        // Direct video / binary stream confirmed
+        if ((status == 200 || status == 206) &&
+            !contentType.contains('text/html')) {
+          return (url: current, isDirectMedia: true);
+        }
+
+        // Interactive web page or anti-bot challenge (e.g. legacy storage.to)
+        if (status == 403 || contentType.contains('text/html')) {
+          return (url: current, isDirectMedia: false);
+        }
+
+        return (url: current, isDirectMedia: true);
+      } on JhBiliException {
+        rethrow;
       } catch (_) {
-        return current;
+        return (url: current, isDirectMedia: true);
       }
     }
-    return current;
+
+    final finalUri = Uri.tryParse(current);
+    final isS3 =
+        finalUri != null &&
+        (finalUri.queryParameters.containsKey('X-Amz-Signature') ||
+            finalUri.host.startsWith('storage.'));
+    return (url: current, isDirectMedia: isS3);
+  }
+
+  /// Resolves `rawUrl` to a direct MP4 stream URL when possible.
+  Future<String> resolveDirectVideoUrl(String rawUrl) async {
+    final resolved = await resolveVideoStream(rawUrl);
+    return resolved.url;
   }
 
   /// Downloads the resolved direct MP4 stream to a temporary local `.mp4` file
-  /// with live byte progress so it can be saved straight into System Photos/Movies.
+  /// with live byte progress and validates that the payload is a real media file
+  /// (never an HTML interstitial page) before saving to System Photos/Movies.
   Future<String> downloadVideoToTempFile(
     String rawUrl, {
     void Function(int received, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    final directUrl = await resolveDirectVideoUrl(rawUrl);
+    final resolved = await resolveVideoStream(rawUrl);
+    if (!resolved.isDirectMedia) {
+      throw JhBiliBrowserRequiredException(resolved.url);
+    }
+
     final tempPath =
         '${Directory.systemTemp.path}/jinhuan_bili_${DateTime.now().millisecondsSinceEpoch}.mp4';
-    await _dio.download(
-      directUrl,
+    final response = await _dio.download(
+      resolved.url,
       tempPath,
       cancelToken: cancelToken,
       onReceiveProgress: onProgress,
       options: Options(
         followRedirects: true,
         receiveTimeout: const Duration(minutes: 20),
-        headers: const {'Accept': '*/*'},
+        validateStatus: (s) => s != null && s >= 200 && s < 300,
+        headers: const {'Accept': 'video/mp4,video/*;q=0.9,*/*;q=0.8'},
       ),
     );
+
+    final contentType = (response.headers.value('content-type') ?? '')
+        .toLowerCase();
+    final file = File(tempPath);
+    if (contentType.contains('text/html')) {
+      if (file.existsSync()) await file.delete();
+      throw const JhBiliException('下载链接返回了网页而非视频文件，请稍后重试');
+    }
+
+    if (!file.existsSync()) {
+      throw const JhBiliException('视频临时文件写入失败');
+    }
+    final length = await file.length();
+    if (length < 1024) {
+      await file.delete();
+      throw const JhBiliException('下载的视频文件不完整或已失效');
+    }
+
+    // Check leading bytes to guard against HTML error pages served with wrong MIME
+    final headBytes = await file.openRead(0, 32).expand((chunk) => chunk).toList();
+    final headAscii = String.fromCharCodes(
+      headBytes.where((b) => b >= 32 && b < 127),
+    ).trimLeft().toLowerCase();
+    if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html')) {
+      await file.delete();
+      throw const JhBiliException('下载内容不是有效 MP4 视频文件');
+    }
+
     return tempPath;
   }
 }

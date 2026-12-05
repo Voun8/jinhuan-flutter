@@ -228,8 +228,8 @@ class AppUpdateService {
   bool get _canQueryShorebird => !kIsWeb && (_customShorebird != null || kReleaseMode);
 
   Future<AppRuntimeInfo> getRuntimeInfo() async {
-    var versionName = '0.2.14';
-    var buildNumber = 16;
+    var versionName = '0.2.15';
+    var buildNumber = 17;
     var packageName = 'com.jinhuan.app';
     var cacheDir = '';
     var canInstallApk = true;

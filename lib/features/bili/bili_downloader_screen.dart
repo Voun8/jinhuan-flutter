@@ -274,17 +274,26 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
     HapticFeedback.lightImpact();
     setState(() => _previewingJobId = job.jobId);
     try {
-      final directUrl = await ref
+      final resolved = await ref
           .read(jhBiliApiClientProvider)
-          .resolveDirectVideoUrl(rawUrl);
+          .resolveVideoStream(rawUrl);
       if (!mounted) return;
-      if (kIsWeb) {
+      if (kIsWeb || !resolved.isDirectMedia) {
+        if (!kIsWeb && mounted) {
+          JinhuanToast.show(context, '该链接需在浏览器中打开查看');
+        }
         await launchUrl(
-          Uri.parse(directUrl),
+          Uri.parse(resolved.url),
           mode: LaunchMode.externalApplication,
         );
       } else {
-        await _mediaChannel.invokeMethod<bool>('playVideo', {'url': directUrl});
+        await _mediaChannel.invokeMethod<bool>('playVideo', {
+          'url': resolved.url,
+        });
+      }
+    } on JhBiliException catch (e) {
+      if (mounted) {
+        JinhuanToast.show(context, e.message, type: JinhuanToastType.error);
       }
     } on PlatformException catch (e) {
       if (mounted) {
@@ -365,6 +374,18 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
           type: JinhuanToastType.success,
         );
       }
+    } on JhBiliBrowserRequiredException catch (e) {
+      if (mounted) {
+        JinhuanToast.show(context, e.message);
+      }
+      await launchUrl(
+        Uri.parse(e.browserUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } on JhBiliException catch (e) {
+      if (mounted) {
+        JinhuanToast.show(context, e.message, type: JinhuanToastType.error);
+      }
     } on DioException catch (e) {
       if (!CancelToken.isCancel(e) && mounted) {
         JinhuanToast.show(
@@ -381,9 +402,13 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
           type: JinhuanToastType.error,
         );
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        JinhuanToast.show(context, '视频保存失败，请重试', type: JinhuanToastType.error);
+        JinhuanToast.show(
+          context,
+          '视频保存失败：$e',
+          type: JinhuanToastType.error,
+        );
       }
     } finally {
       if (tempPath != null) {

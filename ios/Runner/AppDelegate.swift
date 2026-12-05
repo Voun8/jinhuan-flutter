@@ -55,6 +55,8 @@ import UIKit
             while let presented = topVC.presentedViewController {
               topVC = presented
             }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
             let player = AVPlayer(url: videoUrl)
             let playerVC = AVPlayerViewController()
             playerVC.player = player
@@ -71,11 +73,17 @@ import UIKit
             result(FlutterError(code: "INVALID_ARGS", message: "视频文件路径为空", details: nil))
             return
           }
+          guard FileManager.default.fileExists(atPath: path) else {
+            result(FlutterError(code: "NOT_FOUND", message: "视频临时文件不存在", details: nil))
+            return
+          }
           let fileUrl = URL(fileURLWithPath: path)
           let saveBlock: () -> Void = {
             PHPhotoLibrary.shared().performChanges({
-              let request = PHAssetCreationRequest.forAsset()
-              request.addResource(with: .video, fileURL: fileUrl, options: nil)
+              if PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileUrl) == nil {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: fileUrl, options: nil)
+              }
             }) { success, error in
               DispatchQueue.main.async {
                 if success {
