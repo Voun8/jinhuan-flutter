@@ -14,17 +14,19 @@ Future<T?> showDrawDialog<T>(
   bool fullScreen = false,
 }) {
   final reduceMotion = drawReduceMotion(context);
+  final defaultDialogBg = Theme.of(context).dialogTheme.backgroundColor;
   return showGeneralDialog<T>(
     context: context,
+    useRootNavigator: true,
     barrierDismissible: !fullScreen,
     barrierLabel: '关闭$label',
-    barrierColor: Colors.black.withValues(alpha: fullScreen ? .82 : .58),
+    barrierColor: Colors.black.withValues(alpha: fullScreen ? .88 : .58),
     transitionDuration: Duration(milliseconds: reduceMotion ? 0 : 260),
     pageBuilder: (context, _, _) => fullScreen
         ? Material(
             key: const ValueKey('draw-dialog'),
-            color: backgroundColor ?? const Color(0xff10101e),
-            child: SafeArea(child: builder(context)),
+            color: backgroundColor ?? const Color(0xff0b0918),
+            child: SizedBox.expand(child: builder(context)),
           )
         : BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
@@ -35,7 +37,7 @@ Future<T?> showDrawDialog<T>(
                   horizontal: 12,
                   vertical: 20,
                 ),
-                backgroundColor: backgroundColor,
+                backgroundColor: backgroundColor ?? defaultDialogBg,
                 surfaceTintColor: Colors.transparent,
                 clipBehavior: Clip.antiAlias,
                 shape: RoundedRectangleBorder(

@@ -37,20 +37,21 @@ class DrawScreen extends ConsumerWidget {
       ),
     );
     if (account == null) {
+      final p = context.jinhuan;
       return Scaffold(
-        backgroundColor: const Color(0xffefeee9),
+        backgroundColor: p.bg,
         appBar: AppBar(
           backgroundColor: Colors.transparent,
-          foregroundColor: const Color(0xff221b25),
+          foregroundColor: p.text,
           title: const Text('抽一下'),
         ),
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
+              Text(
                 '登录后可抽卡、购买卡包和查看图鉴',
-                style: TextStyle(color: Color(0xff221b25)),
+                style: TextStyle(color: p.text),
               ),
               const SizedBox(height: 12),
               FilledButton(
@@ -234,202 +235,222 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
     final home = ref.watch(drawHomeProvider);
     final player = home.value?.object('player');
 
-    // Always render the authentic `100bcards` Warm White Drafting Desk theme
-    // (`draw.css:7-39`), keeping sub-tabs wrapped in JinhuanTheme.light so
-    // collection / market / leaderboard cards match the cream paper studio!
-    return Theme(
-      data: JinhuanTheme.light,
-      child: PopScope<void>(
-        canPop: !_busy,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            const ColoredBox(color: Color(0xffefeee9)),
-            const IgnorePointer(child: _DrawDeskBackdrop()),
-            Scaffold(
-              backgroundColor: Colors.transparent,
-              body: SafeArea(
-                bottom: false,
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                      child: Column(
-                        children: [
-                          // Minimal top navigation pill bar (`dr-pill-back` + section label)
-                          Row(
-                            children: [
-                              GestureDetector(
-                                onTap: _busy
-                                    ? null
-                                    : () => Navigator.of(context).maybePop(),
-                                child: Container(
-                                  height: 34,
-                                  padding: const EdgeInsets.fromLTRB(
-                                    9,
-                                    0,
-                                    13,
-                                    0,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(17),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Color(0x18000000),
-                                        blurRadius: 6,
-                                        offset: Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        LucideIcons.chevronLeft,
-                                        size: 16,
-                                        color: Color(0xff3a3140),
-                                      ),
-                                      SizedBox(width: 3),
-                                      Text(
-                                        '返回',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w800,
-                                          color: Color(0xff3a3140),
-                                          letterSpacing: 0.8,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              if (_section != _DrawSection.open)
-                                Text(
-                                  '抽一下 · ${_section.label}',
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xff221b25),
-                                    letterSpacing: 1.0,
-                                  ),
-                                ),
-                              const Spacer(),
-                              GestureDetector(
-                                onTap: _busy || _pending != null
-                                    ? null
-                                    : _redeemGift,
-                                child: Container(
-                                  height: 34,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(17),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Color(0x18000000),
-                                        blurRadius: 6,
-                                        offset: Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        LucideIcons.gift,
-                                        size: 14,
-                                        color: Color(0xffa7772f),
-                                      ),
-                                      SizedBox(width: 5),
-                                      Text(
-                                        '礼物码',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w800,
-                                          color: Color(0xff3a3140),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+    final p = context.jinhuan;
+    final isDark = p.isDark;
+    final pillBg = isDark ? p.surface.withValues(alpha: 0.92) : Colors.white;
+    final pillBorder = isDark ? p.line : Colors.transparent;
+    final pillInk = isDark ? p.text : const Color(0xff3a3140);
+    final titleInk = isDark ? p.text : const Color(0xff221b25);
 
-                          if (_busy)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 4),
-                              child: LinearProgressIndicator(
-                                minHeight: 2,
-                                color: Color(0xffa7772f),
-                                backgroundColor: Colors.transparent,
+    return PopScope<void>(
+      canPop: !_busy,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(color: isDark ? p.bg : const Color(0xffefeee9)),
+          IgnorePointer(child: _DrawDeskBackdrop(isDark: isDark)),
+          Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SafeArea(
+              bottom: false,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                    child: Column(
+                      children: [
+                        // Minimal top navigation pill bar (`dr-pill-back` + section label)
+                        Row(
+                          children: [
+                            GestureDetector(
+                              onTap: _busy
+                                  ? null
+                                  : () => Navigator.of(context).maybePop(),
+                              child: Container(
+                                height: 34,
+                                padding: const EdgeInsets.fromLTRB(
+                                  9,
+                                  0,
+                                  13,
+                                  0,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: pillBg,
+                                  borderRadius: BorderRadius.circular(17),
+                                  border: Border.all(color: pillBorder),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: isDark ? 0.34 : 0.09,
+                                      ),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      LucideIcons.chevronLeft,
+                                      size: 16,
+                                      color: pillInk,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      '返回',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: pillInk,
+                                        letterSpacing: 0.8,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-
-                          // Main Stage / Panel Content (`.dr-center`)
-                          Expanded(
-                            child: switch (_section) {
-                              _DrawSection.open => DrawRemote(
-                                value: catalog,
-                                retry: () =>
-                                    ref.invalidate(drawCatalogProvider),
-                                builder: (data) => DrawRemote(
-                                  value: home,
-                                  retry: () => ref.invalidate(drawHomeProvider),
-                                  builder: (homeData) =>
-                                      _buildHomeStage(data, homeData),
+                            const Spacer(),
+                            if (_section != _DrawSection.open)
+                              Text(
+                                '抽一下 · ${_section.label}',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: titleInk,
+                                  letterSpacing: 1.0,
                                 ),
                               ),
-                              _DrawSection.market => DrawMarketTab(
-                                busy: _busy || _pending != null,
-                                mutate: _mutate,
+                            const Spacer(),
+                            GestureDetector(
+                              onTap: _busy || _pending != null
+                                  ? null
+                                  : _redeemGift,
+                              child: Container(
+                                height: 34,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: pillBg,
+                                  borderRadius: BorderRadius.circular(17),
+                                  border: Border.all(color: pillBorder),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: isDark ? 0.34 : 0.09,
+                                      ),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                alignment: Alignment.center,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      LucideIcons.gift,
+                                      size: 14,
+                                      color: isDark
+                                          ? p.gold
+                                          : const Color(0xffa7772f),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '礼物码',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: pillInk,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              _DrawSection.collection => DrawRemote(
-                                value: catalog,
-                                retry: () =>
-                                    ref.invalidate(drawCatalogProvider),
-                                builder: (data) =>
-                                    DrawCollectionTab(catalog: data),
-                              ),
-                              _DrawSection.leaderboard =>
-                                const DrawLeaderboardTab(),
-                            },
+                            ),
+                          ],
+                        ),
+
+                        if (_busy)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: LinearProgressIndicator(
+                              minHeight: 2,
+                              color: isDark ? p.gold : const Color(0xffa7772f),
+                              backgroundColor: Colors.transparent,
+                            ),
                           ),
-                        ],
-                      ),
+
+                        // Main Stage / Panel Content (`.dr-center`)
+                        Expanded(
+                          child: switch (_section) {
+                            _DrawSection.open => DrawRemote(
+                              value: catalog,
+                              retry: () =>
+                                  ref.invalidate(drawCatalogProvider),
+                              builder: (data) => DrawRemote(
+                                value: home,
+                                retry: () => ref.invalidate(drawHomeProvider),
+                                builder: (homeData) =>
+                                    _buildHomeStage(context, data, homeData),
+                              ),
+                            ),
+                            _DrawSection.market => DrawMarketTab(
+                              busy: _busy || _pending != null,
+                              mutate: _mutate,
+                            ),
+                            _DrawSection.collection => DrawRemote(
+                              value: catalog,
+                              retry: () =>
+                                  ref.invalidate(drawCatalogProvider),
+                              builder: (data) =>
+                                  DrawCollectionTab(catalog: data),
+                            ),
+                            _DrawSection.leaderboard =>
+                              const DrawLeaderboardTab(),
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              bottomNavigationBar: Builder(
-                builder: (context) {
-                  final bottomInset = MediaQuery.paddingOf(context).bottom;
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      0,
-                      12,
-                      bottomInset > 0 ? 18 : 8,
-                    ),
-                    child: _buildBottomDock(player, home.value),
-                  );
-                },
-              ),
             ),
-          ],
-        ),
+            bottomNavigationBar: Builder(
+              builder: (context) {
+                final bottomInset = MediaQuery.paddingOf(context).bottom;
+                return Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    0,
+                    12,
+                    bottomInset > 0 ? 18 : 8,
+                  ),
+                  child: _buildBottomDock(context, player, home.value),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildHomeStage(DrawJson catalog, DrawJson home) {
+  Widget _buildHomeStage(
+    BuildContext context,
+    DrawJson catalog,
+    DrawJson home,
+  ) {
+    final p = context.jinhuan;
+    final isDark = p.isDark;
+    final titleInk = isDark ? p.text : const Color(0xff221b25);
+    final mutedInk = isDark ? p.text2 : const Color(0xff7b7384);
+    final emptySlotColor = isDark
+        ? Colors.white.withValues(alpha: 0.12)
+        : const Color(0x1f221b25);
     final player = home.object('player');
     final inventory = home.object('inventory');
     final packs = [
@@ -437,10 +458,10 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
       ...catalog.rows('custom_packs').map(DrawPack.new),
     ];
     if (packs.isEmpty) {
-      return const Center(
+      return Center(
         child: Text(
           '暂无可开的卡包',
-          style: TextStyle(color: Color(0xff221b25)),
+          style: TextStyle(color: titleInk),
         ),
       );
     }
@@ -527,7 +548,7 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                           style: TextStyle(
                             fontSize: compactHeight ? 32 : 40,
                             fontWeight: FontWeight.w900,
-                            color: const Color(0xff221b25),
+                            color: titleInk,
                             letterSpacing: 1.5,
                             height: 1.05,
                           ),
@@ -536,12 +557,12 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                     ),
                     if (!compactHeight) ...[
                       const SizedBox(height: 4),
-                      const Text(
+                      Text(
                         '从尽欢群友、历史名人与二次元宇宙中抽一张',
                         style: TextStyle(
                           fontSize: 11.5,
                           letterSpacing: 2.0,
-                          color: Color(0xff7b7384),
+                          color: mutedInk,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -595,11 +616,11 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                           Text(
                             'LV $level',
                             style: JinhuanTheme.tabular(
-                              const TextStyle(
+                              TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: 0.8,
-                                color: Color(0xff221b25),
+                                color: titleInk,
                               ),
                             ),
                           ),
@@ -625,7 +646,7 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                                             : null,
                                         color: i < filledSegs
                                             ? null
-                                            : const Color(0x1f221b25),
+                                            : emptySlotColor,
                                         boxShadow: i < filledSegs
                                             ? const [
                                                 BoxShadow(
@@ -668,13 +689,17 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                                           )
                                         : null,
                                     color: levels.isEmpty
-                                        ? const Color(0x1f221b25)
+                                        ? emptySlotColor
                                         : null,
                                     borderRadius: BorderRadius.circular(7),
                                     border: Border.all(
                                       color: levels.isNotEmpty
                                           ? const Color(0xff8a5a1c)
-                                          : const Color(0x33221b25),
+                                          : (isDark
+                                                ? Colors.white.withValues(
+                                                    alpha: 0.18,
+                                                  )
+                                                : const Color(0x33221b25)),
                                     ),
                                   ),
                                   child: Icon(
@@ -682,7 +707,9 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                                     size: 15,
                                     color: levels.isNotEmpty
                                         ? const Color(0xff3a2500)
-                                        : const Color(0xff8d8678),
+                                        : (isDark
+                                              ? p.text2
+                                              : const Color(0xff8d8678)),
                                   ),
                                 ),
                                 if (levels.isNotEmpty)
@@ -754,19 +781,31 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                   ),
                 ),
 
-                // 4. Recessed Stoneware Pack Tray (`.dr-tray-shell` in `draw.css:175-195`)
+                // 4. Recessed Pack Tray (`.dr-tray-shell`)
                 Container(
                   constraints: const BoxConstraints(maxWidth: 460),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xffe0d8c8), Color(0xffefe9de)],
+                      colors: isDark
+                          ? const [Color(0xff131c17), Color(0xff1b2721)]
+                          : const [Color(0xffe0d8c8), Color(0xffefe9de)],
                     ),
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: const Color(0xffd4c8b2)),
-                    boxShadow: const [
-                      BoxShadow(color: Colors.white, offset: Offset(0, 1)),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0x40d9b46a)
+                          : const Color(0xffd4c8b2),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: isDark
+                            ? Colors.black.withValues(alpha: 0.35)
+                            : Colors.white,
+                        blurRadius: isDark ? 12 : 0,
+                        offset: const Offset(0, 1),
+                      ),
                     ],
                   ),
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -824,8 +863,8 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                           style: TextStyle(
                             fontSize: 11.5,
                             color: !available && _pending == null
-                                ? const Color(0xffc0392b)
-                                : const Color(0xff7b7384),
+                                ? p.err
+                                : mutedInk,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -856,8 +895,12 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                               height: 6,
                               decoration: BoxDecoration(
                                 color: i == selectedIndex
-                                    ? const Color(0xffa7772f)
-                                    : const Color(0x26221b25),
+                                    ? (isDark
+                                          ? p.gold
+                                          : const Color(0xffa7772f))
+                                    : (isDark
+                                          ? Colors.white.withValues(alpha: 0.22)
+                                          : const Color(0x26221b25)),
                                 borderRadius: BorderRadius.circular(99),
                               ),
                             ),
@@ -875,7 +918,15 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
   }
 
   /// Fixed Bottom Deep Plum-Gold Capsule Dock (`.dr-dock`) + Subbar (`.dr-subbar`).
-  Widget _buildBottomDock(DrawJson? player, DrawJson? home) {
+  Widget _buildBottomDock(
+    BuildContext context,
+    DrawJson? player,
+    DrawJson? home,
+  ) {
+    final p = context.jinhuan;
+    final isDark = p.isDark;
+    final subLabelColor = isDark ? p.text2 : const Color(0xff7b7384);
+    final subValColor = isDark ? p.gold : const Color(0xff8a5a1c);
     final balance = player?.number('balance') ?? 0;
     final freePacks = player?.number('free_packs') ?? 0;
     final nextRefill = player?.number('next_refill_in') ?? 0;
@@ -989,15 +1040,15 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                 Text.rich(
                   TextSpan(
                     text: '余额 ',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
-                      color: Color(0xff7b7384),
+                      color: subLabelColor,
                     ),
                     children: [
                       TextSpan(
                         text: '$balance D 币',
-                        style: const TextStyle(
-                          color: Color(0xff8a5a1c),
+                        style: TextStyle(
+                          color: subValColor,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -1007,15 +1058,15 @@ class _DrawWorkspaceState extends ConsumerState<_DrawWorkspace> {
                 Text.rich(
                   TextSpan(
                     text: '免费包 ',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
-                      color: Color(0xff7b7384),
+                      color: subLabelColor,
                     ),
                     children: [
                       TextSpan(
                         text: '$freePacks',
-                        style: const TextStyle(
-                          color: Color(0xff8a5a1c),
+                        style: TextStyle(
+                          color: subValColor,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -1211,20 +1262,24 @@ class _PlumGoldVerbButton extends StatelessWidget {
   }
 }
 
-/// Web `.dr-stage-root` warm white drafting-desk radial gradient + masked 36px grid.
+/// Drafting-desk radial gradient + masked 36px grid adapting to Light & Dark mode.
 class _DrawDeskBackdrop extends StatelessWidget {
-  const _DrawDeskBackdrop();
+  const _DrawDeskBackdrop({required this.isDark});
+
+  final bool isDark;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      painter: const _DrawDeskGridPainter(),
+      painter: _DrawDeskGridPainter(isDark: isDark),
     );
   }
 }
 
 class _DrawDeskGridPainter extends CustomPainter {
-  const _DrawDeskGridPainter();
+  const _DrawDeskGridPainter({required this.isDark});
+
+  final bool isDark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1232,11 +1287,13 @@ class _DrawDeskGridPainter extends CustomPainter {
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = const RadialGradient(
-          center: Alignment(0, -0.85),
+        ..shader = RadialGradient(
+          center: const Alignment(0, -0.85),
           radius: 1.35,
-          colors: [Color(0xffffffff), Color(0xfff5f4f0), Color(0xffe3e1da)],
-          stops: [0.0, 0.44, 1.0],
+          colors: isDark
+              ? const [Color(0xff1a2821), Color(0xff111a15), Color(0xff090e0c)]
+              : const [Color(0xffffffff), Color(0xfff5f4f0), Color(0xffe3e1da)],
+          stops: const [0.0, 0.44, 1.0],
         ).createShader(rect),
     );
 
@@ -1245,21 +1302,25 @@ class _DrawDeskGridPainter extends CustomPainter {
     final maxDist = math.max(size.width, size.height) * 0.62;
     const step = 36.0;
     final paint = Paint()..strokeWidth = 1;
+    final lineBase = isDark
+        ? const Color(0xffd9b97a)
+        : const Color(0xff221b25);
+    final alphaFactor = isDark ? 0.06 : 0.048;
 
     for (double x = 0; x < size.width; x += step) {
       final fade = (1 - ((x - cx).abs() / maxDist)).clamp(0.0, 1.0);
       if (fade <= 0.05) continue;
-      paint.color = const Color(0xff221b25).withValues(alpha: 0.048 * fade);
+      paint.color = lineBase.withValues(alpha: alphaFactor * fade);
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
     }
     for (double y = 0; y < size.height; y += step) {
       final fade = (1 - ((y - cy).abs() / maxDist)).clamp(0.0, 1.0);
       if (fade <= 0.05) continue;
-      paint.color = const Color(0xff221b25).withValues(alpha: 0.048 * fade);
+      paint.color = lineBase.withValues(alpha: alphaFactor * fade);
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
   }
 
   @override
-  bool shouldRepaint(_DrawDeskGridPainter old) => false;
+  bool shouldRepaint(_DrawDeskGridPainter old) => old.isDark != isDark;
 }

@@ -349,9 +349,15 @@ class _DrawPackCoverState extends State<DrawPackCover>
                       borderRadius: BorderRadius.circular(999),
                       gradient: RadialGradient(
                         colors: [
-                          const Color(0xff3a2a1a).withValues(
-                            alpha: (0.26 - wave * 0.06).clamp(0.12, 0.34),
-                          ),
+                          (context.jinhuan.isDark
+                                  ? Colors.black
+                                  : const Color(0xff3a2a1a))
+                              .withValues(
+                                alpha:
+                                    ((context.jinhuan.isDark ? 0.52 : 0.26) -
+                                            wave * 0.06)
+                                        .clamp(0.12, 0.60),
+                              ),
                           Colors.transparent,
                         ],
                       ),
@@ -1607,6 +1613,8 @@ Future<bool> confirmDrawSpend(
     backgroundColor: Colors.transparent,
     barrierColor: const Color(0x731a141f),
     builder: (sheetCtx) {
+      final p = sheetCtx.jinhuan;
+      final isDark = p.isDark;
       return BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
         child: SafeArea(
@@ -1619,13 +1627,17 @@ Future<bool> confirmDrawSpend(
                 constraints: const BoxConstraints(maxWidth: 400),
                 child: Container(
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xffffffff), Color(0xfff6f3ec)],
+                      colors: isDark
+                          ? [p.surface2, p.surface]
+                          : const [Color(0xffffffff), Color(0xfff6f3ec)],
                     ),
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: const Color(0x1f221b25)),
+                    border: Border.all(
+                      color: isDark ? p.line : const Color(0x1f221b25),
+                    ),
                     boxShadow: const [
                       BoxShadow(
                         color: Color(0x55000000),
@@ -1643,10 +1655,10 @@ Future<bool> confirmDrawSpend(
                         children: [
                           Text(
                             title,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xff221b25),
+                              color: isDark ? p.text : const Color(0xff221b25),
                               letterSpacing: 0.6,
                             ),
                           ),
@@ -1669,10 +1681,10 @@ Future<bool> confirmDrawSpend(
                       const SizedBox(height: 12),
                       Text(
                         message,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13.5,
                           height: 1.65,
-                          color: Color(0xff4a4050),
+                          color: isDark ? p.text2 : const Color(0xff4a4050),
                         ),
                       ),
                       const SizedBox(height: 18),
@@ -1682,9 +1694,13 @@ Future<bool> confirmDrawSpend(
                             child: OutlinedButton(
                               onPressed: () => Navigator.pop(sheetCtx, false),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xff3a3140),
-                                side: const BorderSide(
-                                  color: Color(0xffd8cdb8),
+                                foregroundColor: isDark
+                                    ? p.text
+                                    : const Color(0xff3a3140),
+                                side: BorderSide(
+                                  color: isDark
+                                      ? p.line
+                                      : const Color(0xffd8cdb8),
                                 ),
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 12,
@@ -1778,6 +1794,8 @@ Future<String?> promptDrawInputSheet(
     backgroundColor: Colors.transparent,
     barrierColor: const Color(0x731a141f),
     builder: (sheetCtx) {
+      final p = sheetCtx.jinhuan;
+      final isDark = p.isDark;
       final inset = MediaQuery.viewInsetsOf(sheetCtx).bottom;
       return BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
@@ -1791,13 +1809,17 @@ Future<String?> promptDrawInputSheet(
                 constraints: const BoxConstraints(maxWidth: 400),
                 child: Container(
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xffffffff), Color(0xfff6f3ec)],
+                      colors: isDark
+                          ? [p.surface2, p.surface]
+                          : const [Color(0xffffffff), Color(0xfff6f3ec)],
                     ),
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: const Color(0x1f221b25)),
+                    border: Border.all(
+                      color: isDark ? p.line : const Color(0x1f221b25),
+                    ),
                   ),
                   padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
                   child: Column(
@@ -1808,17 +1830,21 @@ Future<String?> promptDrawInputSheet(
                         children: [
                           Text(
                             title,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xff221b25),
+                              color: isDark ? p.text : const Color(0xff221b25),
                             ),
                           ),
                           const Spacer(),
                           IconButton(
                             visualDensity: VisualDensity.compact,
                             onPressed: () => Navigator.pop(sheetCtx),
-                            icon: const Icon(LucideIcons.x, size: 18),
+                            icon: Icon(
+                              LucideIcons.x,
+                              size: 18,
+                              color: p.text2,
+                            ),
                           ),
                         ],
                       ),
@@ -1826,25 +1852,25 @@ Future<String?> promptDrawInputSheet(
                       TextField(
                         autofocus: true,
                         maxLength: maxLength,
-                        style: const TextStyle(
-                          color: Color(0xff221b25),
+                        style: TextStyle(
+                          color: isDark ? p.text : const Color(0xff221b25),
                           letterSpacing: 1.2,
                         ),
                         decoration: InputDecoration(
                           hintText: hintText,
                           counterText: '',
                           filled: true,
-                          fillColor: Colors.white,
+                          fillColor: isDark ? p.bg : Colors.white,
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(
-                              color: Color(0xffd8cdb8),
+                            borderSide: BorderSide(
+                              color: isDark ? p.line : const Color(0xffd8cdb8),
                             ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(
-                              color: Color(0xffa7772f),
+                            borderSide: BorderSide(
+                              color: isDark ? p.gold : const Color(0xffa7772f),
                               width: 1.5,
                             ),
                           ),
@@ -1886,17 +1912,20 @@ class DrawHeading extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 16, bottom: 8),
-    child: Text(
-      text,
-      style: const TextStyle(
-        color: Color(0xff221b25),
-        fontSize: 16,
-        fontWeight: FontWeight.w800,
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: p.isDark ? p.text : const Color(0xff221b25),
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class DrawCountdown extends StatefulWidget {
@@ -1947,11 +1976,12 @@ class _DrawCountdownState extends State<DrawCountdown> {
     final hours = _remaining ~/ 3600;
     final minutes = (_remaining % 3600) ~/ 60;
     final seconds = (_remaining % 60).toString().padLeft(2, '0');
+    final p = context.jinhuan;
     return Text(
       '${widget.label} ${hours > 0 ? '$hours:' : ''}${minutes.toString().padLeft(2, '0')}:$seconds',
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 11,
-        color: Color(0xff7b7384),
+        color: p.isDark ? p.text2 : const Color(0xff7b7384),
         fontWeight: FontWeight.w700,
       ),
     );

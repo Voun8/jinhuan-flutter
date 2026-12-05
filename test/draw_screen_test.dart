@@ -41,6 +41,7 @@ Future<void> _pumpDraw(
   WidgetTester tester,
   InterceptorSendCallback onRequest, {
   String? cardId,
+  ThemeData? theme,
 }) async {
   await tester.binding.setSurfaceSize(const Size(390, 844));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -58,7 +59,7 @@ Future<void> _pumpDraw(
         jinhuanApiClientProvider.overrideWithValue(api),
       ],
       child: MaterialApp(
-        theme: JinhuanTheme.light,
+        theme: theme ?? JinhuanTheme.light,
         home: Scaffold(
           body: Builder(
             builder: (context) => Center(
@@ -252,5 +253,50 @@ void main() {
     expect(share?.id, card.id);
     expect(share?.talents, '抽一下典藏');
     expect(share?.headline.length, lessThanOrEqualTo(120));
+  });
+
+  testWidgets('follows dark theme and renders reveal FX across full screen', (
+    tester,
+  ) async {
+    await _pumpDraw(tester, (request, handler) {
+      switch (request.path) {
+        case '/api/draw/catalog':
+          _respond(handler, request, _catalog);
+        case '/api/draw/home':
+          _respond(handler, request, {
+            'player': {'level': 2, 'free_packs': 1, 'balance': 500},
+            'inventory': {},
+          });
+        case '/api/draw/open':
+          _respond(handler, request, {
+            'cards': [_card],
+          });
+        case '/api/farm/wallet':
+          _respond(handler, request, {'balance': 500});
+        default:
+          fail('Unexpected request ${request.path}');
+      }
+    }, theme: JinhuanTheme.dark);
+
+    // Verify Draw workspace inherits dark theme instead of forcing white
+    final innerScaffoldCtx = tester.element(find.text('礼物码'));
+    expect(Theme.of(innerScaffoldCtx).brightness, Brightness.dark);
+    expect(innerScaffoldCtx.jinhuan.isDark, isTrue);
+
+    // Open pack and verify ceremony FX canvas & stage span 100% screen width (390px)
+    await tester.tap(find.text('免费开包'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final canvasSize = tester.getSize(
+      find.byKey(const ValueKey('draw-ceremony-canvas')),
+    );
+    final stageSize = tester.getSize(
+      find.byKey(const ValueKey('draw-reveal-stage')),
+    );
+    expect(canvasSize, const Size(390, 844));
+    expect(stageSize.width, 390);
+    await tester.pumpAndSettle();
   });
 }

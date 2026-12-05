@@ -19,17 +19,18 @@ class DrawCardScreen extends ConsumerWidget {
       showDrawDialog<void>(
         context,
         label: '卡牌详情',
-        backgroundColor: const Color(0xfff7f4ec),
         builder: (_) => DrawCardScreen(id: id),
       );
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Theme(
-    data: JinhuanTheme.light,
-    child: Scaffold(
-      backgroundColor: const Color(0xfff7f4ec),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.jinhuan;
+    final bg = p.isDark ? p.surface : const Color(0xfff7f4ec);
+    return Scaffold(
+      backgroundColor: bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xfff7f4ec),
+        backgroundColor: bg,
+        foregroundColor: p.text,
         surfaceTintColor: Colors.transparent,
         title: const Text('卡牌详情'),
       ),
@@ -56,8 +57,8 @@ class DrawCardScreen extends ConsumerWidget {
           },
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class DrawCardDetails extends ConsumerWidget {

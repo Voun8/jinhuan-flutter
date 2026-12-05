@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
+import '../../core/theme/jinhuan_theme.dart';
 import 'draw_data.dart';
 import 'draw_widgets.dart';
 
@@ -69,42 +70,59 @@ class DrawMarketTab extends ConsumerWidget {
                   onBuy: () => _buy(context, api, offer, null),
                 ),
               for (final level in drawInts(legend['claimable_levels']))
-                Container(
-                  margin: const EdgeInsets.only(top: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xfffff8e8),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xffdfbe78)),
-                  ),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    leading: SizedBox(
-                      width: 42,
-                      height: 60,
-                      child: DrawMiniPackArt(pack: legendPack),
-                    ),
-                    title: Text(
-                      legendPack.name,
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    subtitle: Text('Lv $level 等级奖励'),
-                    trailing: FilledButton.tonal(
-                      onPressed: busy
-                          ? null
-                          : () => mutate(
-                              () => api.claimDrawLegend(level),
-                              success: '已领取到背包',
-                            ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xffa7772f),
-                        foregroundColor: Colors.white,
+                Builder(
+                  builder: (context) {
+                    final p = context.jinhuan;
+                    return Container(
+                      margin: const EdgeInsets.only(top: 10),
+                      decoration: BoxDecoration(
+                        color: p.isDark
+                            ? const Color(0xff241f15)
+                            : const Color(0xfffff8e8),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: p.isDark
+                              ? const Color(0x66dfbe78)
+                              : const Color(0xffdfbe78),
+                        ),
                       ),
-                      child: const Text('免费领取'),
-                    ),
-                  ),
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        leading: SizedBox(
+                          width: 42,
+                          height: 60,
+                          child: DrawMiniPackArt(pack: legendPack),
+                        ),
+                        title: Text(
+                          legendPack.name,
+                          style: TextStyle(
+                            color: p.text,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Lv $level 等级奖励',
+                          style: TextStyle(color: p.text2),
+                        ),
+                        trailing: FilledButton.tonal(
+                          onPressed: busy
+                              ? null
+                              : () => mutate(
+                                  () => api.claimDrawLegend(level),
+                                  success: '已领取到背包',
+                                ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xffa7772f),
+                            foregroundColor: Colors.white,
+                          ),
+                          child: const Text('免费领取'),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               const DrawHeading('集市货架'),
               Wrap(
@@ -179,18 +197,22 @@ class _DrawOffer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    final isDark = p.isDark;
     final guarantee = pack.guarantee;
     return Container(
       margin: const EdgeInsets.only(top: 10),
       decoration: BoxDecoration(
-        color: const Color(0xfffffdf8),
+        color: isDark ? p.surface : const Color(0xfffffdf8),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xffe3d8c3)),
-        boxShadow: const [
+        border: Border.all(
+          color: isDark ? p.line : const Color(0xffe3d8c3),
+        ),
+        boxShadow: [
           BoxShadow(
-            color: Color(0x10221b25),
+            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.06),
             blurRadius: 8,
-            offset: Offset(0, 3),
+            offset: const Offset(0, 3),
           ),
         ],
       ),
@@ -205,15 +227,15 @@ class _DrawOffer extends StatelessWidget {
           pack.name,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Color(0xff221b25),
+          style: TextStyle(
+            color: isDark ? p.text : const Color(0xff221b25),
             fontWeight: FontWeight.w800,
           ),
         ),
         subtitle: Text(
           '${pack.count} 张${guarantee.isEmpty ? '' : ' · 保底 $guarantee+'}',
-          style: const TextStyle(
-            color: Color(0xff726878),
+          style: TextStyle(
+            color: isDark ? p.text2 : const Color(0xff726878),
             fontSize: 12,
             fontWeight: FontWeight.w600,
           ),
@@ -222,10 +244,10 @@ class _DrawOffer extends StatelessWidget {
           onPressed: available && !bought ? onBuy : null,
           style: FilledButton.styleFrom(
             backgroundColor: bought
-                ? const Color(0xffe6e0d4)
+                ? (isDark ? p.surface2 : const Color(0xffe6e0d4))
                 : const Color(0xff2c2440),
             foregroundColor: bought
-                ? const Color(0xff7d7482)
+                ? (isDark ? p.text3 : const Color(0xff7d7482))
                 : const Color(0xffffe6a6),
           ),
           child: Text(bought ? '已购买' : '${pack.price ?? '—'} D 币'),
