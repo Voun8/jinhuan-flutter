@@ -117,9 +117,15 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
           parsed != null &&
           parsed.origin == api.serverOrigin &&
           parsed.path.startsWith('/img/');
-      final headers =
-          !kIsWeb && isSiteImg && cookie != null && cookie.isNotEmpty
-          ? {'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie'}
+      final isBiliCdn =
+          parsed != null &&
+          (parsed.host == 'hdslb.com' || parsed.host.endsWith('.hdslb.com'));
+      final headers = !kIsWeb
+          ? (isSiteImg && cookie != null && cookie.isNotEmpty
+                ? {'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie'}
+                : isBiliCdn
+                ? const {'Referer': 'https://www.bilibili.com/'}
+                : null)
           : null;
       if (!kIsWeb) {
         final ImageProvider baseProvider = CachedNetworkImageProvider(

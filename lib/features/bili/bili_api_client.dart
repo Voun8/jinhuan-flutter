@@ -122,6 +122,22 @@ class BiliInputTarget {
   }
 }
 
+String normalizeBiliImageUrl(String raw, {bool thumbnail = false}) {
+  final s = raw.trim();
+  if (s.isEmpty) return '';
+  final https = s.startsWith('//')
+      ? 'https:$s'
+      : s.startsWith('http://')
+      ? 'https://${s.substring(7)}'
+      : s;
+  if (thumbnail &&
+      !https.contains('@') &&
+      RegExp(r'\.(jpe?g|png)$', caseSensitive: false).hasMatch(https)) {
+    return '$https@960w.webp';
+  }
+  return https;
+}
+
 class BiliMediaItem {
   const BiliMediaItem({
     required this.type,
@@ -137,18 +153,10 @@ class BiliMediaItem {
   final String thumbnail;
   final int? duration;
 
-  String get formattedThumbnail {
-    final raw = thumbnail.trim();
-    if (raw.isEmpty) return '';
-    final https = raw.startsWith('http://')
-        ? 'https://${raw.substring(7)}'
-        : raw;
-    if (!https.contains('@') &&
-        RegExp(r'\.(jpe?g|png|webp)$', caseSensitive: false).hasMatch(https)) {
-      return '$https@480w_270h_1c.webp';
-    }
-    return https;
-  }
+  String get originalThumbnail => normalizeBiliImageUrl(thumbnail);
+
+  String get formattedThumbnail =>
+      normalizeBiliImageUrl(thumbnail, thumbnail: true);
 
   factory BiliMediaItem.fromJson(Map<String, dynamic> json) {
     return BiliMediaItem(
@@ -270,6 +278,26 @@ class BiliJob {
   bool get isCompleted => status == 'completed';
   bool get isFailed => status == 'failed' || status == 'cancelled';
 
+  BiliJob copyWith({String? thumbnail}) => BiliJob(
+    jobId: jobId,
+    mediaType: mediaType,
+    mediaId: mediaId,
+    title: title,
+    thumbnail: thumbnail ?? this.thumbnail,
+    duration: duration,
+    status: status,
+    jobsAhead: jobsAhead,
+    processedBytes: processedBytes,
+    totalBytes: totalBytes,
+    progressPercent: progressPercent,
+    retryCount: retryCount,
+    url: url,
+    expiresAt: expiresAt,
+    error: error,
+    cached: cached,
+    deduplicated: deduplicated,
+  );
+
   /// Returns `true` when the completed job was uploaded to a legacy web-only
   /// host (such as Cloudflare Turnstile-gated `storage.to`) that has no raw
   /// MP4 stream and requires the user to complete verification in a browser.
@@ -336,6 +364,15 @@ class BiliHistoryEntry {
   final String downloaderName;
   final String? downloaderImage;
   final BiliJob job;
+
+  BiliHistoryEntry copyWith({BiliJob? job}) => BiliHistoryEntry(
+    id: id,
+    requestedAt: requestedAt,
+    reusedCache: reusedCache,
+    downloaderName: downloaderName,
+    downloaderImage: downloaderImage,
+    job: job ?? this.job,
+  );
 
   factory BiliHistoryEntry.fromJson(Map<String, dynamic> json) {
     final reqRaw = json['requestedAt']?.toString();
@@ -744,7 +781,74 @@ class JhBiliApiClient {
       '/api/history',
       query: {'scope': scope, 'page': page, 'pageSize': pageSize},
     );
-    return BiliHistoryPage.fromJson(data);
+    final parsed = BiliHistoryPage.fromJson(data);
+    return _hydrateCachedThumbnails(parsed);
+  }
+
+  static const _thumbPrefsPrefix = 'jh_bili_thumb_v1_';
+
+  Future<BiliHistoryPage> _hydrateCachedThumbnails(BiliHistoryPage page) async {
+    final hasEmpty = page.items.any((e) => e.job.thumbnail.trim().isEmpty);
+    if (!hasEmpty) return page;
+    final prefs = await SharedPreferences.getInstance();
+    final updated = page.items.map((entry) {
+      if (entry.job.thumbnail.trim().isNotEmpty) return entry;
+      final key = '$_thumbPrefsPrefix${entry.job.mediaType}:${entry.job.mediaId}';
+      final cached = prefs.getString(key);
+      if (cached != null && cached.isNotEmpty) {
+        return entry.copyWith(job: entry.job.copyWith(thumbnail: cached));
+      }
+      return entry;
+    }).toList();
+    return BiliHistoryPage(
+      scope: page.scope,
+      items: updated,
+      page: page.page,
+      pageSize: page.pageSize,
+      total: page.total,
+      totalPages: page.totalPages,
+    );
+  }
+
+  /// Fetches and caches missing cover URLs for history entries whose `thumbnail`
+  /// was recorded as empty `""` by `jh-bili.cc.cd`.
+  Future<Map<String, String>> fetchMissingThumbnails(
+    Iterable<BiliJob> jobs,
+  ) async {
+    final resolved = <String, String>{};
+    final prefs = await SharedPreferences.getInstance();
+    final seen = <String>{};
+
+    for (final job in jobs) {
+      if (job.thumbnail.trim().isNotEmpty || job.mediaId.trim().isEmpty) {
+        continue;
+      }
+      final mediaKey = '${job.mediaType}:${job.mediaId}';
+      if (!seen.add(mediaKey)) continue;
+
+      final prefsKey = '$_thumbPrefsPrefix$mediaKey';
+      final cached = prefs.getString(prefsKey);
+      if (cached != null && cached.isNotEmpty) {
+        resolved[mediaKey] = cached;
+        continue;
+      }
+
+      try {
+        final lookup = await lookupVideo(type: job.mediaType, id: job.mediaId);
+        final thumb =
+            lookup.singleItem?.thumbnail ??
+            lookup.course?.thumbnail ??
+            (lookup.episodes.isNotEmpty ? lookup.episodes.first.thumbnail : '');
+        final normalized = normalizeBiliImageUrl(thumb);
+        if (normalized.isNotEmpty) {
+          resolved[mediaKey] = normalized;
+          await prefs.setString(prefsKey, normalized);
+        }
+      } catch (_) {
+        // Ignore individual lookup failures gracefully.
+      }
+    }
+    return resolved;
   }
 
   /// Resolves `filebin.net/<bin>/<file>.mp4` (or any redirect wrapper) directly

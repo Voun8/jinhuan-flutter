@@ -13,7 +13,9 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_cached_image.dart';
+import '../../core/widgets/jinhuan_image_viewer.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../data/models/gallery_model.dart';
 import '../../data/repositories/session_repository.dart';
 import '../profile/auth_sheet.dart';
 import 'bili_api_client.dart';
@@ -126,6 +128,7 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
           _watchJob(running);
         }
       }
+      unawaited(_backfillMissingThumbnails(page.items.map((e) => e.job)));
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -154,6 +157,7 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
         _historyData = data;
         _loadingHistory = false;
       });
+      unawaited(_backfillMissingThumbnails(data.items.map((e) => e.job)));
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -161,6 +165,52 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
         _historyError = e.toString();
       });
     }
+  }
+
+  Future<void> _backfillMissingThumbnails(Iterable<BiliJob> jobs) async {
+    final missing = jobs.where((j) => j.thumbnail.trim().isEmpty).toList();
+    if (missing.isEmpty) return;
+    final resolved = await ref
+        .read(jhBiliApiClientProvider)
+        .fetchMissingThumbnails(missing);
+    if (!mounted || resolved.isEmpty) return;
+
+    setState(() {
+      _recentItems = _recentItems.map((entry) {
+        if (entry.job.thumbnail.trim().isNotEmpty) return entry;
+        final found = resolved['${entry.job.mediaType}:${entry.job.mediaId}'];
+        return found != null
+            ? entry.copyWith(job: entry.job.copyWith(thumbnail: found))
+            : entry;
+      }).toList();
+
+      final hist = _historyData;
+      if (hist != null) {
+        _historyData = BiliHistoryPage(
+          scope: hist.scope,
+          items: hist.items.map((entry) {
+            if (entry.job.thumbnail.trim().isNotEmpty) return entry;
+            final found =
+                resolved['${entry.job.mediaType}:${entry.job.mediaId}'];
+            return found != null
+                ? entry.copyWith(job: entry.job.copyWith(thumbnail: found))
+                : entry;
+          }).toList(),
+          page: hist.page,
+          pageSize: hist.pageSize,
+          total: hist.total,
+          totalPages: hist.totalPages,
+        );
+      }
+
+      final active = _activeJob;
+      if (active != null && active.thumbnail.trim().isEmpty) {
+        final found = resolved['${active.mediaType}:${active.mediaId}'];
+        if (found != null) {
+          _activeJob = active.copyWith(thumbnail: found);
+        }
+      }
+    });
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -930,9 +980,10 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
               aspectRatio: 16 / 9,
               child: _BiliCoverThumb(
                 url: item.formattedThumbnail,
-                fallbackUrl: item.thumbnail,
+                fallbackUrl: item.originalThumbnail,
                 duration: item.duration,
                 borderRadius: BorderRadius.zero,
+                enableViewer: true,
               ),
             ),
             Padding(
@@ -1224,8 +1275,9 @@ class _BiliDownloaderScreenState extends ConsumerState<BiliDownloaderScreen> {
                     title: job.title,
                     thumbnail: job.thumbnail,
                   ).formattedThumbnail,
-                  fallbackUrl: job.thumbnail,
+                  fallbackUrl: normalizeBiliImageUrl(job.thumbnail),
                   duration: job.duration,
+                  enableViewer: true,
                 ),
               ),
               const SizedBox(width: 12),
@@ -1611,8 +1663,9 @@ class _BiliHistoryTile extends StatelessWidget {
                     title: job.title,
                     thumbnail: job.thumbnail,
                   ).formattedThumbnail,
-                  fallbackUrl: job.thumbnail,
+                  fallbackUrl: normalizeBiliImageUrl(job.thumbnail),
                   duration: job.duration,
+                  enableViewer: true,
                 ),
               ),
               const SizedBox(width: 12),
@@ -1810,47 +1863,59 @@ class _BiliCoverThumb extends StatelessWidget {
     required this.fallbackUrl,
     this.duration,
     this.borderRadius,
+    this.enableViewer = false,
   });
 
   final String url;
   final String fallbackUrl;
   final int? duration;
   final BorderRadius? borderRadius;
+  final bool enableViewer;
+
+  static const _biliHeaders = {'Referer': 'https://www.bilibili.com/'};
 
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final cleanFallback = fallbackUrl.startsWith('http://')
-        ? 'https://${fallbackUrl.substring(7)}'
-        : fallbackUrl;
+    final cleanPrimary = normalizeBiliImageUrl(url);
+    final cleanFallback = normalizeBiliImageUrl(fallbackUrl);
+    final viewerUrl = cleanFallback.isNotEmpty ? cleanFallback : cleanPrimary;
 
-    return ClipRRect(
+    Widget placeholder() => Center(
+      child: Icon(
+        LucideIcons.film,
+        size: 20,
+        color: _biliPink.withValues(alpha: 0.72),
+      ),
+    );
+
+    final content = ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.circular(10),
       child: Stack(
         fit: StackFit.expand,
         children: [
           ColoredBox(color: p.surface2),
-          if (url.isNotEmpty)
+          if (cleanPrimary.isNotEmpty)
             Image(
-              image: jinhuanCachedProvider(url),
+              image: jinhuanCachedProvider(
+                cleanPrimary,
+                headers: _biliHeaders,
+              ),
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) =>
-                  cleanFallback.isNotEmpty && cleanFallback != url
+                  cleanFallback.isNotEmpty && cleanFallback != cleanPrimary
                   ? Image(
-                      image: jinhuanCachedProvider(cleanFallback),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const Icon(
-                        LucideIcons.film,
-                        size: 20,
-                        color: _biliPink,
+                      image: jinhuanCachedProvider(
+                        cleanFallback,
+                        headers: _biliHeaders,
                       ),
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => placeholder(),
                     )
-                  : const Icon(
-                      LucideIcons.film,
-                      size: 20,
-                      color: _biliPink,
-                    ),
-            ),
+                  : placeholder(),
+            )
+          else
+            placeholder(),
           if (duration != null && duration! > 0)
             Positioned(
               right: 6,
@@ -1876,6 +1941,27 @@ class _BiliCoverThumb extends StatelessWidget {
             ),
         ],
       ),
+    );
+
+    if (!enableViewer || viewerUrl.isEmpty) {
+      return content;
+    }
+
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        showJinhuanImageViewer(
+          context,
+          images: [
+            MemeMediaItem(
+              url: viewerUrl,
+              thumbnail: cleanPrimary.isNotEmpty ? cleanPrimary : viewerUrl,
+              original: viewerUrl,
+            ),
+          ],
+        );
+      },
+      child: content,
     );
   }
 }

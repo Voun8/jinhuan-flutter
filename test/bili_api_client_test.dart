@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/features/bili/bili_api_client.dart';
 import 'package:jinhuan_app/features/bili/bili_stream_proxy.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _MockAdapter implements HttpClientAdapter {
   _MockAdapter(this.handler);
@@ -261,6 +262,64 @@ void main() {
         'bytes 100-199/4096',
       );
       expect(body, fakeData.sublist(100, 200));
+    });
+
+    test('normalizes hdslb cover URLs and backfills empty history thumbnails', () async {
+      SharedPreferences.setMockInitialValues({
+        'jh_bili_session_u1': '__Secure-better-auth.session_token=ok',
+      });
+
+      expect(
+        normalizeBiliImageUrl('http://i0.hdslb.com/bfs/archive/abc.jpg', thumbnail: true),
+        'https://i0.hdslb.com/bfs/archive/abc.jpg@960w.webp',
+      );
+      expect(
+        normalizeBiliImageUrl('//i1.hdslb.com/bfs/archive/abc.jpg'),
+        'https://i1.hdslb.com/bfs/archive/abc.jpg',
+      );
+
+      final dio = Dio();
+      dio.httpClientAdapter = _MockAdapter((options) async {
+        expect(options.path, endsWith('/api/video'));
+        return ResponseBody.fromString(
+          jsonEncode({
+            'mode': 'single',
+            'item': {
+              'type': 'bvid',
+              'id': 'BV1kSkszPER9',
+              'title': '车展实拍',
+              'thumbnail': 'http://i0.hdslb.com/bfs/archive/7a9ab544.jpg',
+              'duration': 60,
+            },
+          }),
+          200,
+          headers: {
+            'content-type': ['application/json'],
+          },
+        );
+      });
+
+      final client = JhBiliApiClient(
+        jinhuanOrigin: 'https://52dmeme.com',
+        jinhuanSessionCookie: 'sid=test',
+        userId: 1,
+        dio: dio,
+      );
+
+      final resolved = await client.fetchMissingThumbnails([
+        const BiliJob(
+          jobId: 'j1',
+          mediaType: 'bvid',
+          mediaId: 'BV1kSkszPER9',
+          title: '车展实拍',
+          thumbnail: '',
+          status: 'completed',
+        ),
+      ]);
+      expect(
+        resolved['bvid:BV1kSkszPER9'],
+        'https://i0.hdslb.com/bfs/archive/7a9ab544.jpg',
+      );
     });
   });
 }

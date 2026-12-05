@@ -289,7 +289,7 @@ class ProfileScreen extends ConsumerWidget {
                         iconBg: const Color(0xFF34C759),
                         title: '检查更新',
                         trailingText:
-                            runtimeInfo?.displayLabel ?? 'v0.2.16 (18)',
+                            runtimeInfo?.displayLabel ?? 'v0.2.17 (19)',
                         onTap: () => runManualUpdateCheck(context, ref),
                       ),
                     ],
