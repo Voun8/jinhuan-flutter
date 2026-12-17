@@ -732,31 +732,39 @@ class _ViewerPhotoPageState extends ConsumerState<_ViewerPhotoPage>
 
     if (candidates.isEmpty || _candidateIndex >= candidates.length) {
       return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onSingleTap,
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                CupertinoIcons.exclamationmark_circle,
-                color: Colors.white70,
-                size: 32,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    CupertinoIcons.exclamationmark_circle,
+                    color: Colors.white70,
+                    size: 32,
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    '图片加载失败',
+                    style: TextStyle(color: Colors.white70, fontSize: 13.5),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              const Text(
-                '图片加载失败',
-                style: TextStyle(color: Colors.white70, fontSize: 13.5),
-              ),
-              const SizedBox(height: 10),
-              TextButton(
+            ),
+            Align(
+              alignment: const Alignment(0, 0.25),
+              child: TextButton(
                 onPressed: () => setState(() {
                   _candidateIndex = 0;
                   _retryEpoch++;
                 }),
                 child: const Text('重试', style: TextStyle(color: Colors.white)),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
@@ -854,16 +862,29 @@ class _ViewerPhotoPageState extends ConsumerState<_ViewerPhotoPage>
                 ),
               );
             }
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    '图片加载失败',
-                    style: TextStyle(color: Colors.white70, fontSize: 13.5),
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.exclamationmark_circle,
+                        color: Colors.white70,
+                        size: 32,
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        '图片加载失败',
+                        style: TextStyle(color: Colors.white70, fontSize: 13.5),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  TextButton(
+                ),
+                Align(
+                  alignment: const Alignment(0, 0.25),
+                  child: TextButton(
                     onPressed: () => setState(() {
                       _candidateIndex = 0;
                       _retryEpoch++;
@@ -873,8 +894,8 @@ class _ViewerPhotoPageState extends ConsumerState<_ViewerPhotoPage>
                       style: TextStyle(color: Colors.white),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             );
         }
       },
@@ -899,7 +920,7 @@ class _ViewerPhotoPageState extends ConsumerState<_ViewerPhotoPage>
     }
 
     return GestureDetector(
-      behavior: HitTestBehavior.translucent,
+      behavior: HitTestBehavior.opaque,
       onTap: widget.blurred ? widget.onRevealBlur : widget.onSingleTap,
       onLongPress: widget.onLongPress,
       child: img,
