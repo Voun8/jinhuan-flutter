@@ -797,7 +797,9 @@ class ChatMessage {
 
   List<MemeMediaItem> get viewableImages {
     if (mediaExpired || deleted) return const [];
-    if (media.isNotEmpty) return media.where((item) => item.hasImage).toList();
+    if (media.isNotEmpty) {
+      return media.where((item) => item.hasViewableMedia).toList();
+    }
     final legacy = MemeMediaItem(
       url: imageUrl?.trim().isNotEmpty == true ? imageUrl : linkedImage,
       width: width,

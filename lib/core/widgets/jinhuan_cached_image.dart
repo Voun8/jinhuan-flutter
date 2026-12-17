@@ -33,7 +33,15 @@ ImageProvider<Object> jinhuanCachedImage(
     cacheManager: cacheManager ?? jinhuanMediaCache,
     cacheKey: cacheKey,
   );
-  if (url.toLowerCase().endsWith('.gif')) {
+  final lowerPath = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+  final isAnimated =
+      lowerPath.endsWith('.gif') ||
+      lowerPath.endsWith('.apng') ||
+      (lowerPath.endsWith('.webp') &&
+          (lowerPath.contains('/heartgif/') ||
+              lowerPath.contains('/touhou/') ||
+              lowerPath.contains('/muscle/')));
+  if (isAnimated) {
     return provider;
   }
   final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();

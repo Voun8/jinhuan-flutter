@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../network/jinhuan_api_client.dart';
 import '../storage/app_preferences.dart';
 import '../storage/sticker_preview_cache.dart';
 import '../theme/jinhuan_theme.dart';
@@ -86,8 +87,9 @@ String jinhuanStickerUrl(
   String name, {
   String? extOverride,
   bool thumb = false,
+  String? serverOrigin,
 }) {
-  final origin = AppPreferencesState.defaultMainServerUrl;
+  final origin = serverOrigin ?? AppPreferencesState.defaultMainServerUrl;
   if (thumb && (pack == 'heartgif' || pack == 'touhou')) {
     return '$origin/stickers/$pack/thumbs/$name.webp';
   }
@@ -292,7 +294,7 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
 
 /// Renders either a Unicode emoji, a Fluent emoji PNG, or a `52dmeme.com`
 /// sticker image (`pack:name`) with automatic format fallback.
-class JinhuanEmojiGlyph extends StatelessWidget {
+class JinhuanEmojiGlyph extends ConsumerWidget {
   const JinhuanEmojiGlyph({
     super.key,
     required this.emojiKey,
@@ -309,20 +311,25 @@ class JinhuanEmojiGlyph extends StatelessWidget {
   final bool pickerPreview;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
+    final dynamicExtMap =
+        extMap ?? ref.watch(emojiCatalogProvider).value?.extMap;
     final colonIdx = emojiKey.indexOf(':');
     if (colonIdx > 0) {
       final pack = emojiKey.substring(0, colonIdx);
       final name = emojiKey.substring(colonIdx + 1);
-      final primaryExt = extMap?[pack] ?? kJinhuanStickerExt[pack] ?? 'png';
+      final primaryExt =
+          dynamicExtMap?[pack] ?? kJinhuanStickerExt[pack] ?? 'png';
       return _FallbackStickerImage(
-        key: ValueKey((pack, name, primaryExt, thumb, pickerPreview)),
+        key: ValueKey((pack, name, primaryExt, thumb, pickerPreview, origin)),
         pack: pack,
         name: name,
         primaryExt: primaryExt,
         size: size,
         thumb: thumb,
         pickerPreview: pickerPreview,
+        serverOrigin: origin,
       );
     }
 
@@ -331,7 +338,7 @@ class JinhuanEmojiGlyph extends StatelessWidget {
       return Image(
         image: _emojiImage(
           context,
-          '${AppPreferencesState.defaultMainServerUrl}/emoji/$fluentName.png',
+          '$origin/emoji/$fluentName.png',
           size,
           pickerPreview: pickerPreview,
         ),
@@ -376,6 +383,7 @@ class _FallbackStickerImage extends StatefulWidget {
     required this.size,
     required this.thumb,
     required this.pickerPreview,
+    required this.serverOrigin,
   });
 
   final String pack;
@@ -384,6 +392,7 @@ class _FallbackStickerImage extends StatefulWidget {
   final double size;
   final bool thumb;
   final bool pickerPreview;
+  final String serverOrigin;
 
   @override
   State<_FallbackStickerImage> createState() => _FallbackStickerImageState();
@@ -406,18 +415,30 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
       'png',
       'webp',
       'gif',
+      'jpg',
     ].where((e) => e != widget.primaryExt).toList();
     return [
       if (widget.thumb &&
           (widget.pack == 'heartgif' || widget.pack == 'touhou'))
-        jinhuanStickerUrl(widget.pack, widget.name, thumb: true),
+        jinhuanStickerUrl(
+          widget.pack,
+          widget.name,
+          thumb: true,
+          serverOrigin: widget.serverOrigin,
+        ),
       jinhuanStickerUrl(
         widget.pack,
         widget.name,
         extOverride: widget.primaryExt,
+        serverOrigin: widget.serverOrigin,
       ),
       for (final ext in alts)
-        jinhuanStickerUrl(widget.pack, widget.name, extOverride: ext),
+        jinhuanStickerUrl(
+          widget.pack,
+          widget.name,
+          extOverride: ext,
+          serverOrigin: widget.serverOrigin,
+        ),
     ];
   }
 
@@ -451,7 +472,9 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
             _workingFallbacks.remove(_workingFallbacks.keys.first);
           }
           _workingFallbacks[_fallbackKey] = url;
-          if (widget.pickerPreview && !kIsWeb) {
+          // Always persist resolved fallback extension to disk cache so chat
+          // stickers never re-probe after app restart.
+          if (!kIsWeb) {
             unawaited(stickerPreviewCache.rememberFallback(_urls.first, url));
           }
         }
@@ -491,7 +514,7 @@ class JinhuanReplyText extends StatefulWidget {
   State<JinhuanReplyText> createState() => _JinhuanReplyTextState();
 }
 
-const _stickerToken = r'\[([a-z]+):([a-z0-9_]+)\]';
+const _stickerToken = r'\[([a-z0-9_-]+):([a-z0-9_.-]+)\]';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
 final _stickerPattern = RegExp(_stickerToken);
 

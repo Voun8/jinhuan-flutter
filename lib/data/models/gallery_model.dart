@@ -50,9 +50,14 @@ class MemeMediaItem {
   final int height;
   final String? artworkKey;
 
+  bool get isVideo =>
+      kind == 'v' && (videoUrl?.trim().isNotEmpty == true);
+
   bool get hasImage =>
       kind != 'f' &&
       (url?.trim().isNotEmpty == true || thumbnail?.trim().isNotEmpty == true);
+
+  bool get hasViewableMedia => hasImage || isVideo;
 
   MemeMediaItem copyWith({
     String? url,

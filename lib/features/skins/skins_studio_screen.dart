@@ -4,8 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/bubble_skin_box.dart';
-import '../../core/widgets/fancy_name_text.dart';
-import '../../core/widgets/jinhuan_avatar.dart';
+import '../chat/chat_message_skin.dart';
 import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/user_model.dart';
@@ -499,7 +498,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   }
 }
 
-class _LiveChatPreviewCard extends StatelessWidget {
+class _LiveChatPreviewCard extends ConsumerWidget {
   const _LiveChatPreviewCard({
     required this.user,
     required this.previewDark,
@@ -509,10 +508,14 @@ class _LiveChatPreviewCard extends StatelessWidget {
   final bool previewDark;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final previewTheme =
         previewDark ? JinhuanTheme.deepForest : JinhuanTheme.warmPaper;
     final skinMeta = BubbleSkinCatalog.resolve(user.deco.bubbleSkin);
+    final liveSkin = ChatMessageSkin.resolve(ref, user);
+    final equippedLabel = user.deco.communityBubble?.isNotEmpty == true
+        ? '社区装扮 · ${user.deco.communityBubble}'
+        : '当前装备 · ${skinMeta.displayName}';
 
     return Theme(
       data: previewTheme,
@@ -532,7 +535,7 @@ class _LiveChatPreviewCard extends StatelessWidget {
                 Row(
                   children: [
                     Text(
-                      '当前装备 · ${skinMeta.displayName}',
+                      equippedLabel,
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -541,7 +544,9 @@ class _LiveChatPreviewCard extends StatelessWidget {
                     ),
                     const Spacer(),
                     Text(
-                      skinMeta.category,
+                      user.deco.communityBubble?.isNotEmpty == true
+                          ? '远程自适应'
+                          : skinMeta.category,
                       style: TextStyle(fontSize: 11.5, color: sp.text3),
                     ),
                   ],
@@ -555,24 +560,13 @@ class _LiveChatPreviewCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          FancyNameText(
-                            name: user.displayName,
-                            title: user.deco.title.isEmpty
-                                ? null
-                                : user.deco.title,
-                            fancyName: user.deco.fancyName,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: sp.text,
-                            ),
-                          ),
+                          liveSkin.identity(stageCtx, user),
                           const SizedBox(height: 5),
-                          BubbleSkinBox(
-                            skinId: user.deco.bubbleSkin,
-                            isMe: true,
+                          liveSkin.messageBubble(
+                            mine: true,
+                            width: 240,
                             child: const Text(
-                              '这套气泡皮肤在群聊里超好看！',
+                              '这套气泡装扮已直接按远程样式实时渲染！',
                               style: TextStyle(fontSize: 14, height: 1.4),
                             ),
                           ),
@@ -580,12 +574,7 @@ class _LiveChatPreviewCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    JinhuanAvatar(
-                      name: user.displayName,
-                      imageUrl: user.avatar,
-                      size: 36,
-                      tier: user.deco.badgeTier,
-                    ),
+                    liveSkin.avatar(user, showBotBadge: false),
                   ],
                 ),
               ],

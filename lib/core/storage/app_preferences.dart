@@ -36,6 +36,8 @@ class AppPreferencesState {
     this.userBio = '',
     this.equippedAccessories = const [],
     this.galleryContentMode = GalleryContentMode.hide,
+    this.cachedUserJson,
+    this.guestBrowsing = false,
     this.loaded = false,
   });
 
@@ -54,6 +56,8 @@ class AppPreferencesState {
   final String userBio;
   final List<String> equippedAccessories;
   final GalleryContentMode galleryContentMode;
+  final String? cachedUserJson;
+  final bool guestBrowsing;
   final bool loaded;
 
   bool get isDemoMode => false;
@@ -73,6 +77,9 @@ class AppPreferencesState {
     String? userBio,
     List<String>? equippedAccessories,
     GalleryContentMode? galleryContentMode,
+    String? cachedUserJson,
+    bool clearCachedUserJson = false,
+    bool? guestBrowsing,
     bool? loaded,
   }) {
     return AppPreferencesState(
@@ -91,6 +98,10 @@ class AppPreferencesState {
       userBio: userBio ?? this.userBio,
       equippedAccessories: equippedAccessories ?? this.equippedAccessories,
       galleryContentMode: galleryContentMode ?? this.galleryContentMode,
+      cachedUserJson: clearCachedUserJson
+          ? null
+          : (cachedUserJson ?? this.cachedUserJson),
+      guestBrowsing: guestBrowsing ?? this.guestBrowsing,
       loaded: loaded ?? this.loaded,
     );
   }
@@ -105,9 +116,41 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
   static const _kUserBio = 'jh_user_bio';
   static const _kEquippedAccessories = 'jh_equipped_accessories';
   static const _kGalleryContentMode = 'jh_gallery_content_mode';
+  static const _kCachedUserJson = 'jh_cached_user_json';
+  static const _kGuestBrowsing = 'jh_guest_browsing';
+
+  AppPreferencesState _readFromPrefs(SharedPreferences prefs) {
+    return AppPreferencesState(
+      connectionMode: ConnectionMode.live,
+      mainServerUrl: AppPreferencesState.defaultMainServerUrl,
+      guessServerUrl: AppPreferencesState.defaultGuessServerUrl,
+      sessionCookie: prefs.getString(_kSessionCookie),
+      guessSessionCookie: prefs.getString(_kGuessSessionCookie),
+      equippedSkinId: prefs.getString(_kEquippedSkinId) ?? 'default',
+      customTitle: prefs.getString(_kCustomTitle) ?? '',
+      fancyNameEnabled: prefs.getBool(_kFancyNameEnabled) ?? false,
+      userBio: prefs.getString(_kUserBio) ?? '',
+      equippedAccessories:
+          prefs.getStringList(_kEquippedAccessories) ?? const [],
+      galleryContentMode:
+          GalleryContentMode.values
+              .where(
+                (mode) => mode.name == prefs.getString(_kGalleryContentMode),
+              )
+              .firstOrNull ??
+          GalleryContentMode.hide,
+      cachedUserJson: prefs.getString(_kCachedUserJson),
+      guestBrowsing: prefs.getBool(_kGuestBrowsing) ?? false,
+      loaded: true,
+    );
+  }
 
   @override
   AppPreferencesState build() {
+    final preloaded = ref.watch(preloadedPrefsProvider);
+    if (preloaded != null) {
+      return _readFromPrefs(preloaded);
+    }
     Future<void>.microtask(hydrate);
     return const AppPreferencesState();
   }
@@ -116,31 +159,29 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
-      state = state.copyWith(
-        connectionMode: ConnectionMode.live,
-        mainServerUrl: AppPreferencesState.defaultMainServerUrl,
-        guessServerUrl: AppPreferencesState.defaultGuessServerUrl,
-        sessionCookie: prefs.getString(_kSessionCookie),
-        guessSessionCookie: prefs.getString(_kGuessSessionCookie),
-        equippedSkinId: prefs.getString(_kEquippedSkinId) ?? 'default',
-        customTitle: prefs.getString(_kCustomTitle) ?? '',
-        fancyNameEnabled: prefs.getBool(_kFancyNameEnabled) ?? false,
-        userBio: prefs.getString(_kUserBio) ?? '',
-        equippedAccessories:
-            prefs.getStringList(_kEquippedAccessories) ?? const [],
-        galleryContentMode:
-            GalleryContentMode.values
-                .where(
-                  (mode) => mode.name == prefs.getString(_kGalleryContentMode),
-                )
-                .firstOrNull ??
-            GalleryContentMode.hide,
-        loaded: true,
-      );
+      state = _readFromPrefs(prefs);
     } catch (_) {
       if (!ref.mounted) return;
       state = state.copyWith(loaded: true);
     }
+  }
+
+  Future<void> setCachedUserJson(String? jsonText) async {
+    if (jsonText == null || jsonText.trim().isEmpty) {
+      state = state.copyWith(clearCachedUserJson: true);
+      final prefs = await _safePrefs();
+      await prefs?.remove(_kCachedUserJson);
+      return;
+    }
+    state = state.copyWith(cachedUserJson: jsonText);
+    final prefs = await _safePrefs();
+    await prefs?.setString(_kCachedUserJson, jsonText);
+  }
+
+  Future<void> setGuestBrowsing(bool enabled) async {
+    state = state.copyWith(guestBrowsing: enabled);
+    final prefs = await _safePrefs();
+    await prefs?.setBool(_kGuestBrowsing, enabled);
   }
 
   Future<void> setSessionCookie(String? cookie) async {
@@ -173,10 +214,12 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     state = state.copyWith(
       clearSessionCookie: true,
       clearGuessSessionCookie: true,
+      clearCachedUserJson: true,
     );
     final prefs = await _safePrefs();
     await prefs?.remove(_kSessionCookie);
     await prefs?.remove(_kGuessSessionCookie);
+    await prefs?.remove(_kCachedUserJson);
   }
 
   Future<void> setEquippedSkinId(String skinId) async {
@@ -226,6 +269,8 @@ class AppPreferencesNotifier extends Notifier<AppPreferencesState> {
     }
   }
 }
+
+final preloadedPrefsProvider = Provider<SharedPreferences?>((ref) => null);
 
 final appPreferencesProvider =
     NotifierProvider<AppPreferencesNotifier, AppPreferencesState>(

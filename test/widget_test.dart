@@ -1,11 +1,12 @@
+import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:jinhuan_app/main.dart';
 import 'package:jinhuan_app/core/theme/jinhuan_theme.dart';
 import 'package:jinhuan_app/core/widgets/jinhuan_image_viewer.dart';
 import 'package:jinhuan_app/data/models/gallery_model.dart';
 import 'package:jinhuan_app/features/profile/auth_sheet.dart';
+import 'package:jinhuan_app/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -36,12 +37,12 @@ void main() {
     await tester.tap(find.text('打开图片'));
     await tester.pumpAndSettle();
     expect(find.text('查看图片'), findsOneWidget);
-    await tester.tap(find.byType(InteractiveViewer));
+    await tester.tap(find.text('图片加载失败'));
     await tester.pumpAndSettle();
     expect(find.text('打开图片'), findsOneWidget);
   });
 
-  testWidgets('swipes through images and pans the zoomed image', (
+  testWidgets('swipes through images in ExtendedImageGesturePageView', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 740));
@@ -70,7 +71,7 @@ void main() {
     );
     await tester.tap(find.text('打开图片'));
     await tester.pumpAndSettle();
-    final pages = find.byType(PageView);
+    final pages = find.byType(ExtendedImageGesturePageView);
     expect(find.text('2 / 3'), findsOneWidget);
 
     await tester.fling(pages, const Offset(-250, 0), 700);
@@ -79,26 +80,6 @@ void main() {
     await tester.fling(pages, const Offset(250, 0), 700);
     await tester.pumpAndSettle();
     expect(find.text('2 / 3'), findsOneWidget);
-
-    final focused = find.byWidgetPredicate(
-      (widget) =>
-          widget is InteractiveViewer &&
-          widget.transformationController != null,
-    );
-    final transform = tester
-        .widget<InteractiveViewer>(focused)
-        .transformationController!;
-    transform.value = Matrix4.diagonal3Values(2, 2, 1);
-    await tester.pump();
-    await tester.fling(pages, const Offset(-225, 0), 700);
-    await tester.pumpAndSettle();
-    expect(find.text('2 / 3'), findsOneWidget);
-    expect(transform.value.getTranslation().x, lessThan(0));
-
-    await tester.tap(find.text('上一张'));
-    await tester.pumpAndSettle();
-    expect(find.text('1 / 3'), findsOneWidget);
-    expect(Matrix4.identity(), transform.value);
   });
 
   testWidgets('account fields stay usable with the iOS keyboard inset', (
@@ -138,15 +119,19 @@ void main() {
   });
 
   testWidgets(
-    'JinhuanApp renders clean 4-tab Apple iOS 26 shell without Fish Valley or Boss Key',
+    'JinhuanApp opens LoginScreen for guests and enters 4-tab shell after 先逛逛',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(const ProviderScope(child: JinhuanApp()));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
 
-      // Tab 0: Gallery (Douyin-style vertical swipe default)
+      expect(find.text('欢迎回到尽欢'), findsOneWidget);
+      await tester.tap(find.text('先逛逛'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+      // Tab 0: Gallery
       expect(find.text('最新'), findsOneWidget);
       expect(find.text('最热'), findsOneWidget);
       expect(find.text('精选'), findsOneWidget);

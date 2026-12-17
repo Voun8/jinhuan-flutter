@@ -2308,24 +2308,34 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     );
   }
 
+  bool _isMediaHeroVisible(String tag) =>
+      JinhuanMediaHero.isVisibleInViewport(context, tag);
+
   void _openMessageImage(ChatMessage message, int index, bool history) {
     final messages = history
         ? _historyMessages ?? const <ChatMessage>[]
         : ref.read(chatProvider).messagesForGroup(widget.groupId);
     final images = <MemeMediaItem>[];
+    final heroTags = <String?>[];
     int? selected;
     for (final item in messages) {
       final media = item.viewableImages;
       if (item.id == message.id && index < media.length) {
         selected = images.length + index;
       }
-      images.addAll(media);
+      for (var i = 0; i < media.length; i++) {
+        images.add(media[i]);
+        heroTags.add(history ? null : 'chat-media:${item.id}:$i');
+      }
     }
+    final useFallback = selected == null;
     showJinhuanImageViewer(
       context,
-      images: selected == null ? message.viewableImages : images,
+      images: useFallback ? message.viewableImages : images,
       initialIndex: selected ?? index,
       respectBlur: true,
+      heroTags: useFallback ? null : heroTags,
+      isHeroVisible: useFallback ? null : _isMediaHeroVisible,
     );
   }
 
@@ -3241,6 +3251,7 @@ class _GroupMessageTile extends ConsumerWidget {
               key: ValueKey((message.id, index, image.url, image.thumbnail)),
               image: image,
               width: 594 * reading.mediaSize.scale,
+              heroTag: 'chat-media:${message.id}:$index',
               onOpen: () => onOpenImage(index),
               onLongPress: onOpenActions,
             ),
@@ -3504,12 +3515,14 @@ class _ChatImage extends StatefulWidget {
     super.key,
     required this.image,
     required this.width,
+    this.heroTag,
     required this.onOpen,
     required this.onLongPress,
   });
 
   final MemeMediaItem image;
   final double width;
+  final String? heroTag;
   final VoidCallback onOpen;
   final VoidCallback onLongPress;
 
@@ -3545,12 +3558,41 @@ class _ChatImageState extends State<_ChatImage> {
                     sigmaX: 18,
                     sigmaY: 18,
                   ),
-                  child: JinhuanMediaImage(
-                    sources: [image.thumbnail, image.url],
-                    decodeWidth: widget.width,
-                    allowHtml: !blurred,
-                  ),
+                  child: widget.heroTag != null
+                      ? JinhuanMediaHero(
+                          tag: widget.heroTag!,
+                          child: JinhuanMediaImage(
+                            sources: [image.thumbnail, image.url],
+                            decodeWidth: widget.width,
+                            allowHtml: !blurred,
+                          ),
+                        )
+                      : JinhuanMediaImage(
+                          sources: [image.thumbnail, image.url],
+                          decodeWidth: widget.width,
+                          allowHtml: !blurred,
+                        ),
                 ),
+                if (!blurred && image.isVideo)
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.6),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.play_fill,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                  ),
                 if (blurred)
                   const Center(
                     child: Text('点击显示', style: TextStyle(color: Colors.white)),

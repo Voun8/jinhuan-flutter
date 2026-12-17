@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
@@ -67,16 +69,61 @@ class SessionState {
 class SessionNotifier extends Notifier<SessionState> {
   String? _lastLoadedCookie;
 
+  JinhuanUser? _decodeCachedUser(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final user = JinhuanUser.fromJson(decoded);
+        if (user.id > 0) return user;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  void _cacheUserSnapshot(JinhuanUser user) {
+    try {
+      final encoded = jsonEncode({
+        'id': user.id,
+        'username': user.username,
+        'name': user.name,
+        'avatar': user.avatar,
+        'trust_level': user.trustLevel,
+        'is_admin': user.isAdmin,
+        'coins': user.coins,
+        'bio': user.bio,
+        'fancy': user.deco.fancyName,
+        'deco': user.deco.toJson(),
+      });
+      ref.read(appPreferencesProvider.notifier).setCachedUserJson(encoded);
+    } catch (_) {}
+  }
+
   @override
   SessionState build() {
     final auth = ref.watch(
       appPreferencesProvider.select(
-        (prefs) => (loaded: prefs.loaded, cookie: prefs.sessionCookie ?? ''),
+        (prefs) => (
+          loaded: prefs.loaded,
+          cookie: prefs.sessionCookie ?? '',
+          cachedUserJson: prefs.cachedUserJson,
+        ),
       ),
     );
     if (auth.loaded && _lastLoadedCookie != auth.cookie) {
       _lastLoadedCookie = auth.cookie;
       Future<void>.microtask(refreshSession);
+    }
+    final cachedUser = auth.cookie.isNotEmpty
+        ? _decodeCachedUser(auth.cachedUserJson)
+        : null;
+    if (cachedUser != null) {
+      return SessionState(
+        currentUser: cachedUser,
+        isLoggedIn: true,
+        isBusy: false,
+        isHydrated: true,
+      );
     }
     return const SessionState(
       currentUser: SessionState.guestUser,
@@ -86,21 +133,23 @@ class SessionNotifier extends Notifier<SessionState> {
     );
   }
 
-  /// Refreshes auth config, current `/api/me`, real `/api/farm/wallet` D币
-  /// balance, and community skins directly from `https://52dmeme.com`.
+  /// Refreshes `/api/me` first so logged-in UI settles immediately, then fetches
+  /// auth config, wallet balance, full profile, and community skins concurrently.
   Future<void> refreshSession() async {
-    state = state.copyWith(isBusy: true, clearError: true);
+    final silent = state.isLoggedIn;
+    if (!silent) {
+      state = state.copyWith(isBusy: true, clearError: true);
+    }
     try {
       final api = ref.read(jinhuanApiClientProvider);
-      AuthConfig config = state.authConfig;
-      try {
-        config = await api.getAuthConfig();
-      } catch (_) {}
-
+      final configFuture = api.getAuthConfig().catchError((_) => state.authConfig);
       final me = await api.getMe();
       if (!ref.mounted) return;
 
       if (me == null) {
+        final config = await configFuture;
+        if (!ref.mounted) return;
+        await ref.read(appPreferencesProvider.notifier).setCachedUserJson(null);
         state = state.copyWith(
           currentUser: SessionState.guestUser,
           isLoggedIn: false,
@@ -112,32 +161,40 @@ class SessionNotifier extends Notifier<SessionState> {
         return;
       }
 
-      // Fetch real D币 balance from `/api/farm/wallet` and full stats from `/api/users/:username`.
-      int realCoins = me.coins;
-      try {
-        realCoins = await api.getWalletBalance();
-      } catch (_) {}
+      // Immediately publish authenticated state so startup never stalls on secondary calls.
+      _cacheUserSnapshot(me);
+      state = state.copyWith(
+        currentUser: me,
+        isLoggedIn: true,
+        isBusy: false,
+        isHydrated: true,
+        clearError: true,
+      );
+
+      final results = await Future.wait<Object?>([
+        configFuture,
+        api.getWalletBalance().catchError((_) => me.coins),
+        api.getUserProfile(me.username).catchError((_) => null),
+        api.getCommunitySkins().catchError((_) => state.skinsCatalog),
+      ]);
+      if (!ref.mounted) return;
+
+      final config = results[0] as AuthConfig;
+      final realCoins = results[1] as int;
+      final full = results[2] as JinhuanUser?;
+      final skins = results[3] as List<CommunitySkinItem>;
 
       JinhuanUser enriched = me;
-      try {
-        final full = await api.getUserProfile(me.username);
-        if (full != null) {
-          enriched = me.copyWith(
-            postsCount: full.postsCount,
-            repliesCount: full.repliesCount,
-            commentsCount: full.commentsCount,
-            bio: full.bio.isNotEmpty ? full.bio : me.bio,
-          );
-        }
-      } catch (_) {}
-
-      List<CommunitySkinItem> skins = state.skinsCatalog;
-      try {
-        skins = await api.getCommunitySkins();
-      } catch (_) {}
-
-      if (!ref.mounted) return;
+      if (full != null) {
+        enriched = me.copyWith(
+          postsCount: full.postsCount,
+          repliesCount: full.repliesCount,
+          commentsCount: full.commentsCount,
+          bio: full.bio.isNotEmpty ? full.bio : me.bio,
+        );
+      }
       final fullUser = enriched.copyWith(coins: realCoins);
+      _cacheUserSnapshot(fullUser);
       state = state.copyWith(
         currentUser: fullUser,
         isLoggedIn: true,
