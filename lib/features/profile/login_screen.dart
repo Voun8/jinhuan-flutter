@@ -234,12 +234,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: p.danger.withValues(alpha: 0.12),
+                        color: p.err.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
                         _inlineError!,
-                        style: TextStyle(fontSize: 13, color: p.danger),
+                        style: TextStyle(fontSize: 13, color: p.err),
                       ),
                     ),
                     const SizedBox(height: 14),

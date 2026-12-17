@@ -125,11 +125,13 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(const ProviderScope(child: JinhuanApp()));
-      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('欢迎回到尽欢'), findsOneWidget);
       await tester.tap(find.text('先逛逛'));
-      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 300));
 
       // Tab 0: Gallery
       expect(find.text('最新'), findsOneWidget);

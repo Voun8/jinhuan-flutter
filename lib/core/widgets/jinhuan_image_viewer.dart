@@ -295,6 +295,8 @@ Future<void> showJinhuanImageViewer(
   required List<MemeMediaItem> images,
   int initialIndex = 0,
   bool respectBlur = false,
+  bool allowOriginal = true,
+  Future<List<MemeMediaItem>> Function()? loadMore,
   List<String?>? heroTags,
   bool Function(String tag)? isHeroVisible,
 }) {
@@ -311,6 +313,8 @@ Future<void> showJinhuanImageViewer(
         images: images,
         initialIndex: safeInitial,
         respectBlur: respectBlur,
+        allowOriginal: allowOriginal,
+        loadMore: loadMore,
         heroTags: heroTags,
         isHeroVisible: isHeroVisible,
       ),
@@ -326,6 +330,8 @@ class _JinhuanMediaViewer extends ConsumerStatefulWidget {
     required this.images,
     required this.initialIndex,
     required this.respectBlur,
+    this.allowOriginal = true,
+    this.loadMore,
     this.heroTags,
     this.isHeroVisible,
   });
@@ -333,6 +339,8 @@ class _JinhuanMediaViewer extends ConsumerStatefulWidget {
   final List<MemeMediaItem> images;
   final int initialIndex;
   final bool respectBlur;
+  final bool allowOriginal;
+  final Future<List<MemeMediaItem>> Function()? loadMore;
   final List<String?>? heroTags;
   final bool Function(String tag)? isHeroVisible;
 
@@ -344,6 +352,7 @@ class _JinhuanMediaViewer extends ConsumerStatefulWidget {
 class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
   final _slidePageKey = GlobalKey<ExtendedImageSlidePageState>();
   late final ExtendedPageController _pageController;
+  late List<MemeMediaItem> _images;
   late int _index;
   bool _showOriginal = false;
   bool _showChrome = true;
@@ -354,8 +363,16 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
   @override
   void initState() {
     super.initState();
+    _images = List<MemeMediaItem>.of(widget.images);
     _index = widget.initialIndex;
     _pageController = ExtendedPageController(initialPage: _index);
+    final loader = widget.loadMore;
+    if (loader != null) {
+      loader().then((more) {
+        if (!mounted || more.length <= _images.length) return;
+        setState(() => _images = List<MemeMediaItem>.of(more));
+      }).catchError((_) {});
+    }
   }
 
   @override
@@ -390,14 +407,15 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
   }
 
   bool _canShowOriginal(int i) {
-    final item = widget.images[i];
+    if (!widget.allowOriginal) return false;
+    final item = _images[i];
     final orig = item.original?.trim() ?? '';
     return orig.isNotEmpty && orig != (item.url?.trim() ?? '');
   }
 
   Future<void> _saveCurrentImage() async {
     if (_saving || kIsWeb) return;
-    final item = widget.images[_index];
+    final item = _images[_index];
     if (item.isVideo) {
       JinhuanToast.show(context, '视频暂不支持直接保存，可点击浏览器打开');
       return;
@@ -448,7 +466,7 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
   }
 
   Future<void> _openInBrowser() async {
-    final item = widget.images[_index];
+    final item = _images[_index];
     final api = ref.read(jinhuanApiClientProvider);
     final raw = item.isVideo
         ? item.videoUrl
@@ -462,7 +480,7 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.images[_index];
+    final item = _images[_index];
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
@@ -492,7 +510,7 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
           children: [
             ExtendedImageGesturePageView.builder(
               controller: _pageController,
-              itemCount: widget.images.length,
+              itemCount: _images.length,
               onPageChanged: (i) {
                 setState(() {
                   _index = i;
@@ -500,7 +518,7 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
                 });
               },
               itemBuilder: (context, i) {
-                final media = widget.images[i];
+                final media = _images[i];
                 final blurred =
                     widget.respectBlur &&
                     media.blurred &&
@@ -510,17 +528,17 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
 
                 Widget pageChild;
                 if (media.isVideo) {
-                  pageChild = ExtendedImageSlidePageHandler(
+                  final videoSlide = ExtendedImageSlidePageHandler(
                     child: _ViewerVideoPage(
                       media: media,
                       active: i == _index,
                       onTapChrome: () =>
                           setState(() => _showChrome = !_showChrome),
                     ),
-                    heroBuilderForSlidingPage: useHero
-                        ? (widget) => Hero(tag: tag, child: widget)
-                        : null,
                   );
+                  pageChild = useHero
+                      ? Hero(tag: tag, child: videoSlide)
+                      : videoSlide;
                 } else {
                   pageChild = _ViewerPhotoPage(
                     media: media,
@@ -551,8 +569,8 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
                     children: [
                       _GlassPill(
                         child: Text(
-                          widget.images.length > 1
-                              ? '${_index + 1} / ${widget.images.length}'
+                          _images.length > 1
+                              ? '${_index + 1} / ${_images.length}'
                               : '查看图片',
                           style: const TextStyle(
                             color: Colors.white,

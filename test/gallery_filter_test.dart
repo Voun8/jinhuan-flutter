@@ -1,3 +1,4 @@
+import 'package:extended_image/extended_image.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -250,7 +251,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
       expect(find.text('查看图片'), findsOneWidget);
-      await tester.tap(find.byType(InteractiveViewer));
+      await tester.tap(find.byType(ExtendedImageGesturePageView));
       await tester.pumpAndSettle();
       expect(find.text('打开的大图'), findsOneWidget);
       expect(find.byType(GalleryUnseenDot), findsNothing);
