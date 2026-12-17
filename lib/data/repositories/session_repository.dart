@@ -106,7 +106,6 @@ class SessionNotifier extends Notifier<SessionState> {
         (prefs) => (
           loaded: prefs.loaded,
           cookie: prefs.sessionCookie ?? '',
-          cachedUserJson: prefs.cachedUserJson,
         ),
       ),
     );
@@ -115,7 +114,7 @@ class SessionNotifier extends Notifier<SessionState> {
       Future<void>.microtask(refreshSession);
     }
     final cachedUser = auth.cookie.isNotEmpty
-        ? _decodeCachedUser(auth.cachedUserJson)
+        ? _decodeCachedUser(ref.read(appPreferencesProvider).cachedUserJson)
         : null;
     if (cachedUser != null) {
       return SessionState(
@@ -193,7 +192,11 @@ class SessionNotifier extends Notifier<SessionState> {
           bio: full.bio.isNotEmpty ? full.bio : me.bio,
         );
       }
-      final fullUser = enriched.copyWith(coins: realCoins);
+      final latest = state.currentUser;
+      final fullUser = enriched.copyWith(
+        coins: realCoins,
+        deco: latest.id == me.id ? latest.deco : enriched.deco,
+      );
       _cacheUserSnapshot(fullUser);
       state = state.copyWith(
         currentUser: fullUser,

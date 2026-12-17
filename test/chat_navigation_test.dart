@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1092,13 +1093,13 @@ void main() {
     await tester.tap(first);
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(-300, 0));
+    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(-300, 0));
     await tester.pumpAndSettle();
     expect(find.text('2 / 2'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(300, 0));
+    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(300, 0));
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.tapAt(tester.getCenter(find.byType(PageView)));
+    await tester.tapAt(tester.getCenter(find.byType(ExtendedImageGesturePageView)));
     await tester.pumpAndSettle();
     expect(first.hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
