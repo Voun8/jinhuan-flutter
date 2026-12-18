@@ -1,0 +1,1374 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+import '../../core/network/jinhuan_api_client.dart';
+import '../../core/network/jinhuan_api_modules_ext.dart';
+import '../../core/theme/jinhuan_colors.dart';
+import '../../core/theme/jinhuan_theme.dart';
+import '../../core/widgets/jinhuan_image_viewer.dart';
+import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../data/models/autumn_model.dart';
+import '../../data/repositories/session_repository.dart';
+import '../bottles/bottle_widgets.dart';
+import 'autumn_controller.dart';
+import 'autumn_leap_screen.dart';
+
+/// 死如秋叶主页面（纯原生实现，路由 `/autumn`）。
+///
+/// 无 `autumn_access` 或服务端返回 403 时展示访问门槛说明页；
+/// 有权限时呈现「好久不见」（缅怀墙、点亮想念与 D 币送礼）、「跃进」（经验/资源帖）与「标签图片」（关联图集）。
+class AutumnScreen extends ConsumerStatefulWidget {
+  const AutumnScreen({super.key});
+
+  @override
+  ConsumerState<AutumnScreen> createState() => _AutumnScreenState();
+}
+
+class _AutumnScreenState extends ConsumerState<AutumnScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  final Set<int> _revealedTaggedIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(() {
+      if (_tabController.indexIsChanging) return;
+      final notifier = ref.read(autumnProvider.notifier);
+      if (_tabController.index == 1) {
+        notifier.ensureLeapLoaded();
+      } else if (_tabController.index == 2) {
+        notifier.ensureTaggedLoaded();
+      }
+    });
+    Future<void>.microtask(() {
+      final user = ref.read(sessionProvider).currentUser;
+      // 即使本地缓存暂未同步 autumnAccess，也以服务端 `/api/autumn/home` 为准实时探测一次。
+      if (user.id > 0) {
+        ref.read(autumnProvider.notifier).loadHome();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openPersonSheet(
+    AutumnMissPerson person,
+    List<AutumnGiftOption> gifts,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return Consumer(
+          builder: (ctx, sheetRef, _) {
+            final p = ctx.jinhuan;
+            final wall = sheetRef.watch(autumnProvider).missWall;
+            final current = wall?.people.firstWhere(
+              (e) => e.id == person.id,
+              orElse: () => person,
+            ) ?? person;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      BottleAvatar(
+                        avatarUrl: current.avatar,
+                        fallbackText: current.name,
+                        size: 56,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              current.name,
+                              style: Theme.of(ctx).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${current.joined} 来到尽欢 · 一起热闹过 ${current.days} 天',
+                              style: TextStyle(fontSize: 12, color: p.text2),
+                            ),
+                            Text(
+                              '已被想念 ${current.misses} 次',
+                              style: TextStyle(fontSize: 12, color: p.primary),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: p.surface2,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '“${current.words}”',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontStyle: FontStyle.italic,
+                        color: p.text,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final g in gifts)
+                        if ((current.gifts[g.key] ?? 0) > 0)
+                          JinhuanTagChip(
+                            label: '${g.glyph} ${g.name} ×${current.gifts[g.key]}',
+                            compact: true,
+                          ),
+                      if (current.totalGifts == 0)
+                        Text(
+                          '还没有人送过礼物',
+                          style: TextStyle(fontSize: 12.5, color: p.text3),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: current.missed
+                              ? null
+                              : () async {
+                                  try {
+                                    await ref
+                                        .read(autumnProvider.notifier)
+                                        .sayHello(current);
+                                    _showToast('已点亮今日想念');
+                                  } on JinhuanApiException catch (e) {
+                                    _showToast(e.message);
+                                  }
+                                },
+                          icon: const Icon(LucideIcons.heart, size: 16),
+                          label: Text(current.missed ? '今天说过了' : '说声想你'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _openGiftSheet(current, gifts);
+                          },
+                          icon: const Icon(LucideIcons.gift, size: 16),
+                          label: const Text('D币献礼'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openGiftSheet(
+    AutumnMissPerson person,
+    List<AutumnGiftOption> gifts,
+  ) async {
+    if (gifts.isEmpty) return;
+    final noteCtrl = TextEditingController();
+    AutumnGiftOption selected = gifts.first;
+    String nonce = JinhuanApiClient.newRequestId();
+    int? balance;
+    bool busy = false;
+    String? tip;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        var initialized = false;
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final p = ctx.jinhuan;
+            if (!initialized) {
+              initialized = true;
+              ref
+                  .read(jinhuanApiClientProvider)
+                  .getAutumnMissWalletBalance()
+                  .then((b) {
+                    if (ctx.mounted) setModalState(() => balance = b);
+                  })
+                  .catchError((Object e) {
+                    if (ctx.mounted) setModalState(() => tip = '读取余额失败：$e');
+                  });
+            }
+            final insufficient = balance != null && balance! < selected.price;
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                4,
+                16,
+                MediaQuery.viewInsetsOf(ctx).bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '送份礼物给 ${person.name}',
+                      style: Theme.of(ctx).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      balance == null ? '正在读取 D 币余额…' : '我的余额：$balance D币',
+                      style: TextStyle(fontSize: 12.5, color: p.text2),
+                    ),
+                    const SizedBox(height: 12),
+                    for (final g in gifts) ...[
+                      InkWell(
+                        onTap: busy
+                            ? null
+                            : () => setModalState(() => selected = g),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected.key == g.key
+                                ? p.primarySoft
+                                : p.surface2,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected.key == g.key
+                                  ? p.primary
+                                  : p.line,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Text(g.glyph, style: const TextStyle(fontSize: 20)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      g.name,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: p.text,
+                                      ),
+                                    ),
+                                    Text(
+                                      g.text,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: p.text2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Text(
+                                '${g.price} D币',
+                                style: JinhuanTheme.tabular(
+                                  TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: p.gold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: noteCtrl,
+                      maxLength: 80,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: '留言（可选，仅 TA 回来后可见）',
+                      ),
+                    ),
+                    if (tip != null) ...[
+                      const SizedBox(height: 6),
+                      Text(tip!, style: TextStyle(fontSize: 12, color: p.err)),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: busy || balance == null || insufficient
+                            ? null
+                            : () async {
+                                setModalState(() {
+                                  busy = true;
+                                  tip = null;
+                                });
+                                try {
+                                  final res = await ref
+                                      .read(jinhuanApiClientProvider)
+                                      .sendAutumnMissGift(
+                                        userId: person.id,
+                                        giftKey: selected.key,
+                                        price: selected.price,
+                                        note: noteCtrl.text.trim(),
+                                        nonce: nonce,
+                                      );
+                                  ref
+                                      .read(autumnProvider.notifier)
+                                      .recordGiftSent(person.id, selected.key);
+                                  if (ctx.mounted) Navigator.of(ctx).pop();
+                                  _showToast(
+                                    '${selected.glyph} ${selected.name}已寄出，余额 ${res.balance} D币',
+                                  );
+                                } on JinhuanApiException catch (e) {
+                                  if (ctx.mounted) {
+                                    setModalState(() {
+                                      busy = false;
+                                      tip = e.message;
+                                      nonce = JinhuanApiClient.newRequestId();
+                                    });
+                                  }
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setModalState(() {
+                                      busy = false;
+                                      tip = '送礼失败：$e';
+                                    });
+                                  }
+                                }
+                              },
+                        child: Text(
+                          busy
+                              ? '正在寄出…'
+                              : insufficient
+                              ? 'D币余额不足'
+                              : '确认支付 ${selected.price} D币并寄出',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    noteCtrl.dispose();
+  }
+
+  Future<void> _openMyGiftsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => _AutumnMyGiftsSheet(
+        onSeen: () => ref.read(autumnProvider.notifier).clearFreshGifts(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(autumnProvider);
+    final user = ref.watch(sessionProvider).currentUser;
+
+    // 明确无权限：服务端返回 403 / autumn_members_only，或本地已知未登录且无权限。
+    final showGate = state.accessDenied || (!user.autumnAccess && state.home == null && !state.isLoadingHome && state.homeError == null);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('死如秋叶'),
+        actions: [
+          if (state.home != null)
+            TextButton.icon(
+              onPressed: _openMyGiftsSheet,
+              icon: const Icon(LucideIcons.gift, size: 16),
+              label: Text(
+                state.home!.freshGifts > 0
+                    ? '寄给我的 (${state.home!.freshGifts})'
+                    : '寄给我的',
+              ),
+            ),
+        ],
+        bottom: state.home == null
+            ? null
+            : TabBar(
+                controller: _tabController,
+                tabs: const [
+                  Tab(text: '好久不见'),
+                  Tab(text: '跃进'),
+                  Tab(text: '标签图片'),
+                ],
+              ),
+      ),
+      body: state.isLoadingHome && state.home == null
+          ? const Center(child: CircularProgressIndicator())
+          : showGate
+          ? _buildAccessGate(context, state.accessDeniedReason)
+          : state.homeError != null && state.home == null
+          ? JinhuanEmptyState(
+              title: '死如秋叶暂时打不开',
+              subtitle: state.homeError,
+              icon: LucideIcons.leaf,
+              actionLabel: '重试',
+              onAction: () => ref.read(autumnProvider.notifier).loadHome(),
+            )
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                _buildMissTab(context, state),
+                _buildLeapTab(context, state),
+                _buildTaggedTab(context, state),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildAccessGate(BuildContext context, String? reason) {
+    final p = context.jinhuan;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(JinhuanColors.radiusCard),
+            border: Border.all(color: p.line),
+            boxShadow: [p.cardShadow],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: p.primarySoft,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(LucideIcons.leaf, color: p.primary, size: 28),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                '「死如秋叶」需要特定权限',
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                reason?.isNotEmpty == true
+                    ? reason!
+                    : '该板块仅对加入「天上人间」群的成员开放，包含「好久不见」纪念墙、「跃进」经验与资源分享以及「标签图片」私密图集。',
+                style: Theme.of(
+                  context,
+                ).textTheme.bodyMedium?.copyWith(color: p.text2, height: 1.55),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: () => ref.read(autumnProvider.notifier).loadHome(),
+                icon: const Icon(LucideIcons.refreshCw, size: 16),
+                label: const Text('重新检查权限'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMissTab(BuildContext context, AutumnState state) {
+    final p = context.jinhuan;
+    final wall = state.missWall;
+    final home = state.home;
+
+    if (state.isLoadingMiss && wall == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (state.missError != null && wall == null) {
+      return JinhuanEmptyState(
+        title: '无法加载好久不见',
+        subtitle: state.missError,
+        icon: LucideIcons.leaf,
+        actionLabel: '重试',
+        onAction: () => ref.read(autumnProvider.notifier).loadMissWall(),
+      );
+    }
+
+    final people = wall?.people ?? const <AutumnMissPerson>[];
+    final gifts = wall?.gifts ?? const <AutumnGiftOption>[];
+
+    return RefreshIndicator(
+      onRefresh: () => ref.read(autumnProvider.notifier).loadMissWall(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        children: [
+          LiquidGlassSurface(
+            borderRadius: BorderRadius.circular(JinhuanColors.radiusCard),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '好久不见',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  people.isEmpty
+                      ? '朋友们都在，真好。'
+                      : '正在想念 ${people.length} 位超过 ${wall?.idleDays ?? 15} 天没露面的老朋友，点击卡片说声想你或留份小礼物。',
+                  style: TextStyle(fontSize: 13, color: p.text2, height: 1.5),
+                ),
+                if (home != null) ...[
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: home.optOut,
+                    onChanged: (v) async {
+                      try {
+                        await ref.read(autumnProvider.notifier).setOptOut(v);
+                        _showToast(v ? '以后不会在墙上展示你' : '已恢复默认展示');
+                      } on JinhuanApiException catch (e) {
+                        _showToast(e.message);
+                      }
+                    },
+                    title: const Text(
+                      '以后不在好久不见墙展示我',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (people.isEmpty)
+            const JinhuanEmptyState(
+              compact: true,
+              title: '墙上暂时空空的',
+              subtitle: '常来的朋友一旦回归就会自动取下照片。',
+              icon: LucideIcons.sparkles,
+            )
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: people.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: 0.92,
+              ),
+              itemBuilder: (context, index) {
+                final person = people[index];
+                return InkWell(
+                  onTap: () => _openPersonSheet(person, gifts),
+                  borderRadius: BorderRadius.circular(JinhuanColors.radiusCard),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(
+                        JinhuanColors.radiusCard,
+                      ),
+                      border: Border.all(color: p.line),
+                      boxShadow: [p.cardShadow],
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        BottleAvatar(
+                          avatarUrl: person.avatar,
+                          fallbackText: person.name,
+                          size: 62,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          person.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: p.text,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          person.words,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: p.text3),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              LucideIcons.heart,
+                              size: 12.5,
+                              color: person.missed ? p.like : p.text3,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              '${person.misses}',
+                              style: TextStyle(fontSize: 12, color: p.text2),
+                            ),
+                            if (person.totalGifts > 0) ...[
+                              const SizedBox(width: 10),
+                              Icon(LucideIcons.gift, size: 12.5, color: p.gold),
+                              const SizedBox(width: 3),
+                              Text(
+                                '${person.totalGifts}',
+                                style: TextStyle(fontSize: 12, color: p.text2),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeapTab(BuildContext context, AutumnState state) {
+    final p = context.jinhuan;
+    final notifier = ref.read(autumnProvider.notifier);
+    final config = state.leapConfig;
+
+    if (state.isLoadingLeap && state.leapPosts.isEmpty && config == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (state.leapError != null && state.leapPosts.isEmpty) {
+      return JinhuanEmptyState(
+        title: '无法加载跃进栏目',
+        subtitle: state.leapError,
+        icon: LucideIcons.bookOpen,
+        actionLabel: '重试',
+        onAction: () => notifier.loadLeap(refresh: true),
+      );
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      JinhuanTagChip(
+                        label: '全部',
+                        compact: true,
+                        selected:
+                            state.leapCategory.isEmpty && !state.leapMineOnly,
+                        onTap: () => notifier.loadLeap(
+                          category: '',
+                          mineOnly: false,
+                          refresh: true,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (config != null)
+                        for (final (k, label) in config.categories) ...[
+                          JinhuanTagChip(
+                            label: label,
+                            compact: true,
+                            selected: state.leapCategory == k,
+                            onTap: () => notifier.loadLeap(
+                              category: k,
+                              mineOnly: false,
+                              refresh: true,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      JinhuanTagChip(
+                        label: '我发的',
+                        compact: true,
+                        selected: state.leapMineOnly,
+                        onTap: () => notifier.loadLeap(
+                          category: '',
+                          mineOnly: !state.leapMineOnly,
+                          refresh: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (config != null) ...[
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final pid = await Navigator.of(context).push<String>(
+                      MaterialPageRoute<String>(
+                        builder: (_) => AutumnLeapComposeScreen(config: config),
+                      ),
+                    );
+                    if (pid != null && pid.isNotEmpty && context.mounted) {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AutumnLeapDetailScreen(pid: pid),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(LucideIcons.penLine, size: 15),
+                  label: const Text('写一篇'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => notifier.loadLeap(refresh: true),
+            child: state.leapPosts.isEmpty
+                ? ListView(
+                    children: const [
+                      JinhuanEmptyState(
+                        title: '这里还没有落笔',
+                        subtitle: '分享生意、情感、学习、生活体会或实用资源吧。',
+                        icon: LucideIcons.feather,
+                      ),
+                    ],
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+                    itemCount:
+                        state.leapPosts.length + (state.leapNext != null ? 1 : 0),
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      if (index == state.leapPosts.length) {
+                        return Center(
+                          child: OutlinedButton(
+                            onPressed: state.isLoadingLeap
+                                ? null
+                                : () => notifier.loadLeap(),
+                            child: Text(state.isLoadingLeap ? '加载中…' : '再看一些'),
+                          ),
+                        );
+                      }
+                      final post = state.leapPosts[index];
+                      final catLabel =
+                          config?.categoryLabel(post.category) ?? post.category;
+                      return InkWell(
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AutumnLeapDetailScreen(
+                                pid: post.pid,
+                                initialPost: post,
+                              ),
+                            ),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(
+                          JinhuanColors.radiusCard,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(
+                              JinhuanColors.radiusCard,
+                            ),
+                            border: Border.all(color: p.line),
+                            boxShadow: [p.cardShadow],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (post.cover != null) ...[
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: AspectRatio(
+                                    aspectRatio: 16 / 9,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        JinhuanMediaImage(
+                                          sources: [post.cover!.u],
+                                          fit: BoxFit.cover,
+                                          decodeWidth: 360,
+                                        ),
+                                        if (post.mediaCount > 1)
+                                          Positioned(
+                                            right: 8,
+                                            bottom: 8,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: Colors.black.withValues(
+                                                  alpha: 0.6,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                '${post.mediaCount} 图',
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 11,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  JinhuanTagChip(
+                                    label: catLabel,
+                                    compact: true,
+                                    selected: true,
+                                  ),
+                                  for (final t in post.autumnTags)
+                                    JinhuanTagChip(
+                                      label: t.name,
+                                      compact: true,
+                                      showHash: true,
+                                    ),
+                                  if (post.linkCount > 0)
+                                    JinhuanTagChip(
+                                      label: '${post.linkCount} 个资源',
+                                      compact: true,
+                                      icon: LucideIcons.link2,
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                post.title,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.text,
+                                ),
+                              ),
+                              if (post.excerpt != null &&
+                                  post.excerpt!.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  post.excerpt!,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.45,
+                                    color: p.text2,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Text(
+                                    post.author?.name ?? '匿名',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.text3,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Icon(
+                                    LucideIcons.heart,
+                                    size: 13,
+                                    color: p.text3,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${post.likes}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.text3,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Icon(
+                                    LucideIcons.messageCircle,
+                                    size: 13,
+                                    color: p.text3,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${post.comments}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.text3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTaggedTab(BuildContext context, AutumnState state) {
+    final p = context.jinhuan;
+    final notifier = ref.read(autumnProvider.notifier);
+    final tags = state.home?.imageTags ?? const ['死如秋叶', '生如夏花'];
+    final viewerItems = state.taggedItems
+        .map((e) => e.toMemeMediaItem())
+        .toList();
+
+    return Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Row(
+            children: [
+              JinhuanTagChip(
+                label: '全部',
+                compact: true,
+                selected: state.taggedFilter.isEmpty,
+                onTap: () => notifier.loadTagged(tag: '', refresh: true),
+              ),
+              const SizedBox(width: 8),
+              for (final t in tags) ...[
+                JinhuanTagChip(
+                  label: t,
+                  compact: true,
+                  selected: state.taggedFilter == t,
+                  onTap: () => notifier.loadTagged(tag: t, refresh: true),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => notifier.loadTagged(refresh: true),
+            child: state.isLoadingTagged && state.taggedItems.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : state.taggedError != null && state.taggedItems.isEmpty
+                ? JinhuanEmptyState(
+                    title: '标签图片加载失败',
+                    subtitle: state.taggedError,
+                    icon: LucideIcons.images,
+                    actionLabel: '重试',
+                    onAction: () => notifier.loadTagged(refresh: true),
+                  )
+                : state.taggedItems.isEmpty
+                ? ListView(
+                    children: const [
+                      JinhuanEmptyState(
+                        title: '还没有带这个标签的图片帖',
+                        icon: LucideIcons.images,
+                      ),
+                    ],
+                  )
+                : GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                    itemCount:
+                        state.taggedItems.length +
+                        (state.taggedNext != null ? 1 : 0),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 0.82,
+                        ),
+                    itemBuilder: (context, index) {
+                      if (index == state.taggedItems.length) {
+                        return Center(
+                          child: OutlinedButton(
+                            onPressed: state.isLoadingTagged
+                                ? null
+                                : () => notifier.loadTagged(),
+                            child: Text(
+                              state.isLoadingTagged ? '加载中…' : '加载更多',
+                            ),
+                          ),
+                        );
+                      }
+                      final item = state.taggedItems[index];
+                      final revealed = _revealedTaggedIds.contains(item.id);
+                      return Container(
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          color: p.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: p.line),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  if (!revealed) {
+                                    setState(
+                                      () => _revealedTaggedIds.add(item.id),
+                                    );
+                                    return;
+                                  }
+                                  showJinhuanImageViewer(
+                                    context,
+                                    images: viewerItems,
+                                    initialIndex: index,
+                                    allowOriginal: false,
+                                  );
+                                },
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    JinhuanMediaImage(
+                                      sources: [item.image],
+                                      fit: BoxFit.cover,
+                                      decodeWidth: 240,
+                                    ),
+                                    if (!revealed)
+                                      Container(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.72,
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: const Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              LucideIcons.eyeOff,
+                                              color: Colors.white70,
+                                              size: 22,
+                                            ),
+                                            SizedBox(height: 6),
+                                            Text(
+                                              '点击展开图片',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.displayTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.tags.map((t) => '#$t').join(' '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: p.text3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 寄给我的 / 我送出的礼物记录底部弹窗。
+class _AutumnMyGiftsSheet extends ConsumerStatefulWidget {
+  const _AutumnMyGiftsSheet({required this.onSeen});
+
+  final VoidCallback onSeen;
+
+  @override
+  ConsumerState<_AutumnMyGiftsSheet> createState() =>
+      _AutumnMyGiftsSheetState();
+}
+
+class _AutumnMyGiftsSheetState extends ConsumerState<_AutumnMyGiftsSheet> {
+  AutumnMissMineData? _data;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.microtask(_load);
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final api = ref.read(jinhuanApiClientProvider);
+      final mine = await api.getAutumnMissMine();
+      if (!mounted) return;
+      setState(() {
+        _data = mine;
+        _loading = false;
+      });
+      if (mine.received.any((g) => g.fresh)) {
+        await api.markAutumnMissGiftsSeen();
+        widget.onSeen();
+      }
+    } on JinhuanApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '读取礼物记录失败：$e';
+      });
+    }
+  }
+
+  Future<void> _hideGift(String id) async {
+    try {
+      await ref.read(jinhuanApiClientProvider).hideAutumnReceivedGift(id);
+      if (!mounted || _data == null) return;
+      setState(() {
+        _data = AutumnMissMineData(
+          misses: _data!.misses,
+          received: _data!.received.where((g) => g.id != id).toList(),
+          sent: _data!.sent,
+        );
+      });
+    } on JinhuanApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      maxChildSize: 0.92,
+      builder: (ctx, scrollCtrl) {
+        if (_loading) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (_error != null || _data == null) {
+          return JinhuanEmptyState(
+            title: '无法读取礼物记录',
+            subtitle: _error,
+            actionLabel: '重试',
+            onAction: _load,
+          );
+        }
+        final data = _data!;
+        return ListView(
+          controller: scrollCtrl,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          children: [
+            Text('寄给我的', style: Theme.of(ctx).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              data.misses > 0 || data.received.isNotEmpty
+                  ? '你不在的时候，大家想了你 ${data.misses} 次，寄来 ${data.received.length} 份礼物。'
+                  : '还没有收到。你一直在，大家还没来得及想你。',
+              style: TextStyle(fontSize: 13, color: p.text2),
+            ),
+            const SizedBox(height: 12),
+            for (final g in data.received) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: g.fresh ? p.primarySoft : p.surface2,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          g.giftName,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: p.text,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '来自 ${g.personName}',
+                          style: TextStyle(fontSize: 12, color: p.text2),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () => _hideGift(g.id),
+                          style: TextButton.styleFrom(
+                            minimumSize: Size.zero,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Text(
+                            '收起',
+                            style: TextStyle(fontSize: 12, color: p.text3),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (g.note.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        g.note,
+                        style: TextStyle(fontSize: 13.5, color: p.text),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            const SizedBox(height: 16),
+            Text('我送出的', style: Theme.of(ctx).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (data.sent.isEmpty)
+              Text('还没有送过礼物', style: TextStyle(color: p.text3))
+            else
+              for (final g in data.sent) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.surface2,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: p.line),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            g.giftName,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: p.text,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '送给 ${g.personName}',
+                            style: TextStyle(fontSize: 12, color: p.text2),
+                          ),
+                          const Spacer(),
+                          if (g.price != null)
+                            Text(
+                              '${g.price} D币',
+                              style: TextStyle(fontSize: 12, color: p.gold),
+                            ),
+                        ],
+                      ),
+                      if (g.note.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          g.note,
+                          style: TextStyle(fontSize: 13.5, color: p.text),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+          ],
+        );
+      },
+    );
+  }
+}

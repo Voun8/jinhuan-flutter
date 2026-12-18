@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/network/jinhuan_api_chat_ext.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../models/chat_model.dart';
 import 'gallery_repository.dart';
@@ -19,19 +20,10 @@ class ChatState {
     this.groupHasMoreOlder = const {},
     this.groupHasMoreNewer = const {},
     this.groupTotalFloors = const {},
+    this.groupAvailableRedPackets = const {},
     this.dmThreads = const [],
     this.dmUnread,
     this.dmMessages = const {},
-    this.stickers = const [
-      StickerItem(id: 's1', pack: 'jh', emoji: '😂', label: '笑哭'),
-      StickerItem(id: 's2', pack: 'jh', emoji: '🔥', label: '燃起来'),
-      StickerItem(id: 's3', pack: 'jh', emoji: '👍', label: '给力'),
-      StickerItem(id: 's4', pack: 'jh', emoji: '🎉', label: '庆祝'),
-      StickerItem(id: 's5', pack: 'jh', emoji: '🐱', label: '猫猫'),
-      StickerItem(id: 's6', pack: 'jh', emoji: '☕', label: '续命'),
-      StickerItem(id: 's7', pack: 'jh', emoji: '🧧', label: '发财'),
-      StickerItem(id: 's8', pack: 'jh', emoji: '🫡', label: '收到'),
-    ],
     this.isLoading = false,
     this.isLoadingMessages = false,
     this.lastNotice,
@@ -43,10 +35,11 @@ class ChatState {
   final Map<int, bool> groupHasMoreOlder;
   final Map<int, bool> groupHasMoreNewer;
   final Map<int, int> groupTotalFloors;
+  /// 服务端 `/api/chat/groups/:id/redpacks/available` 返回的可领红包角标状态。
+  final Map<int, bool> groupAvailableRedPackets;
   final List<DmThread> dmThreads;
   final int? dmUnread;
   final Map<int, List<DmMessage>> dmMessages;
-  final List<StickerItem> stickers;
   final bool isLoading;
   final bool isLoadingMessages;
   final String? lastNotice;
@@ -79,6 +72,9 @@ class ChatState {
 
   int totalFloors(int groupId) => groupTotalFloors[groupId] ?? 0;
 
+  bool hasAvailableRedPacket(int groupId) =>
+      groupAvailableRedPackets[groupId] ?? false;
+
   List<DmMessage> messagesForDm(int threadId) =>
       dmMessages[threadId] ?? const [];
 
@@ -99,10 +95,10 @@ class ChatState {
     Map<int, bool>? groupHasMoreOlder,
     Map<int, bool>? groupHasMoreNewer,
     Map<int, int>? groupTotalFloors,
+    Map<int, bool>? groupAvailableRedPackets,
     List<DmThread>? dmThreads,
     int? dmUnread,
     Map<int, List<DmMessage>>? dmMessages,
-    List<StickerItem>? stickers,
     bool? isLoading,
     bool? isLoadingMessages,
     String? lastNotice,
@@ -115,10 +111,11 @@ class ChatState {
       groupHasMoreOlder: groupHasMoreOlder ?? this.groupHasMoreOlder,
       groupHasMoreNewer: groupHasMoreNewer ?? this.groupHasMoreNewer,
       groupTotalFloors: groupTotalFloors ?? this.groupTotalFloors,
+      groupAvailableRedPackets:
+          groupAvailableRedPackets ?? this.groupAvailableRedPackets,
       dmThreads: dmThreads ?? this.dmThreads,
       dmUnread: dmUnread ?? this.dmUnread,
       dmMessages: dmMessages ?? this.dmMessages,
-      stickers: stickers ?? this.stickers,
       isLoading: isLoading ?? this.isLoading,
       isLoadingMessages: isLoadingMessages ?? this.isLoadingMessages,
       lastNotice: clearNotice ? null : (lastNotice ?? this.lastNotice),
@@ -132,12 +129,85 @@ class RedPacketOpenOutcome {
     required this.message,
     this.amount = 0,
     this.packet,
+    this.messageId,
   });
 
   final bool success;
   final String message;
   final int amount;
   final RedPacketInfo? packet;
+  final int? messageId;
+}
+
+/// 构造群聊发红包的真实服务端请求体，供仓库调用及单元测试校验。
+Map<String, dynamic> buildRedPacketCreatePayload({
+  required String nonce,
+  required String mode,
+  required String kind,
+  required int totalAmount,
+  required int count,
+  required String prompt,
+  int minutes = RedPacketRules.defaultMinutes,
+  String? phrase,
+  String? game,
+  String? secret,
+  bool includeDcoinReward = true,
+}) {
+  final trimmedPrompt = prompt.trim();
+  if (mode == 'phrase') {
+    final trimmedPhrase = (phrase ?? '').trim();
+    return {
+      'provider': 'native',
+      'nonce': nonce,
+      'mode': 'phrase',
+      'phrase': trimmedPhrase,
+      'prompt': trimmedPrompt,
+      if (includeDcoinReward && totalAmount > 0) ...{
+        'ldc_reward': true,
+        'payment_provider': 'coin52',
+        'ldc_amount': totalAmount.toString(),
+        'ldc_count': count,
+        'ldc_kind': kind,
+        'ldc_minutes': minutes,
+      } else ...{
+        'secret': (secret?.trim().isNotEmpty == true)
+            ? secret!.trim()
+            : '恭喜发财大吉大利',
+      },
+    };
+  }
+  if (mode == 'cipher') {
+    final trimmedSecret = (secret ?? '').trim();
+    final effectiveGame =
+        (game != null && RedPacketRules.cipherGames.containsKey(game))
+        ? game
+        : 'reverse';
+    return {
+      'provider': 'native',
+      'nonce': nonce,
+      'mode': 'cipher',
+      'game': effectiveGame,
+      'secret': trimmedSecret,
+      'prompt': trimmedPrompt,
+      if (includeDcoinReward && totalAmount > 0) ...{
+        'ldc_reward': true,
+        'payment_provider': 'coin52',
+        'ldc_amount': totalAmount.toString(),
+        'ldc_count': count,
+        'ldc_kind': kind,
+        'ldc_minutes': minutes,
+      },
+    };
+  }
+  return {
+    'provider': 'coin52',
+    'nonce': nonce,
+    'amount': totalAmount,
+    'count': count,
+    'kind': kind,
+    'minutes': minutes,
+    'prompt': trimmedPrompt,
+  };
 }
 
 class ChatNotifier extends Notifier<ChatState> {
@@ -444,7 +514,13 @@ class ChatNotifier extends Notifier<ChatState> {
       page = await ref
           .read(jinhuanApiClientProvider)
           .getGroupMessagesPage(groupId, before: existing.first.id);
-    } catch (_) {
+    } on JinhuanApiException catch (e) {
+      if (ref.mounted && _groupWindowVersion[groupId] == version) {
+        state = state.copyWith(lastNotice: e.message);
+      }
+      return 0;
+    } catch (e) {
+      debugPrint('加载更早群消息失败(groupId=$groupId): $e');
       return 0;
     }
     if (!ref.mounted || _groupWindowVersion[groupId] != version) return 0;
@@ -556,7 +632,15 @@ class ChatNotifier extends Notifier<ChatState> {
         page.changed,
         moreAfter: more,
       );
-    } catch (_) {
+    } on JinhuanApiException catch (e) {
+      if (!poll && ref.mounted && _groupWindowVersion[groupId] == version) {
+        state = state.copyWith(lastNotice: e.message);
+      }
+      return 0;
+    } catch (e) {
+      if (!poll) {
+        debugPrint('加载较新群消息失败(groupId=$groupId): $e');
+      }
       return 0;
     }
   }
@@ -655,19 +739,14 @@ class ChatNotifier extends Notifier<ChatState> {
     return added;
   }
 
-  /// Loads a standalone context window around [targetMessageId] without
-  /// destroying the user's current chat window (or loads into the room window).
+  /// 拉取指定消息附近的上下文窗口（历史查看遮罩使用），出错时向上抛出以展示清晰提示。
   Future<ChatMessagesPage?> fetchMessagesAround(
     int groupId,
     int targetMessageId,
   ) async {
-    try {
-      return await ref
-          .read(jinhuanApiClientProvider)
-          .getGroupMessagesPage(groupId, around: targetMessageId);
-    } catch (_) {
-      return null;
-    }
+    return ref
+        .read(jinhuanApiClientProvider)
+        .getGroupMessagesPage(groupId, around: targetMessageId);
   }
 
   /// Reports the user's read progress up to [messageId] to `POST /api/chat/groups/:id/read`.
@@ -686,7 +765,8 @@ class ChatNotifier extends Notifier<ChatState> {
       await ref
           .read(jinhuanApiClientProvider)
           .markGroupRead(groupId, messageId, readerId: session.currentUser.id);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('上报群聊已读位置失败(groupId=$groupId, messageId=$messageId): $e');
       if (!ref.mounted || version != _sessionVersion) return;
       if (_lastReportedRead[groupId] == messageId) {
         _lastReportedRead.remove(groupId);
@@ -1032,100 +1112,211 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
-  int convertMessageToGalleryPost(int groupId, int msgId) {
-    convertMessageToPost(groupId, msgId);
-    return msgId;
+  /// 将聊天消息转存为图廊帖子，真正等待服务端返回帖子 ID，失败时透传 [JinhuanApiException]。
+  Future<int> convertMessageToGalleryPost(int groupId, int msgId) async {
+    final version = _sessionVersion;
+    final postId = await ref
+        .read(jinhuanApiClientProvider)
+        .convertMessageToPost(msgId);
+    if (!ref.mounted || version != _sessionVersion) return postId;
+    if (postId > 0) {
+      final list = state.groupMessages[groupId];
+      if (list != null) {
+        final idx = list.indexWhere((m) => m.id == msgId);
+        if (idx >= 0) {
+          _replaceMessage(groupId, list[idx].copyWith(memeId: postId));
+        }
+      }
+      unawaited(ref.read(galleryProvider.notifier).refresh());
+      state = state.copyWith(lastNotice: '已成功转存至图廊 (#$postId)');
+    }
+    return postId;
   }
 
-  Future<void> convertMessageToPost(int groupId, int msgId) async {
+  /// 刷新指定群是否存在可领取红包（对接 `GET /api/chat/groups/:id/redpacks/available`）。
+  Future<bool> refreshAvailableRedPackets(int groupId) async {
+    if (!ref.read(sessionProvider).isLoggedIn) return false;
+    final version = _sessionVersion;
     try {
-      await ref.read(jinhuanApiClientProvider).convertMessageToPost(msgId);
-      ref.read(galleryProvider.notifier).refresh();
-      if (ref.mounted) state = state.copyWith(lastNotice: '已转存至图廊');
-    } catch (_) {}
+      final available = await ref
+          .read(jinhuanApiClientProvider)
+          .hasAvailableGroupRedPackets(groupId);
+      if (!ref.mounted || version != _sessionVersion) return available;
+      if (state.groupAvailableRedPackets[groupId] != available) {
+        state = state.copyWith(
+          groupAvailableRedPackets: {
+            ...state.groupAvailableRedPackets,
+            groupId: available,
+          },
+        );
+      }
+      return available;
+    } on JinhuanApiException catch (e) {
+      debugPrint('查询群可领红包状态失败(groupId=$groupId): ${e.message}');
+      return state.hasAvailableRedPacket(groupId);
+    } catch (e) {
+      debugPrint('查询群可领红包状态异常(groupId=$groupId): $e');
+      return state.hasAvailableRedPacket(groupId);
+    }
   }
 
-  RedPacketOpenOutcome sendRedPacket({
+  /// 分页拉取群红包袋列表（`GET /api/chat/groups/:id/redpacks`）。
+  Future<RedPacketBagPage> fetchGroupRedPacketBag(
+    int groupId, {
+    String view = 'pending',
+    int? before,
+  }) {
+    return ref
+        .read(jinhuanApiClientProvider)
+        .getGroupRedPacketBag(groupId, view: view, before: before);
+  }
+
+  /// 发送群聊红包（纯 D 币 / 口令 / 字谜），真正 await 服务端响应并透传 [JinhuanApiException]。
+  Future<ChatMessage?> sendRedPacket({
     required int groupId,
     required String mode,
     required String kind,
     required int totalAmount,
     required int count,
     required String prompt,
+    int minutes = RedPacketRules.defaultMinutes,
     String? phrase,
-    String? clue,
+    String? game,
     String? secret,
-  }) {
-    final nonce =
-        'jh${DateTime.now().microsecondsSinceEpoch}${math.Random().nextInt(999999).toString().padLeft(6, '0')}';
-    ref
+    bool includeDcoinReward = true,
+    String? nonce,
+  }) async {
+    final version = _sessionVersion;
+    final effectiveNonce =
+        nonce ??
+        'jh-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(999999).toString().padLeft(6, '0')}';
+    final payload = buildRedPacketCreatePayload(
+      nonce: effectiveNonce,
+      mode: mode,
+      kind: kind,
+      totalAmount: totalAmount,
+      count: count,
+      prompt: prompt,
+      minutes: minutes,
+      phrase: phrase,
+      game: game,
+      secret: secret,
+      includeDcoinReward: includeDcoinReward,
+    );
+    final sent = await ref
         .read(jinhuanApiClientProvider)
-        .createRedPacket(groupId, {
-          'nonce': nonce,
-          'provider': mode == 'phrase' || mode == 'cipher'
-              ? 'native'
-              : 'coin52',
-          'mode': mode,
-          'kind': kind,
-          'amount': totalAmount,
-          'count': count,
-          'prompt': prompt,
-          if (phrase != null && phrase.isNotEmpty) 'phrase': phrase,
-          if (clue != null && clue.isNotEmpty) 'clue': clue,
-          if (secret != null && secret.isNotEmpty) 'secret': secret,
-        })
-        .then((_) {
-          loadGroupMessages(groupId, forceLatest: true);
-          ref.read(sessionProvider.notifier).refreshWalletBalance();
-        })
-        .catchError((_) {});
-    return const RedPacketOpenOutcome(success: true, message: '红包发送中...');
+        .createRedPacket(groupId, payload);
+    if (!ref.mounted || version != _sessionVersion) return sent;
+    if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
+      final existing = List<ChatMessage>.from(
+        state.groupMessages[groupId] ?? const [],
+      );
+      if (!existing.any((m) => m.id == sent.id)) {
+        existing.add(sent);
+      }
+      state = state.copyWith(
+        groupMessages: {...state.groupMessages, groupId: existing},
+      );
+      unawaited(reportGroupRead(groupId, sent.id));
+    } else {
+      await loadGroupMessages(groupId, forceLatest: true);
+    }
+    unawaited(ref.read(sessionProvider.notifier).refreshWalletBalance());
+    return sent;
   }
 
-  /// Loads full live red packet detail (`GET /api/chat/messages/:id/redpack`),
-  /// including `phrase` for repeat red packets and `coin52` claims leaderboard.
+  /// 普通群消息发送成功后，检查是否命中可领取的口令红包并自动触发开包。
+  ///
+  /// 严格对齐网页端 `matchRedpackMessage` -> `POST /api/chat/messages/:id/redpack/open`。
+  Future<List<RedPacketOpenOutcome>> matchAndOpenPhraseRedPackets({
+    required int groupId,
+    required int sentMessageId,
+  }) async {
+    if (sentMessageId <= 0) return const [];
+    final version = _sessionVersion;
+    final api = ref.read(jinhuanApiClientProvider);
+    final matched = await api.getMatchedPhraseRedPackets(
+      groupId,
+      messageId: sentMessageId,
+    );
+    if (!ref.mounted || version != _sessionVersion || matched.isEmpty) {
+      return const [];
+    }
+    final outcomes = <RedPacketOpenOutcome>[];
+    for (final packetMsg in matched) {
+      if (!ref.mounted || version != _sessionVersion) break;
+      final rp = packetMsg.redPacket;
+      if (rp == null || rp.claimedByMe) continue;
+      final outcome = await openRedPacketAsync(
+        groupId: groupId,
+        messageId: packetMsg.id,
+        fallbackMessage: packetMsg,
+      );
+      outcomes.add(outcome);
+    }
+    if (ref.mounted && version == _sessionVersion) {
+      unawaited(refreshAvailableRedPackets(groupId));
+    }
+    return outcomes;
+  }
+
+  /// 拉取单条红包实时详情（`GET /api/chat/messages/:id/redpack`）。
   Future<RedPacketInfo?> fetchRedPacketDetail({
     required int groupId,
     required int messageId,
+    ChatMessage? fallbackMessage,
   }) async {
-    try {
-      final data = await ref
-          .read(jinhuanApiClientProvider)
-          .getRedPacketDetail(messageId);
-      final rawPacket = data['packet'];
-      if (rawPacket is! Map<String, dynamic>) return null;
-      final existingMsg = (state.groupMessages[groupId] ?? const [])
-          .where((m) => m.id == messageId)
-          .firstOrNull;
-      final parsed = RedPacketInfo.fromJson(
-        rawPacket,
-        fallbackSenderId: existingMsg?.sender.id,
-        fallbackSenderName: existingMsg?.sender.displayName,
-      );
-      if (existingMsg != null && ref.mounted) {
-        _replaceMessage(groupId, existingMsg.copyWith(redPacket: parsed));
-      }
-      return parsed;
-    } catch (_) {
-      return null;
+    final data = await ref
+        .read(jinhuanApiClientProvider)
+        .fetchRedPacketDetailJson(messageId);
+    final rawPacket = data['packet'];
+    if (rawPacket is! Map<String, dynamic>) return null;
+    final existingMsg =
+        (state.groupMessages[groupId] ?? const [])
+            .where((m) => m.id == messageId)
+            .firstOrNull ??
+        fallbackMessage;
+    final parsed = RedPacketInfo.fromJson(
+      rawPacket,
+      fallbackSenderId: existingMsg?.sender.id,
+      fallbackSenderName: existingMsg?.sender.displayName,
+    );
+    if (existingMsg != null && ref.mounted) {
+      _replaceMessage(groupId, existingMsg.copyWith(redPacket: parsed));
     }
+    return parsed;
   }
 
-  /// Opens/claims a red packet via the real live endpoint (`coin52-claim` or `open`).
+  /// 领取或打开红包（纯 D 币走 `coin52-claim`，原生口令/字谜走 `open`）。
   Future<RedPacketOpenOutcome> openRedPacketAsync({
     required int groupId,
     required int messageId,
     String? phraseAnswer,
+    ChatMessage? fallbackMessage,
   }) async {
     final api = ref.read(jinhuanApiClientProvider);
-    final existingMsg = (state.groupMessages[groupId] ?? const [])
-        .where((m) => m.id == messageId)
-        .firstOrNull;
+    final currentUserId = ref.read(sessionProvider).currentUser.id;
+    final existingMsg =
+        (state.groupMessages[groupId] ?? const [])
+            .where((m) => m.id == messageId)
+            .firstOrNull ??
+        fallbackMessage;
     final rp = existingMsg?.redPacket;
+    if (rp != null && rp.isSelfClaimBlockedFor(currentUserId)) {
+      return RedPacketOpenOutcome(
+        success: false,
+        message: '不能领取自己发出的 D币红包',
+        packet: rp,
+        messageId: messageId,
+      );
+    }
     try {
       final data = rp?.provider == 'coin52'
-          ? await api.claimCoin52RedPacket(messageId)
-          : await api.openNativeRedPacket(messageId, answer: phraseAnswer);
+          ? await api.claimCoin52RedPacketJson(messageId)
+          : await api.openNativeRedPacketJson(
+              messageId,
+              answer: phraseAnswer,
+            );
 
       RedPacketInfo? updatedPacket;
       if (data['packet'] is Map<String, dynamic>) {
@@ -1147,69 +1338,109 @@ class ChatNotifier extends Notifier<ChatState> {
           existingMsg.copyWith(redPacket: updatedPacket),
         );
       }
-      ref.read(sessionProvider.notifier).refreshWalletBalance();
+      unawaited(ref.read(sessionProvider.notifier).refreshWalletBalance());
+      unawaited(refreshAvailableRedPackets(groupId));
 
       final rewardErr = data['packet'] is Map<String, dynamic>
           ? (data['packet'] as Map<String, dynamic>)['reward_error']?.toString()
           : null;
       final amt = updatedPacket?.myClaimAmount ?? 0;
+      final unit = updatedPacket?.currency ?? 'D币';
       final msgText = (rewardErr != null && rewardErr.isNotEmpty)
           ? '已拆开红包（$rewardErr）'
           : amt > 0
-          ? '恭喜领到 $amt D币！'
-          : '红包已拆开 🎉';
+          ? '恭喜领到 $amt $unit！'
+          : '红包已拆开';
       return RedPacketOpenOutcome(
         success: true,
         message: msgText,
         amount: amt,
         packet: updatedPacket,
+        messageId: messageId,
       );
     } on JinhuanApiException catch (e) {
-      return RedPacketOpenOutcome(success: false, message: e.message);
-    } catch (_) {
-      return const RedPacketOpenOutcome(success: false, message: '拆包失败，请稍后重试');
+      return RedPacketOpenOutcome(
+        success: false,
+        message: e.message,
+        messageId: messageId,
+      );
+    } catch (e) {
+      debugPrint('拆红包异常(messageId=$messageId): $e');
+      return RedPacketOpenOutcome(
+        success: false,
+        message: '拆包失败，请稍后重试',
+        messageId: messageId,
+      );
     }
   }
 
-  /// 1-Tap Quick Repeat for Repeat Red Packets (`mode == 'phrase'`):
-  /// 1. Resolves the exact passphrase (fetching `/redpack` detail if missing from list summary)
-  /// 2. Sends the exact passphrase as a top-level message in the group chat
-  /// 3. Immediately opens/claims the red packet on the server
+  /// 一键复读并拆开复读红包（`mode == 'phrase'`）：
+  /// 1. 获取完整口令（若摘要缺失则先拉详情）；
+  /// 2. 在群内发送与口令完全一致的顶层消息；
+  /// 3. 立即调用 `open` 拆包领奖。
   Future<RedPacketOpenOutcome> quickRepeatRedPacket({
     required int groupId,
     required int messageId,
+    ChatMessage? fallbackMessage,
   }) async {
-    final existingMsg = (state.groupMessages[groupId] ?? const [])
-        .where((m) => m.id == messageId)
-        .firstOrNull;
+    final currentUserId = ref.read(sessionProvider).currentUser.id;
+    final existingMsg =
+        (state.groupMessages[groupId] ?? const [])
+            .where((m) => m.id == messageId)
+            .firstOrNull ??
+        fallbackMessage;
     var rp = existingMsg?.redPacket;
+    if (rp != null && rp.isSelfClaimBlockedFor(currentUserId)) {
+      return RedPacketOpenOutcome(
+        success: false,
+        message: '不能领取自己发出的 D币红包',
+        packet: rp,
+        messageId: messageId,
+      );
+    }
     var phrase = rp?.phrase?.trim() ?? '';
 
     if (phrase.isEmpty) {
-      final detailed = await fetchRedPacketDetail(
-        groupId: groupId,
-        messageId: messageId,
-      );
-      if (detailed != null) {
-        rp = detailed;
-        phrase = detailed.phrase?.trim() ?? '';
+      try {
+        final detailed = await fetchRedPacketDetail(
+          groupId: groupId,
+          messageId: messageId,
+          fallbackMessage: existingMsg,
+        );
+        if (detailed != null) {
+          rp = detailed;
+          phrase = detailed.phrase?.trim() ?? '';
+        }
+      } on JinhuanApiException catch (e) {
+        return RedPacketOpenOutcome(
+          success: false,
+          message: e.message,
+          messageId: messageId,
+        );
+      } catch (e) {
+        debugPrint('读取复读口令失败(messageId=$messageId): $e');
       }
     }
 
     if (phrase.isEmpty) {
-      return const RedPacketOpenOutcome(
+      return RedPacketOpenOutcome(
         success: false,
         message: '暂未获取到复读口令，请点开红包查看',
+        messageId: messageId,
       );
     }
 
-    // Step 1: Send the exact passphrase into the group (no reply_to, matching server SQL check).
+    // 第一步：在群里发送完整口令（不带 reply_to，与服务端 SQL 校验保持一致）。
     try {
       final sent = await ref
           .read(jinhuanApiClientProvider)
           .sendGroupMessage(groupId, body: phrase);
       if (!ref.mounted) {
-        return const RedPacketOpenOutcome(success: true, message: '已发送复读口令');
+        return RedPacketOpenOutcome(
+          success: true,
+          message: '已发送复读口令',
+          messageId: messageId,
+        );
       }
       if (sent != null && !(state.groupHasMoreNewer[groupId] ?? false)) {
         final existing = List<ChatMessage>.from(
@@ -1221,54 +1452,54 @@ class ChatNotifier extends Notifier<ChatState> {
         final nextMap = Map<int, List<ChatMessage>>.from(state.groupMessages);
         nextMap[groupId] = existing;
         state = state.copyWith(groupMessages: nextMap);
-        reportGroupRead(groupId, sent.id);
+        unawaited(reportGroupRead(groupId, sent.id));
       }
     } on JinhuanApiException catch (e) {
-      return RedPacketOpenOutcome(success: false, message: e.message);
-    } catch (_) {
-      return const RedPacketOpenOutcome(
+      return RedPacketOpenOutcome(
+        success: false,
+        message: e.message,
+        messageId: messageId,
+      );
+    } catch (e) {
+      debugPrint('发送复读口令失败(messageId=$messageId): $e');
+      return RedPacketOpenOutcome(
         success: false,
         message: '发送复读口令失败，请重试',
+        messageId: messageId,
       );
     }
 
-    // Step 2: Immediately open/claim the red packet if still openable!
-    if (rp != null && !rp.claimedByMe && !rp.isExpired && !rp.isExhausted) {
+    // 第二步：若仍可领取，立即调用 open 拆包。
+    if (rp != null && rp.canOpenFor(currentUserId)) {
       final openOutcome = await openRedPacketAsync(
         groupId: groupId,
         messageId: messageId,
+        fallbackMessage: existingMsg,
       );
       if (openOutcome.success) {
+        final unit = openOutcome.packet?.currency ?? 'D币';
         return RedPacketOpenOutcome(
           success: true,
           message: openOutcome.amount > 0
-              ? '已复读「$phrase」并领到 ${openOutcome.amount} D币 🎉'
-              : '已一键复读「$phrase」并拆开红包 🎉',
+              ? '已复读「$phrase」并领到 ${openOutcome.amount} $unit'
+              : '已一键复读「$phrase」并拆开红包',
           amount: openOutcome.amount,
           packet: openOutcome.packet,
+          messageId: messageId,
         );
       }
       return RedPacketOpenOutcome(
         success: true,
         message: '已复读「$phrase」（${openOutcome.message}）',
+        messageId: messageId,
       );
     }
 
-    return RedPacketOpenOutcome(success: true, message: '已一键复读「$phrase」');
-  }
-
-  /// Kept for backward compatibility; prefer [openRedPacketAsync].
-  RedPacketOpenOutcome openRedPacket({
-    required int groupId,
-    required int messageId,
-    String? phraseAnswer,
-  }) {
-    openRedPacketAsync(
-      groupId: groupId,
+    return RedPacketOpenOutcome(
+      success: true,
+      message: '已一键复读「$phrase」',
       messageId: messageId,
-      phraseAnswer: phraseAnswer,
     );
-    return const RedPacketOpenOutcome(success: true, message: '已尝试拆开红包');
   }
 
   Future<void> sendDmMessage(int threadId, String rawBody) async {

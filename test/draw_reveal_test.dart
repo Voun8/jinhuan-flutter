@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/features/draw/draw_data.dart';
 import 'package:jinhuan_app/features/draw/draw_reveal.dart';
@@ -32,29 +33,31 @@ Future<void> _open(
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
-    RepaintBoundary(
-      key: _captureKey,
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            disableAnimations: reduceMotion,
-            textScaler: TextScaler.linear(textScale),
+    ProviderScope(
+      child: RepaintBoundary(
+        key: _captureKey,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              disableAnimations: reduceMotion,
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: child!,
           ),
-          child: child!,
-        ),
-        home: Scaffold(
-          backgroundColor: const Color(0xffece8f0),
-          appBar: AppBar(title: const Text('尽欢群聊')),
-          body: Builder(
-            builder: (context) => Center(
-              child: FilledButton(
-                onPressed: () => DrawRevealDialog.open(
-                  context,
-                  cards: cards,
-                  title: '传说棱镜包',
+          home: Scaffold(
+            backgroundColor: const Color(0xffece8f0),
+            appBar: AppBar(title: const Text('尽欢群聊')),
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () => DrawRevealDialog.open(
+                    context,
+                    cards: cards,
+                    title: '传说棱镜包',
+                  ),
+                  child: const Text('打开结果'),
                 ),
-                child: const Text('打开结果'),
               ),
             ),
           ),

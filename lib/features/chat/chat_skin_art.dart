@@ -19,7 +19,7 @@ class ChatSkinArt {
     r'''url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)''',
   );
   static final _source = RegExp(
-    r'^(?:data:image/(?:svg\+xml|webp|png|gif|jpeg)[;,]|/api/community-skins/image/[a-f0-9]{64}$)',
+    r'^(?:data:image/(?:svg\+xml|webp|png|gif|jpeg)[;,]|/api/community-skins/image/[a-f0-9]{64}$|/assets/[A-Za-z0-9_./-]+(?:\?[A-Za-z0-9_=&.-]+)?$)',
   );
 
   factory ChatSkinArt.image(ImageProvider image) => ChatSkinArt._(image: image);
@@ -36,13 +36,28 @@ class ChatSkinArt {
     }
   }
 
-  static ChatSkinArt? fromCss(String css, String origin) {
+  /// 从 CSS `url(...)` 解析矢量 SVG 或位图资源，并对同源相对路径自动附带鉴权请求头。
+  static ChatSkinArt? fromCss(
+    String css,
+    String origin, {
+    String? sessionCookie,
+  }) {
     final match = _url.firstMatch(css);
     if (match == null) return null;
     final url = match[1] ?? match[2] ?? match[3]!;
     if (!_source.hasMatch(url)) return null;
     if (url.startsWith('/')) {
-      return ChatSkinArt.image(jinhuanCachedProvider('$origin$url'));
+      final fullUrl = '$origin$url';
+      return ChatSkinArt.image(
+        jinhuanCachedProvider(
+          fullUrl,
+          headers: jinhuanMediaHeadersFor(
+            fullUrl,
+            serverOrigin: origin,
+            sessionCookie: sessionCookie,
+          ),
+        ),
+      );
     }
     try {
       final data = UriData.parse(url);
@@ -106,22 +121,34 @@ class ChatSkinArt {
     return changed ? document.toXmlString() : source;
   }
 
+  /// 渲染图片或 SVG，支持 `repeat` / `repeat-x` / `repeat-y` / `no-repeat` 平铺模式。
   Widget paint(BoxFit fit, {ImageRepeat repeat = ImageRepeat.noRepeat}) {
     final vector = svg;
-    return vector != null
-        ? SvgPicture.string(
-            vector,
-            fit: fit,
-            excludeFromSemantics: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          )
-        : Image(
-            image: image!,
-            fit: fit,
-            repeat: repeat,
-            excludeFromSemantics: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          );
+    if (vector != null) {
+      // SVG 仅在需要平铺时使用光栅化 ImageProvider，否则继续走高质量 SvgPicture 渲染。
+      if (repeat != ImageRepeat.noRepeat && borderImage != null) {
+        return Image(
+          image: borderImage!,
+          fit: fit,
+          repeat: repeat,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        );
+      }
+      return SvgPicture.string(
+        vector,
+        fit: fit,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
+    return Image(
+      image: image!,
+      fit: fit,
+      repeat: repeat,
+      excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    );
   }
 }
 

@@ -2,17 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../storage/app_preferences.dart';
+
 const String _kThemeModePrefKey = 'jinhuan_theme_mode';
 
-/// Manages the app's Light / Dark / System [ThemeMode] with persistence.
+/// 管理应用浅色 / 深色 / 跟随系统 [ThemeMode] 状态并持久化。
 ///
-/// Defaults to [ThemeMode.light] (Warm Paper Light) to showcase the signature
-/// Jinhuan aesthetic immediately, while letting users switch to Deep Forest Dark
-/// or follow the OS setting.
+/// 优先同步读取 [preloadedPrefsProvider]，消除深色模式冷启动首帧闪白问题。
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
   ThemeMode build() {
-    _hydrate();
+    final preloaded = ref.watch(preloadedPrefsProvider);
+    if (preloaded != null) {
+      return _parseMode(preloaded.getString(_kThemeModePrefKey)) ??
+          ThemeMode.light;
+    }
+    Future<void>.microtask(_hydrate);
     return ThemeMode.light;
   }
 
@@ -20,27 +25,28 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
-      final raw = prefs.getString(_kThemeModePrefKey);
-      final parsed = _parseMode(raw);
+      final parsed = _parseMode(prefs.getString(_kThemeModePrefKey));
       if (parsed != null && parsed != state) {
         state = parsed;
       }
-    } catch (_) {
-      // Ignore storage errors in headless/test environments.
+    } catch (e) {
+      debugPrint('ThemeModeNotifier 读取本地主题失败: $e');
     }
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
     state = mode;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs =
+          ref.read(preloadedPrefsProvider) ??
+          await SharedPreferences.getInstance();
       await prefs.setString(_kThemeModePrefKey, mode.name);
-    } catch (_) {
-      // Ignore persistence errors.
+    } catch (e) {
+      debugPrint('ThemeModeNotifier 持久化主题失败: $e');
     }
   }
 
-  /// Toggles directly between Warm Paper Light and Deep Forest Dark.
+  /// 在浅色与深色之间切换。
   Future<void> toggleLightDark(BuildContext context) async {
     final currentBrightness = Theme.of(context).brightness;
     final next = currentBrightness == Brightness.dark
@@ -49,7 +55,7 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
     await setThemeMode(next);
   }
 
-  /// Cycles through light -> dark -> system.
+  /// 按 浅色 -> 深色 -> 跟随系统 循环切换。
   Future<void> cycleThemeMode() async {
     final next = switch (state) {
       ThemeMode.light => ThemeMode.dark,
@@ -69,7 +75,7 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
   }
 }
 
-/// Riverpod 3.x provider for current [ThemeMode].
+/// 当前主题模式 Provider。
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
   ThemeModeNotifier.new,
 );

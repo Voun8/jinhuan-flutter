@@ -649,15 +649,19 @@ class _DecoratedChatApi extends _ChatApi {
   }
 
   @override
-  Future<List<CommunitySkinItem>> getCommunitySkins() async => [
-    CommunitySkinItem.fromJson({
-      'id': 'first-frame',
-      'name': '测试套装',
-      'components': {
-        'bubble': {'type': 'text/css', 'sha256': 'a' * 64},
-      },
-    }),
-  ];
+  Future<({String source, List<CommunitySkinItem> skins})>
+  getCommunitySkinsCatalog() async => (
+    source: 'test-source',
+    skins: [
+      CommunitySkinItem.fromJson({
+        'id': 'first-frame',
+        'name': '测试套装',
+        'components': {
+          'bubble': {'type': 'text/css', 'sha256': 'a' * 64},
+        },
+      }),
+    ],
+  );
 
   @override
   Future<String> getCommunitySkinCss(String id, String kind, String hash) {
@@ -1875,7 +1879,7 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '登录'));
     await tester.pumpAndSettle();
-    expect(find.text('账号密码'), findsOneWidget);
+    expect(find.text('登录名密码'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

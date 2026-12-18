@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/theme/theme_provider.dart';
@@ -14,6 +15,7 @@ import '../bili/bili_downloader_screen.dart';
 import '../draw/draw_screen.dart';
 import '../skins/skins_studio_screen.dart';
 import 'auth_sheet.dart';
+import 'login_password_sheet.dart';
 
 /// Pure Apple iOS Settings (`insetGrouped`) Profile screen.
 ///
@@ -29,6 +31,13 @@ class ProfileScreen extends ConsumerWidget {
     final user = session.currentUser;
     final themeMode = ref.watch(themeModeProvider);
     final skinMeta = BubbleSkinCatalog.resolve(user.deco.bubbleSkin);
+    final communityBubbleName = user.deco.communityBubble?.isNotEmpty == true
+        ? session.skinsCatalog
+                  .where((item) => item.id == user.deco.communityBubble)
+                  .firstOrNull
+                  ?.name ??
+              user.deco.communityBubble!
+        : skinMeta.displayName;
     final runtimeInfo = ref.watch(appRuntimeInfoProvider).asData?.value;
     final bottomPad = MediaQuery.paddingOf(context).bottom + 96;
 
@@ -247,9 +256,35 @@ class ProfileScreen extends ConsumerWidget {
 
                   const SizedBox(height: 20),
 
-                  // 2. Grouped Settings: Tools, Skins & Account
+                  // 2. 社区新板块与工具入口
                   _SettingsGroup(
                     children: [
+                      if (!user.newbie) ...[
+                        _SettingsRow(
+                          icon: CupertinoIcons.paperplane_fill,
+                          iconBg: const Color(0xFF2F80ED),
+                          title: '漂流瓶',
+                          trailingText: '扔瓶子 / 捞瓶子',
+                          onTap: () => context.push('/bottles'),
+                        ),
+                        _SettingsRow(
+                          icon: CupertinoIcons.hammer_fill,
+                          iconBg: const Color(0xFF5856D6),
+                          title: '社区共建',
+                          trailingText: '路线图 / 展厅 / 宣传',
+                          onTap: () => context.push('/road'),
+                        ),
+                      ],
+                      if (user.autumnAccess)
+                        _SettingsRow(
+                          icon: CupertinoIcons.wind,
+                          iconBg: const Color(0xFFB7791F),
+                          title: '死如秋叶',
+                          trailingText: user.missGifts > 0
+                              ? '未读礼物 ${user.missGifts}'
+                              : '好久不见 / 跃进',
+                          onTap: () => context.push('/autumn'),
+                        ),
                       _SettingsRow(
                         icon: CupertinoIcons.play_rectangle_fill,
                         iconBg: const Color(0xFFFB7299),
@@ -268,7 +303,7 @@ class ProfileScreen extends ConsumerWidget {
                         icon: CupertinoIcons.sparkles,
                         iconBg: p.primary,
                         title: '社区装扮工坊',
-                        trailingText: skinMeta.displayName,
+                        trailingText: communityBubbleName,
                         onTap: () => Navigator.of(
                           context,
                           rootNavigator: true,
@@ -278,10 +313,18 @@ class ProfileScreen extends ConsumerWidget {
                           ),
                         ),
                       ),
+                      if (session.isLoggedIn)
+                        _SettingsRow(
+                          icon: CupertinoIcons.lock_shield_fill,
+                          iconBg: const Color(0xFF0A84FF),
+                          title: '登录名与密码设置',
+                          trailingText: '客户端直连登录',
+                          onTap: () => showLoginPasswordSheet(context),
+                        ),
                       _SettingsRow(
                         icon: CupertinoIcons.person_badge_plus,
                         iconBg: const Color(0xFF007AFF),
-                        title: session.isLoggedIn ? '切换账号' : '账号密码 / OAuth 登录',
+                        title: session.isLoggedIn ? '切换账号' : '账号密码 / Cookie 登录',
                         onTap: () => showJinhuanAuthSheet(context),
                       ),
                       _SettingsRow(

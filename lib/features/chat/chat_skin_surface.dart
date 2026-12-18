@@ -11,14 +11,22 @@ import 'chat_skin_paint.dart';
 import 'chat_skin_values.dart';
 
 class ChatSkinStyle {
-  ChatSkinStyle(this.sheet, this.origin);
+  ChatSkinStyle(this.sheet, this.origin, {this.sessionCookie});
 
   final ChatSkinSheet sheet;
   final String origin;
+  final String? sessionCookie;
   final _art = <String, ChatSkinArt?>{};
 
   ChatSkinArt? art(String source) => source.startsWith('url(')
-      ? _art.putIfAbsent(source, () => ChatSkinArt.fromCss(source, origin))
+      ? _art.putIfAbsent(
+          source,
+          () => ChatSkinArt.fromCss(
+            source,
+            origin,
+            sessionCookie: sessionCookie,
+          ),
+        )
       : null;
 
   Future<void> precache(BuildContext context, {required bool mine}) async {

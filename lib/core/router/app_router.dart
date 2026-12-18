@@ -6,11 +6,14 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
+import '../../features/autumn/autumn_screen.dart';
+import '../../features/bottles/bottles_screen.dart';
 import '../../features/chat/chat_hub_screen.dart';
 import '../../features/gallery/gallery_screen.dart';
 import '../../features/guess/guess_hub_screen.dart';
 import '../../features/profile/login_screen.dart';
 import '../../features/profile/profile_screen.dart';
+import '../../features/road/road_screen.dart';
 import '../../features/skins/skins_studio_screen.dart';
 import '../storage/app_preferences.dart';
 import '../update/app_update_dialog.dart';
@@ -23,6 +26,9 @@ abstract final class JinhuanRoutes {
   static const String guess = '/guess';
   static const String profile = '/profile';
   static const String skins = '/skins';
+  static const String bottles = '/bottles';
+  static const String road = '/road';
+  static const String autumn = '/autumn';
 }
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -122,6 +128,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: JinhuanRoutes.skins,
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const SkinsStudioScreen(),
+      ),
+      GoRoute(
+        path: JinhuanRoutes.bottles,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const BottlesScreen(),
+      ),
+      GoRoute(
+        path: JinhuanRoutes.road,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const RoadScreen(),
+      ),
+      GoRoute(
+        path: JinhuanRoutes.autumn,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const AutumnScreen(),
       ),
     ],
   );

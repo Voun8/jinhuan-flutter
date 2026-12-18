@@ -15,7 +15,6 @@ import '../storage/app_preferences.dart';
 import '../storage/sticker_preview_cache.dart';
 import '../theme/jinhuan_theme.dart';
 import 'jinhuan_cached_image.dart';
-import 'jinhuan_image_viewer.dart';
 
 /// Official `52dmeme.com` sticker extension table (from live `app.js`).
 const Map<String, String> kJinhuanStickerExt = {
@@ -125,25 +124,31 @@ class EmojiCatalogData {
   final Map<String, String> extMap;
 }
 
-const _emojiCatalogCacheKey = 'emojiPickerCatalog';
+const _emojiCatalogCachePrefix = 'emojiPickerCatalog:';
 
 final emojiCatalogProvider = StreamProvider<EmojiCatalogData>((ref) async* {
-  final preferences = await SharedPreferences.getInstance();
-  final saved = preferences.getString(_emojiCatalogCacheKey);
+  final preloadedPrefs = ref.watch(preloadedPrefsProvider);
+  StickerResolvedExtStore.instance.hydrateSync(preloadedPrefs);
+  scheduleLegacyStickerCacheCleanup(preloadedPrefs);
+
+  final api = ref.watch(jinhuanApiClientProvider);
+  final origin = api.serverOrigin;
+  final cookie = api.sessionCookie;
+  final cacheKey = '$_emojiCatalogCachePrefix$origin';
+
+  final preferences = preloadedPrefs ?? await SharedPreferences.getInstance();
+  final saved = preferences.getString(cacheKey);
   Map<String, dynamic>? cached;
   if (saved != null) {
     try {
       final json = jsonDecode(saved);
       if (json is Map<String, dynamic>) cached = json;
     } on FormatException {
-      await preferences.remove(_emojiCatalogCacheKey);
+      await preferences.remove(cacheKey);
     }
   }
   if (cached != null) yield _buildEmojiCatalog(cached);
 
-  final api = ref.watch(jinhuanApiClientProvider);
-  final origin = api.serverOrigin;
-  final cookie = api.sessionCookie;
   final dio = Dio(
     BaseOptions(
       baseUrl: origin,
@@ -152,20 +157,23 @@ final emojiCatalogProvider = StreamProvider<EmojiCatalogData>((ref) async* {
       headers: kIsWeb
           ? null
           : {
-              'User-Agent': kJinhuanBrowserUserAgent,
+              ...jinhuanMediaHeadersFor(
+                '$origin/stickers/packs.json',
+                serverOrigin: origin,
+                sessionCookie: cookie,
+              ),
               'Accept': 'application/json, text/plain, */*',
-              'Referer': '$origin/',
-              if (cookie != null && cookie.isNotEmpty)
-                'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie',
             },
     ),
   );
   configureKeepAliveDio(dio);
+  ref.onDispose(dio.close);
 
   Future<Object?> fetch(String path) async {
     try {
       return (await dio.get<Object?>(path)).data;
-    } on DioException {
+    } on DioException catch (error) {
+      debugPrint('拉取表情目录 $path 失败: ${error.message}');
       return null;
     }
   }
@@ -185,7 +193,7 @@ final emojiCatalogProvider = StreamProvider<EmojiCatalogData>((ref) async* {
   if (cached == null || updated != saved) {
     yield _buildEmojiCatalog(catalog);
     if (catalog.values.any((part) => part != null)) {
-      await preferences.setString(_emojiCatalogCacheKey, updated);
+      await preferences.setString(cacheKey, updated);
     }
   }
 });
@@ -253,7 +261,8 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
       final key = (p['key'] ?? '').toString();
       final ext = p['ext']?.toString();
       if (key.isNotEmpty && ext != null && ext.isNotEmpty) {
-        extMap.putIfAbsent(key, () => ext);
+        // 服务端 packs.json 的格式声明优先覆盖本地默认映射。
+        extMap[key] = ext;
       }
       final tabKey = (p['tab'] ?? key).toString();
       final rawLabel = (p['label'] ?? key).toString();
@@ -287,11 +296,13 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
         }
       }
       if (items.isNotEmpty) {
+        final tabKey = 'p:${e.key}';
         packTabs.add(
           EmojiTabGroup(
-            key: 'p:${e.key}',
+            key: tabKey,
             label: e.key,
-            items: items,
+            // 对齐网页端 app.js：💗 分组倒序展示，最新入库贴纸排在前面。
+            items: tabKey == 'p:💗' ? items.reversed.toList() : items,
             isPack: true,
           ),
         );
@@ -306,8 +317,8 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
   );
 }
 
-/// Renders either a Unicode emoji, a Fluent emoji PNG, or a `52dmeme.com`
-/// sticker image (`pack:name`) with automatic format fallback.
+/// 渲染 Unicode 表情、Fluent PNG 表情或 `52dmeme.com` 贴纸（`pack:name`），
+/// 自动支持扩展名回退并持久化 `pack:name -> 实际后缀` 映射。
 class JinhuanEmojiGlyph extends ConsumerWidget {
   const JinhuanEmojiGlyph({
     super.key,
@@ -315,17 +326,16 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
     this.size = 28,
     this.extMap,
     this.thumb = true,
-    this.pickerPreview = false,
   });
 
   final String emojiKey;
   final double size;
   final Map<String, String>? extMap;
   final bool thumb;
-  final bool pickerPreview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final preloadedPrefs = ref.watch(preloadedPrefsProvider);
     final api = ref.watch(jinhuanApiClientProvider);
     final origin = api.serverOrigin;
     final dynamicExtMap =
@@ -334,17 +344,25 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
     if (colonIdx > 0) {
       final pack = emojiKey.substring(0, colonIdx);
       final name = emojiKey.substring(colonIdx + 1);
+      final rememberedExt = StickerResolvedExtStore.instance.lookup(
+        pack,
+        name,
+        preloadedPrefs: preloadedPrefs,
+      );
       final primaryExt =
-          dynamicExtMap?[pack] ?? kJinhuanStickerExt[pack] ?? 'png';
+          rememberedExt ??
+          dynamicExtMap?[pack] ??
+          kJinhuanStickerExt[pack] ??
+          'png';
       return _FallbackStickerImage(
-        key: ValueKey((pack, name, primaryExt, thumb, pickerPreview, origin)),
+        key: ValueKey((pack, name, primaryExt, thumb, origin)),
         pack: pack,
         name: name,
         primaryExt: primaryExt,
         size: size,
         thumb: thumb,
-        pickerPreview: pickerPreview,
         api: api,
+        preloadedPrefs: preloadedPrefs,
       );
     }
 
@@ -356,7 +374,6 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
           '$origin/emoji/$fluentName.png',
           size,
           api: api,
-          pickerPreview: pickerPreview,
         ),
         width: size,
         height: size,
@@ -380,9 +397,14 @@ ImageProvider<Object> _emojiImage(
   String url,
   double size, {
   required JinhuanApiClient api,
-  required bool pickerPreview,
 }) {
-  final headers = buildJinhuanMediaHeaders(Uri.tryParse(url), api);
+  final headers = kIsWeb
+      ? null
+      : jinhuanMediaHeadersFor(
+          url,
+          serverOrigin: api.serverOrigin,
+          sessionCookie: api.sessionCookie,
+        );
   return jinhuanCachedImage(
     context,
     url,
@@ -401,8 +423,8 @@ class _FallbackStickerImage extends StatefulWidget {
     required this.primaryExt,
     required this.size,
     required this.thumb,
-    required this.pickerPreview,
     required this.api,
+    this.preloadedPrefs,
   });
 
   final String pack;
@@ -410,56 +432,80 @@ class _FallbackStickerImage extends StatefulWidget {
   final String primaryExt;
   final double size;
   final bool thumb;
-  final bool pickerPreview;
   final JinhuanApiClient api;
+  final SharedPreferences? preloadedPrefs;
 
   @override
   State<_FallbackStickerImage> createState() => _FallbackStickerImageState();
 }
 
 class _FallbackStickerImageState extends State<_FallbackStickerImage> {
-  static final _workingFallbacks = <(bool, String), String>{};
+  static final _workingFallbacks = <String, String>{};
 
-  late final _urls = _stickerUrls();
-  late final _fallbackKey = (widget.pickerPreview, _urls.first);
-  late final _preferred = _workingFallbacks[_fallbackKey];
-  late final _candidates = [
-    ?_preferred,
-    ..._urls.where((url) => url != _preferred),
-  ];
+  late final List<({String url, String ext, bool isThumb})> _entries =
+      _buildEntries();
+  late final String _fallbackKey =
+      '${widget.api.serverOrigin}|${widget.pack}:${widget.name}|${widget.thumb ? 't' : 'f'}';
+  late final List<({String url, String ext, bool isThumb})> _candidates =
+      _orderCandidates();
   int _attempt = 0;
 
-  List<String> _stickerUrls() {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      StickerResolvedExtStore.instance.ensureLoaded(widget.preloadedPrefs),
+    );
+  }
+
+  List<({String url, String ext, bool isThumb})> _buildEntries() {
     final origin = widget.api.serverOrigin;
-    final alts = [
-      'png',
-      'webp',
-      'gif',
-      'jpg',
-    ].where((e) => e != widget.primaryExt).toList();
+    final alts = ['png', 'webp', 'gif', 'jpg']
+        .where((e) => e != widget.primaryExt)
+        .toList();
     return [
       if (widget.thumb &&
           (widget.pack == 'heartgif' || widget.pack == 'touhou'))
-        jinhuanStickerUrl(
+        (
+          url: jinhuanStickerUrl(
+            widget.pack,
+            widget.name,
+            thumb: true,
+            serverOrigin: origin,
+          ),
+          ext: 'webp',
+          isThumb: true,
+        ),
+      (
+        url: jinhuanStickerUrl(
           widget.pack,
           widget.name,
-          thumb: true,
+          extOverride: widget.primaryExt,
           serverOrigin: origin,
         ),
-      jinhuanStickerUrl(
-        widget.pack,
-        widget.name,
-        extOverride: widget.primaryExt,
-        serverOrigin: origin,
+        ext: widget.primaryExt,
+        isThumb: false,
       ),
       for (final ext in alts)
-        jinhuanStickerUrl(
-          widget.pack,
-          widget.name,
-          extOverride: ext,
-          serverOrigin: origin,
+        (
+          url: jinhuanStickerUrl(
+            widget.pack,
+            widget.name,
+            extOverride: ext,
+            serverOrigin: origin,
+          ),
+          ext: ext,
+          isThumb: false,
         ),
     ];
+  }
+
+  List<({String url, String ext, bool isThumb})> _orderCandidates() {
+    final preferredUrl = _workingFallbacks[_fallbackKey];
+    if (preferredUrl == null) return _entries;
+    final matched = _entries.where((e) => e.url == preferredUrl).firstOrNull;
+    if (matched == null) return _entries;
+    return [matched, ..._entries.where((e) => e.url != preferredUrl)];
   }
 
   @override
@@ -473,7 +519,8 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
         style: TextStyle(fontSize: 10, color: context.jinhuan.text3),
       );
     }
-    final url = _candidates[attempt];
+    final candidate = _candidates[attempt];
+    final url = candidate.url;
     return Image(
       key: ValueKey(url),
       image: _emojiImage(
@@ -481,23 +528,29 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
         url,
         widget.size,
         api: widget.api,
-        pickerPreview: widget.pickerPreview,
       ),
       width: widget.size,
       height: widget.size,
       fit: BoxFit.contain,
       frameBuilder: (_, child, frame, _) {
         if (frame == 0 &&
-            url != _urls.first &&
+            url != _entries.first.url &&
             _workingFallbacks[_fallbackKey] != url) {
           if (_workingFallbacks.length >= 256) {
             _workingFallbacks.remove(_workingFallbacks.keys.first);
           }
           _workingFallbacks[_fallbackKey] = url;
-          // Always persist resolved fallback extension to disk cache so chat
-          // stickers never re-probe after app restart.
-          if (!kIsWeb) {
-            unawaited(stickerPreviewCache.rememberFallback(_urls.first, url));
+          // 持久化实际可用扩展名到 SharedPreferences，冷启动直接按真实后缀请求，
+          // 杜绝把动图字节误写入 .png 缓存 key 引发静帧。
+          if (!candidate.isThumb) {
+            unawaited(
+              StickerResolvedExtStore.instance.remember(
+                widget.pack,
+                widget.name,
+                candidate.ext,
+                preloadedPrefs: widget.preloadedPrefs,
+              ),
+            );
           }
         }
         return child;
@@ -508,6 +561,39 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
         });
         return SizedBox(width: widget.size, height: widget.size);
       },
+    );
+  }
+}
+
+/// 渲染 Linux.DO `:shortcode:` 内联表情图片，加载失败自动回退为原始纯文本 `:code:`。
+class _LinuxDoShortcodeGlyph extends StatelessWidget {
+  const _LinuxDoShortcodeGlyph({
+    required this.code,
+    required this.size,
+    this.fallbackStyle,
+  });
+
+  final String code;
+  final double size;
+  final TextStyle? fallbackStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = 'https://cdn.ldstatic.com/images/emoji/twemoji/$code.png';
+    return Image(
+      key: ValueKey(url),
+      image: jinhuanCachedImage(
+        context,
+        url,
+        size,
+        cacheManager: kIsWeb ? null : stickerPreviewCache,
+        cacheKey: kIsWeb ? null : stickerPreviewCacheKey(url),
+        headers: kIsWeb ? null : jinhuanMediaHeadersFor(url),
+      ),
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => Text(':$code:', style: fallbackStyle),
     );
   }
 }
@@ -537,10 +623,11 @@ class JinhuanReplyText extends StatefulWidget {
 }
 
 const _stickerToken = r'\[([a-z0-9_-]+):([a-z0-9_.-]+)\]';
+const _linuxDoShortcodeToken = r':([a-z0-9_+-]+):';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
 final _stickerPattern = RegExp(_stickerToken);
 
-/// Returns sticker keys only when the entire message consists of stickers.
+/// 仅当整条消息完全由 `[pack:name]` 贴纸构成时返回贴纸键列表。
 List<String> jinhuanStandaloneStickerKeys(String body) {
   if (!body.trimLeft().startsWith('[')) return const [];
   final keys = <String>[];
@@ -554,7 +641,13 @@ List<String> jinhuanStandaloneStickerKeys(String body) {
 }
 
 class _JinhuanReplyTextState extends State<JinhuanReplyText> {
-  static final _linksAndStickers = RegExp('$_stickerToken|($jinhuanHttpLink)');
+  // 匹配顺序：链接优先于 :shortcode:，避免 URL 内的 `:port:` 或路径被误判为短码。
+  static final _stickersAndShortcodes = RegExp(
+    '$_stickerToken|$_linuxDoShortcodeToken',
+  );
+  static final _linksStickersAndShortcodes = RegExp(
+    '($jinhuanHttpLink)|$_stickerToken|$_linuxDoShortcodeToken',
+  );
   final _linkRecognizers = <String, TapGestureRecognizer>{};
 
   @override
@@ -587,9 +680,10 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
       return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
     }
 
-    final pattern = widget.onOpenLink == null
-        ? _stickerPattern
-        : _linksAndStickers;
+    final hasLinks = widget.onOpenLink != null;
+    final pattern = hasLinks
+        ? _linksStickersAndShortcodes
+        : _stickersAndShortcodes;
     final matches = pattern.allMatches(text).toList();
     if (matches.isEmpty) {
       return Text(
@@ -607,22 +701,26 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
         spans.add(TextSpan(text: text.substring(cursor, m.start)));
       }
       cursor = m.end;
-      if (m[1] == null) {
-        final address = m[3]!;
-        final uri = Uri.tryParse(address);
+
+      final String? linkAddress = hasLinks ? m.group(1) : null;
+      final String? pack = hasLinks ? m.group(2) : m.group(1);
+      final String? name = hasLinks ? m.group(3) : m.group(2);
+      final String? shortcode = hasLinks ? m.group(4) : m.group(3);
+
+      if (linkAddress != null) {
+        final uri = Uri.tryParse(linkAddress);
         if (uri == null || uri.host.isEmpty) {
-          spans.add(TextSpan(text: address));
+          spans.add(TextSpan(text: linkAddress));
           continue;
         }
         final recognizer = _linkRecognizers.putIfAbsent(
-          address,
-          () =>
-              TapGestureRecognizer()
-                ..onTap = () => widget.onOpenLink?.call(uri),
+          linkAddress,
+          () => TapGestureRecognizer()
+            ..onTap = () => widget.onOpenLink?.call(uri),
         );
         spans.add(
           TextSpan(
-            text: address,
+            text: linkAddress,
             style: TextStyle(
               color: context.jinhuan.primary,
               decoration: TextDecoration.underline,
@@ -632,21 +730,39 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
         );
         continue;
       }
-      final pack = m.group(1)!;
-      final name = m.group(2)!;
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 1.5),
-            child: JinhuanEmojiGlyph(
-              emojiKey: '$pack:$name',
-              size: widget.stickerSize,
-              thumb: false,
+
+      if (shortcode != null) {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1),
+              child: _LinuxDoShortcodeGlyph(
+                code: shortcode,
+                size: widget.stickerSize,
+                fallbackStyle: widget.style,
+              ),
             ),
           ),
-        ),
-      );
+        );
+        continue;
+      }
+
+      if (pack != null && name != null) {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1.5),
+              child: JinhuanEmojiGlyph(
+                emojiKey: '$pack:$name',
+                size: widget.stickerSize,
+                thumb: false,
+              ),
+            ),
+          ),
+        );
+      }
     }
     if (cursor < text.length) {
       spans.add(TextSpan(text: text.substring(cursor)));
@@ -987,7 +1103,6 @@ class _JinhuanEmojiPickerBoardState
                           size: isBigGrid ? 36 : 26,
                           extMap: catalog.extMap,
                           thumb: true,
-                          pickerPreview: true,
                         ),
                       ),
                     );

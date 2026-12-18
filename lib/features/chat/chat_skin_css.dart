@@ -180,11 +180,72 @@ class _Rule {
   }
 }
 
+/// 站点全局浅色 / 深色基础 CSS 变量（与网页端 `style.css` 对齐），
+/// 保证使用 `var(--surface)`、`var(--text)`、`var(--line)`、`var(--primary)` 等变量的皮肤在客户端正常求值。
+const Map<String, String> _siteLightVariables = {
+  '--bg': '#f7f6f0',
+  '--surface': '#ffffff',
+  '--surface-2': '#ebeee7',
+  '--surface-3': '#e1e6dc',
+  '--line': '#d9dfd5',
+  '--text': '#172d25',
+  '--text-2': '#4d5c53',
+  '--text-3': '#647169',
+  '--primary': '#1f6b4f',
+  '--primary-ink': '#ffffff',
+  '--primary-soft': '#e6eedb',
+  '--brand-accent': '#b7ce78',
+  '--like': '#e5484d',
+  '--like-soft': '#fdeceb',
+  '--gold': '#b7791f',
+  '--gold-soft': '#fbf1df',
+  '--accent': '#b7791f',
+  '--accent-soft': '#fbf1df',
+  '--ok': '#1f8a5b',
+  '--err': '#d93a2b',
+};
+
+const Map<String, String> _siteDarkVariables = {
+  '--bg': '#14261f',
+  '--surface': '#1d3329',
+  '--surface-2': '#273e32',
+  '--surface-3': '#30493b',
+  '--line': '#40564a',
+  '--text': '#f7f6f0',
+  '--text-2': '#b6c2b8',
+  '--text-3': '#8a978d',
+  '--primary': '#b7ce78',
+  '--primary-ink': '#172d25',
+  '--primary-soft': '#2b4433',
+  '--brand-accent': '#b7ce78',
+  '--like': '#ff6b6f',
+  '--like-soft': '#3a2224',
+  '--gold': '#e0a64a',
+  '--gold-soft': '#33291a',
+  '--accent': '#e0a64a',
+  '--accent-soft': '#33291a',
+  '--ok': '#1f8a5b',
+  '--err': '#d93a2b',
+};
+
+final _rootThemeSelector = RegExp(
+  r'''^(?::root|html)?\s*\[data-theme\s*=\s*["']?(light|dark)["']?\]\s*$''',
+  caseSensitive: false,
+);
+
 class ChatSkinSheet {
-  ChatSkinSheet._(this._rules, this._defaults, this._animations);
+  ChatSkinSheet._(
+    this._rules,
+    this._defaults,
+    this._darkDefaults,
+    this._lightDefaults,
+    this._animations,
+  );
 
   final List<_Rule> _rules;
   final Map<String, String> _defaults;
+  final Map<String, String> _darkDefaults;
+  final Map<String, String> _lightDefaults;
   final Map<String, List<_Frame>> _animations;
   final _cascades = <ChatSkinEnvironment, ChatSkinCascade>{};
 
@@ -199,7 +260,20 @@ class ChatSkinSheet {
     );
     final rules = <_Rule>[];
     final defaults = <String, String>{};
+    final darkDefaults = <String, String>{};
+    final lightDefaults = <String, String>{};
     final animations = <String, List<_Frame>>{};
+
+    void collectRootVars(
+      Map<String, String> bucket,
+      Map<String, _Declaration> values,
+    ) {
+      for (final entry in values.entries) {
+        if (entry.key.startsWith('--')) {
+          bucket[entry.key] = entry.value.value;
+        }
+      }
+    }
 
     void read(String source, List<String> media) {
       for (final (ruleSelector, body) in _blocks(source)) {
@@ -230,18 +304,42 @@ class ChatSkinSheet {
         } else if (!ruleSelector.startsWith('@')) {
           final values = _declarations(body);
           for (final s in splitSkinCss(ruleSelector, ',')) {
-            if (s == ':root') {
-              defaults.addAll({
-                for (final entry in values.entries)
-                  if (entry.key.startsWith('--')) entry.key: entry.value.value,
-              });
+            final trimmed = s.trim();
+            if (trimmed == ':root' || trimmed == 'html') {
+              // 支持媒体查询内的根暗黑/浅色变量块（如 `@media (prefers-color-scheme: dark) { :root { ... } }`）。
+              final prefersDark = media.any(
+                (q) => q.contains('prefers-color-scheme') && q.contains('dark'),
+              );
+              final prefersLight = media.any(
+                (q) =>
+                    q.contains('prefers-color-scheme') && q.contains('light'),
+              );
+              collectRootVars(
+                prefersDark
+                    ? darkDefaults
+                    : prefersLight
+                    ? lightDefaults
+                    : defaults,
+                values,
+              );
               continue;
             }
-            final match = target.firstMatch(s);
+            final rootTheme = _rootThemeSelector.firstMatch(trimmed);
+            if (rootTheme != null) {
+              collectRootVars(
+                rootTheme[1]!.toLowerCase() == 'dark'
+                    ? darkDefaults
+                    : lightDefaults,
+                values,
+              );
+              continue;
+            }
+            final match = target.firstMatch(trimmed);
             if (match == null) continue;
-            final tail = s.substring(match.end);
+            final tail = trimmed.substring(match.end);
             if (selector != null &&
-                (_webOnlyState.hasMatch(s) || _nestedElement.hasMatch(tail))) {
+                (_webOnlyState.hasMatch(trimmed) ||
+                    _nestedElement.hasMatch(tail))) {
               continue;
             }
             final layer = tail.endsWith('::before')
@@ -251,14 +349,20 @@ class ChatSkinSheet {
                 : tail.contains('.cskin-title-name')
                 ? ChatSkinLayer.label
                 : ChatSkinLayer.box;
-            rules.add(_Rule(layer, s, media, values));
+            rules.add(_Rule(layer, trimmed, media, values));
           }
         }
       }
     }
 
     read(css.replaceAll(RegExp(r'/\*[\s\S]*?\*/'), ''), const []);
-    return ChatSkinSheet._(rules, defaults, animations);
+    return ChatSkinSheet._(
+      rules,
+      defaults,
+      darkDefaults,
+      lightDefaults,
+      animations,
+    );
   }
 
   ChatSkinCascade cascade(ChatSkinEnvironment environment) =>
@@ -276,7 +380,12 @@ class ChatSkinSheet {
             (key, value) => _assign(declarations, key, value),
           );
         }
-        return ChatSkinCascade._(layers, _defaults, _animations);
+        final resolvedDefaults = <String, String>{
+          ...(environment.dark ? _siteDarkVariables : _siteLightVariables),
+          ..._defaults,
+          ...(environment.dark ? _darkDefaults : _lightDefaults),
+        };
+        return ChatSkinCascade._(layers, resolvedDefaults, _animations);
       });
 }
 

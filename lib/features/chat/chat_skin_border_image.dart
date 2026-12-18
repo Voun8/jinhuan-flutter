@@ -13,6 +13,8 @@ class SkinBorderImage {
     this.width, {
     this.fill = false,
     this.outset = EdgeInsets.zero,
+    this.repeatX = 'stretch',
+    this.repeatY = 'stretch',
   });
 
   final String source;
@@ -20,6 +22,12 @@ class SkinBorderImage {
   final EdgeInsets width;
   final bool fill;
   final EdgeInsets outset;
+
+  /// `border-image-repeat` 水平与垂直重复模式（`stretch` | `repeat` | `round` | `space`）。
+  final String repeatX;
+  final String repeatY;
+
+  static const _repeatModes = {'stretch', 'repeat', 'round', 'space'};
 
   static SkinBorderImage? read(
     Map<String, String> css,
@@ -31,15 +39,52 @@ class SkinBorderImage {
     String? slice;
     String? width;
     String? outset;
+    String? repeat;
     for (final MapEntry(:key, :value) in css.entries) {
       switch (key) {
         case 'border-image':
           final parts = splitSkinCss(value, '/');
           final words = skinCssWords(parts.first);
           source = words.firstOrNull;
-          slice = words.skip(1).join(' ');
+          final tailWords = <String>[];
+          final sliceWords = <String>[];
+          for (final word in words.skip(1)) {
+            if (_repeatModes.contains(word)) {
+              tailWords.add(word);
+            } else {
+              sliceWords.add(word);
+            }
+          }
+          slice = sliceWords.join(' ');
           width = parts.elementAtOrNull(1);
-          outset = parts.elementAtOrNull(2);
+          final rawOutset = parts.elementAtOrNull(2);
+          if (rawOutset != null) {
+            final outsetTokens = skinCssWords(rawOutset);
+            final outsetLengths = <String>[];
+            for (final word in outsetTokens) {
+              if (_repeatModes.contains(word)) {
+                tailWords.add(word);
+              } else {
+                outsetLengths.add(word);
+              }
+            }
+            outset = outsetLengths.isEmpty ? null : outsetLengths.join(' ');
+          }
+          if (width != null) {
+            final widthTokens = skinCssWords(width);
+            final widthLengths = <String>[];
+            for (final word in widthTokens) {
+              if (_repeatModes.contains(word)) {
+                tailWords.add(word);
+              } else {
+                widthLengths.add(word);
+              }
+            }
+            width = widthLengths.isEmpty ? null : widthLengths.join(' ');
+          }
+          if (tailWords.isNotEmpty) {
+            repeat = tailWords.join(' ');
+          }
         case 'border-image-source':
           source = value;
         case 'border-image-slice':
@@ -48,6 +93,8 @@ class SkinBorderImage {
           width = value;
         case 'border-image-outset':
           outset = value;
+        case 'border-image-repeat':
+          repeat = value;
       }
     }
     if (source == null || !source.startsWith('url(')) return null;
@@ -77,6 +124,12 @@ class SkinBorderImage {
       );
     }
 
+    final repeatWords = skinCssWords(repeat ?? '')
+        .where(_repeatModes.contains)
+        .toList();
+    final repeatX = repeatWords.firstOrNull ?? 'stretch';
+    final repeatY = repeatWords.elementAtOrNull(1) ?? repeatX;
+
     final slices = skinCssWords(slice ?? '100%');
     return SkinBorderImage(
       source,
@@ -84,6 +137,8 @@ class SkinBorderImage {
       dimensions(width, border),
       fill: slices.contains('fill'),
       outset: outset == null ? EdgeInsets.zero : dimensions(outset, border),
+      repeatX: repeatX,
+      repeatY: repeatY,
     );
   }
 }
@@ -207,10 +262,77 @@ class _BorderArtPainter extends CustomPainter {
           targetY[row + 1],
         );
         if (!source.isEmpty && !target.isEmpty) {
-          canvas.drawImageRect(image, source, target, paint);
+          _drawSlice(
+            canvas,
+            source,
+            target,
+            paint,
+            row: row,
+            column: column,
+          );
         }
       }
     }
+  }
+
+  /// 按 `border-image-repeat` 绘制九宫格边/中心区域（支持 `stretch`、`repeat`、`round`）。
+  void _drawSlice(
+    Canvas canvas,
+    Rect source,
+    Rect target,
+    Paint paint, {
+    required int row,
+    required int column,
+  }) {
+    final isCorner = row != 1 && column != 1;
+    if (isCorner || (border.repeatX == 'stretch' && border.repeatY == 'stretch')) {
+      canvas.drawImageRect(image, source, target, paint);
+      return;
+    }
+
+    final modeX = column == 1 ? border.repeatX : 'stretch';
+    final modeY = row == 1 ? border.repeatY : 'stretch';
+    if (modeX == 'stretch' && modeY == 'stretch') {
+      canvas.drawImageRect(image, source, target, paint);
+      return;
+    }
+
+    // 边块平铺时保持另一维缩放后的纵横比，符合 CSS Border Image Level 3 规范。
+    final baseTileW = modeX == 'stretch'
+        ? target.width
+        : math.max(1.0, source.width * (target.height / source.height));
+    final baseTileH = modeY == 'stretch'
+        ? target.height
+        : math.max(1.0, source.height * (target.width / source.width));
+
+    final countX = modeX == 'stretch'
+        ? 1
+        : modeX == 'round'
+        ? math.max(1, (target.width / baseTileW).round())
+        : (target.width / baseTileW).ceil().clamp(1, 128);
+    final countY = modeY == 'stretch'
+        ? 1
+        : modeY == 'round'
+        ? math.max(1, (target.height / baseTileH).round())
+        : (target.height / baseTileH).ceil().clamp(1, 128);
+
+    final tileW = modeX == 'round' ? target.width / countX : baseTileW;
+    final tileH = modeY == 'round' ? target.height / countY : baseTileH;
+
+    canvas.save();
+    canvas.clipRect(target);
+    for (var iy = 0; iy < countY; iy++) {
+      for (var ix = 0; ix < countX; ix++) {
+        final tileRect = Rect.fromLTWH(
+          target.left + ix * tileW,
+          target.top + iy * tileH,
+          tileW,
+          tileH,
+        );
+        canvas.drawImageRect(image, source, tileRect, paint);
+      }
+    }
+    canvas.restore();
   }
 
   @override

@@ -40,7 +40,7 @@ String _siteHost(String host) => host
     .replaceFirst(RegExp(r'\.$'), '')
     .replaceFirst(RegExp(r'^www\.'), '');
 
-/// Match the site's indexing order before excluding direct image links.
+/// 与站点索引顺序保持一致，再排除直链图片。
 Iterable<({int index, Uri uri})> chatWebLinks(
   ChatMessage message,
   String siteHost,
@@ -100,8 +100,8 @@ Future<void> openChatLink(
   var opened = false;
   try {
     opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-  } on Exception {
-    // Some devices have no app registered for the address.
+  } on Exception catch (error) {
+    debugPrint('打开外链失败 ($uri): $error');
   }
   if (!opened && context.mounted) {
     JinhuanToast.show(context, '无法打开链接');
@@ -171,6 +171,32 @@ class _ChatLinkCard extends ConsumerWidget {
   final double width;
   final ValueChanged<Uri> onOpen;
 
+  ImageProvider<Object> _buildCoverImageProvider(
+    BuildContext context,
+    String coverUrl,
+    JinhuanApiClient api,
+  ) {
+    final headers = kIsWeb
+        ? null
+        : jinhuanMediaHeadersFor(
+            coverUrl,
+            serverOrigin: api.serverOrigin,
+            sessionCookie: api.sessionCookie,
+          );
+    final base = NetworkImage(coverUrl, headers: headers);
+    if (kIsWeb) return base;
+    final decodePx =
+        (((56 * MediaQuery.devicePixelRatioOf(context)).ceil() + 63) ~/ 64) *
+        64;
+    final clamped = decodePx.clamp(64, 256);
+    return ResizeImage(
+      base,
+      width: clamped,
+      height: clamped,
+      policy: ResizeImagePolicy.fit,
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.jinhuan;
@@ -188,7 +214,6 @@ class _ChatLinkCard extends ConsumerWidget {
     final cover =
         '/api/chat/messages/$messageId/preview/link/cover?index=$index';
     final api = ref.watch(jinhuanApiClientProvider);
-    final cookie = api.sessionCookie;
     return SizedBox(
       width: width,
       child: Material(
@@ -240,15 +265,11 @@ class _ChatLinkCard extends ConsumerWidget {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(6),
                       child: Image(
-                        image: jinhuanCachedProvider(
+                        // 外链预览封面直连网络并按 56dp 下采样，不再写入 jinhuanMediaCache 磁盘目录。
+                        image: _buildCoverImageProvider(
+                          context,
                           '${api.serverOrigin}$cover',
-                          headers: kIsWeb || cookie == null || cookie.isEmpty
-                              ? null
-                              : {
-                                  'Cookie': cookie.contains('=')
-                                      ? cookie
-                                      : 'sid=$cookie',
-                                },
+                          api,
                         ),
                         width: 56,
                         height: 56,

@@ -1,6 +1,250 @@
 import 'gallery_model.dart';
 import 'user_model.dart';
 
+/// 红包规则常量，与网页端 `dcoin-packet-rules.ts`、`coin-packets.ts`、`redpacket.ts` 保持一致。
+abstract final class RedPacketRules {
+  static const int maxDcoinAmount = 5000000;
+  static const int minDcoinAmount = 1;
+  static const int minCount = 1;
+  static const int maxCount = 100;
+  static const int minMinutes = 1;
+  static const int maxMinutes = 1440;
+  static const int defaultMinutes = 1440;
+  static const int minCipherSecretLength = 6;
+  static const int maxCipherSecretLength = 18;
+  static const int maxPhraseLength = 1000;
+  static const int maxPromptLength = 120;
+
+  /// 字谜红包支持的玩法与说明，对齐网页端 `redpacket.js` 中的 `GAMES`。
+  static const Map<String, ({String title, String hint})> cipherGames = {
+    'reverse': (title: '倒放咒语 · 入门', hint: '从右往左读。'),
+    'pairs': (title: '错位电波 · 入门', hint: '每两个字交换，落单的字不动。'),
+    'tiles': (title: '弹幕拼字', hint: '点字块，拼出谜底。'),
+    'rails': (title: '双轨密码', hint: '上下两行交替取字，先上后下。上行从左往右，下行从右往左。'),
+    'stairs': (title: '回廊字阵', hint: '从最下面一行的左边出发，读完往上一行，换个方向继续读。空格跳过。'),
+    'radio': (title: '两步电台', hint: '先把末尾两个字搬到最前，再将每两个字交换位置；落单的字不动。'),
+  };
+}
+
+/// 密语（字谜）红包的结构化线索，对应服务端 `packetClue` 返回的 `clue` 对象。
+class RedPacketClue {
+  const RedPacketClue({this.text, this.tiles = const [], this.rows = const []});
+
+  final String? text;
+  final List<String> tiles;
+  final List<List<String?>> rows;
+
+  bool get isEmpty =>
+      (text == null || text!.isEmpty) && tiles.isEmpty && rows.isEmpty;
+
+  /// 将结构化线索转为适合单行/摘要展示的纯文本。
+  String? get summaryText {
+    if (text != null && text!.isNotEmpty) return text;
+    if (tiles.isNotEmpty) return tiles.join(' ');
+    if (rows.isNotEmpty) {
+      return rows
+          .map((row) => row.map((cell) => cell ?? '·').join(''))
+          .join(' / ');
+    }
+    return null;
+  }
+
+  factory RedPacketClue.fromRaw(Object? raw) {
+    if (raw is String) {
+      final trimmed = raw.trim();
+      return trimmed.isEmpty
+          ? const RedPacketClue()
+          : RedPacketClue(text: trimmed);
+    }
+    if (raw is! Map) return const RedPacketClue();
+    final text = raw['text']?.toString();
+    final rawTiles = raw['tiles'];
+    final tiles = rawTiles is List
+        ? rawTiles.map((e) => e.toString()).toList(growable: false)
+        : const <String>[];
+    final rawRows = raw['rows'];
+    final rows = rawRows is List
+        ? rawRows
+              .whereType<List>()
+              .map(
+                (row) => row
+                    .map((cell) => cell?.toString())
+                    .toList(growable: false),
+              )
+              .toList(growable: false)
+        : const <List<String?>>[];
+    return RedPacketClue(
+      text: text != null && text.isNotEmpty ? text : null,
+      tiles: tiles,
+      rows: rows,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      if (text != null) 'text': text,
+      if (tiles.isNotEmpty) 'tiles': tiles,
+      if (rows.isNotEmpty) 'rows': rows,
+    };
+  }
+}
+
+/// 群红包袋中单个已领取用户的结算条目（对应 `redpack.bag.people[]`）。
+class RedPacketBagPerson {
+  const RedPacketBagPerson({
+    required this.userId,
+    required this.username,
+    required this.name,
+    required this.amount,
+    this.pending = false,
+    this.luck,
+  });
+
+  final int userId;
+  final String username;
+  final String name;
+  final num amount;
+  final bool pending;
+  final String? luck; // 'king' | 'last' | null
+
+  bool get isKing => luck == 'king';
+  bool get isLast => luck == 'last';
+
+  factory RedPacketBagPerson.fromJson(Map<String, dynamic> json) {
+    final amountRaw = json['amount'];
+    final amount = amountRaw is num
+        ? amountRaw
+        : num.tryParse(amountRaw?.toString() ?? '') ?? 0;
+    return RedPacketBagPerson(
+      userId: (json['user_id'] as num?)?.toInt() ?? 0,
+      username: (json['username'] ?? '').toString(),
+      name: (json['name'] ?? json['username'] ?? '群成员').toString(),
+      amount: amount,
+      pending: json['pending'] == true,
+      luck: json['luck']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'user_id': userId,
+      'username': username,
+      'name': name,
+      'amount': amount,
+      'pending': pending,
+      if (luck != null) 'luck': luck,
+    };
+  }
+}
+
+/// 群红包袋中每条红包的结算摘要信息（对应服务端 `packetBagInfo` 下发的 `redpack.bag`）。
+class RedPacketBagInfo {
+  const RedPacketBagInfo({
+    this.endsAt,
+    this.ended = false,
+    this.why,
+    this.claimed = 0,
+    this.count,
+    this.unit = 'D币',
+    this.people = const [],
+  });
+
+  final DateTime? endsAt;
+  final bool ended;
+  final String? why; // 'full' | 'expired' | 'closed' | null
+  final int claimed;
+  final int? count;
+  final String unit;
+  final List<RedPacketBagPerson> people;
+
+  List<RedPacketBagPerson> get kings =>
+      people.where((person) => person.isKing).toList(growable: false);
+  List<RedPacketBagPerson> get lasts =>
+      people.where((person) => person.isLast).toList(growable: false);
+
+  factory RedPacketBagInfo.fromJson(Map<String, dynamic> json) {
+    final endsAtRaw = (json['ends_at'] as num?)?.toInt();
+    final rawPeople = json['people'];
+    return RedPacketBagInfo(
+      endsAt: endsAtRaw != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              endsAtRaw > 1000000000000 ? endsAtRaw : endsAtRaw * 1000,
+            )
+          : null,
+      ended: json['ended'] == true,
+      why: json['why']?.toString(),
+      claimed: (json['claimed'] as num?)?.toInt() ?? 0,
+      count: (json['count'] as num?)?.toInt(),
+      unit: (json['unit'] ?? 'D币').toString(),
+      people: rawPeople is List
+          ? rawPeople
+                .whereType<Map<String, dynamic>>()
+                .map(RedPacketBagPerson.fromJson)
+                .toList(growable: false)
+          : const [],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      if (endsAt != null) 'ends_at': endsAt!.millisecondsSinceEpoch ~/ 1000,
+      'ended': ended,
+      if (why != null) 'why': why,
+      'claimed': claimed,
+      if (count != null) 'count': count,
+      'unit': unit,
+      'people': people.map((person) => person.toJson()).toList(),
+    };
+  }
+}
+
+/// 群红包袋分页响应（`GET /api/chat/groups/:id/redpacks`）。
+class RedPacketBagPage {
+  const RedPacketBagPage({
+    required this.items,
+    this.more = false,
+    this.next,
+  });
+
+  final List<ChatMessage> items;
+  final bool more;
+  final int? next;
+
+  factory RedPacketBagPage.fromJson(Map<String, dynamic> json) {
+    return RedPacketBagPage(
+      items: ChatMessage.listFromJson(json['items']),
+      more: json['more'] == true,
+      next: (json['next'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// 根据网页端 `packetLuckRanks` 规则在已结算拼手气列表中动态计算手气王与手气亡。
+List<RedPacketClaim> resolveRedPacketLuckRanks(
+  List<RedPacketClaim> claims, {
+  required bool complete,
+  required bool isRandom,
+}) {
+  if (!complete || !isRandom || claims.length < 2) {
+    return claims;
+  }
+  if (claims.any((claim) => claim.isKing || claim.isLast)) {
+    return claims;
+  }
+  final amounts = claims.map((claim) => claim.amountValue).toList();
+  final high = amounts.reduce((a, b) => a > b ? a : b);
+  final low = amounts.reduce((a, b) => a < b ? a : b);
+  if (high <= low) return claims;
+  return claims
+      .map(
+        (claim) => claim.copyWith(
+          isKing: claim.amountValue == high,
+          isLast: claim.amountValue == low,
+        ),
+      )
+      .toList(growable: false);
+}
+
 class RedPacketClaim {
   const RedPacketClaim({
     required this.userId,
@@ -8,19 +252,24 @@ class RedPacketClaim {
     required this.name,
     this.avatar,
     required this.amount,
+    double? amountValue,
     required this.claimedAt,
     this.isKing = false,
     this.isLast = false,
-  });
+    this.state,
+  }) : rawAmountValue = amountValue;
 
   final int userId;
   final String username;
   final String name;
   final String? avatar;
   final int amount;
+  final double? rawAmountValue;
+  double get amountValue => rawAmountValue ?? amount.toDouble();
   final DateTime claimedAt;
   final bool isKing; // 手气王
   final bool isLast; // 手气亡
+  final String? state; // 站内奖池发放状态：'accepted' | 'pending' | ...
 
   RedPacketClaim copyWith({
     int? userId,
@@ -28,9 +277,11 @@ class RedPacketClaim {
     String? name,
     String? avatar,
     int? amount,
+    double? amountValue,
     DateTime? claimedAt,
     bool? isKing,
     bool? isLast,
+    String? state,
   }) {
     return RedPacketClaim(
       userId: userId ?? this.userId,
@@ -38,27 +289,36 @@ class RedPacketClaim {
       name: name ?? this.name,
       avatar: avatar ?? this.avatar,
       amount: amount ?? this.amount,
+      amountValue: amountValue ?? this.amountValue,
       claimedAt: claimedAt ?? this.claimedAt,
       isKing: isKing ?? this.isKing,
       isLast: isLast ?? this.isLast,
+      state: state ?? this.state,
     );
   }
 
   factory RedPacketClaim.fromJson(Map<String, dynamic> json) {
-    final ts = (json['claimed_at'] as num?)?.toInt();
+    final ts = ((json['claimed_at'] ?? json['at']) as num?)?.toInt();
+    final rawAmount = json['amount'];
+    final parsedDouble = rawAmount is num
+        ? rawAmount.toDouble()
+        : double.tryParse(rawAmount?.toString() ?? '') ?? 0;
+    final luck = json['luck']?.toString();
     return RedPacketClaim(
-      userId: (json['user_id'] as num?)?.toInt() ?? 0,
+      userId: ((json['recipient_id'] ?? json['user_id']) as num?)?.toInt() ?? 0,
       username: (json['username'] ?? 'user').toString(),
       name: (json['name'] ?? json['username'] ?? '群友').toString(),
       avatar: json['avatar']?.toString(),
-      amount: (json['amount'] as num?)?.toInt() ?? 0,
+      amount: parsedDouble.round(),
+      amountValue: parsedDouble,
       claimedAt: ts != null
           ? DateTime.fromMillisecondsSinceEpoch(
               ts > 1000000000000 ? ts : ts * 1000,
             )
           : DateTime.now(),
-      isKing: json['is_king'] == true || json['king'] == true,
-      isLast: json['is_last'] == true || json['last'] == true,
+      isKing: json['is_king'] == true || json['king'] == true || luck == 'king',
+      isLast: json['is_last'] == true || json['last'] == true || luck == 'last',
+      state: json['state']?.toString(),
     );
   }
 
@@ -72,6 +332,7 @@ class RedPacketClaim {
       'claimed_at': claimedAt.millisecondsSinceEpoch ~/ 1000,
       'is_king': isKing,
       'is_last': isLast,
+      if (state != null) 'state': state,
     };
   }
 }
@@ -80,12 +341,17 @@ class RedPacketInfo {
   const RedPacketInfo({
     required this.id,
     this.provider = 'coin52',
+    this.paymentProvider,
+    this.currency = 'D币',
     this.mode = 'open',
+    this.game = '',
     this.kind = 'random',
     required this.prompt,
     this.phrase,
     this.clue,
+    this.clueData,
     this.secret,
+    this.secretLength,
     required this.totalAmount,
     required this.totalCount,
     required this.remainingCount,
@@ -97,19 +363,28 @@ class RedPacketInfo {
     this.state = 'active',
     required this.senderId,
     required this.senderName,
+    this.isOwner = false,
+    this.refundedAt,
     this.claimedByMe = false,
     this.myClaimAmount,
+    this.rewardError,
     this.claims = const [],
+    this.bag,
   });
 
   final String id;
   final String provider; // 'coin52' | 'native' | 'ldc' | 'free_guess'
+  final String? paymentProvider; // 'coin52' | 'credit' | 'fish'
+  final String currency; // 'D币' | 'LDC'
   final String mode; // 'open' | 'phrase' | 'cipher' | 'image' | 'guess'
+  final String game; // 'coin52' | 'reverse' | 'pairs' | 'tiles' | 'rails' | 'stairs' | 'radio' | ...
   final String kind; // 'random' | 'fixed'
   final String prompt;
   final String? phrase;
   final String? clue;
+  final RedPacketClue? clueData;
   final String? secret;
+  final int? secretLength;
   final int totalAmount;
   final int totalCount;
   final int remainingCount;
@@ -118,34 +393,79 @@ class RedPacketInfo {
   final bool hasCountLimit;
   final bool hasExpiry;
   final DateTime expiresAt;
-  final String state; // 'active' | 'exhausted' | 'expired'
+  final String state; // 'active' | 'exhausted' | 'expired' | 'closed'
   final int senderId;
   final String senderName;
+  final bool isOwner;
+  final DateTime? refundedAt;
   final bool claimedByMe;
   final int? myClaimAmount;
+  final String? rewardError;
   final List<RedPacketClaim> claims;
+  final RedPacketBagInfo? bag;
+
+  /// 当前红包是否采用 D 币作为资金渠道（纯 D 币包或附加 D 币奖池的站内玩法包）。
+  bool get usesDcoin =>
+      provider == 'coin52' || paymentProvider == 'coin52' || currency == 'D币';
+
+  /// 判断当前用户是否是发包者（兼容后端下发的 `owner` 与前端 `senderId == currentUserId` 兜底）。
+  bool isOwnedBy(int? currentUserId) =>
+      isOwner ||
+      (currentUserId != null && currentUserId > 0 && senderId == currentUserId);
+
+  /// 禁止自领自己的 D 币红包（含纯 D 币红包及带 D 币奖池的口令/字谜包）。
+  bool isSelfClaimBlockedFor(int? currentUserId) =>
+      isOwnedBy(currentUserId) &&
+      (provider == 'coin52' ||
+          paymentProvider == 'coin52' ||
+          (provider == 'native' && totalAmount > 0 && usesDcoin));
 
   bool get isExhausted =>
-      state == 'exhausted' || (hasCountLimit && remainingCount <= 0);
+      state == 'exhausted' ||
+      bag?.why == 'full' ||
+      (hasCountLimit && remainingCount <= 0);
   bool get isExpired =>
-      state == 'expired' || (hasExpiry && DateTime.now().isAfter(expiresAt));
-  bool get isOpenable => !claimedByMe && !isExhausted && !isExpired;
+      state == 'expired' ||
+      bag?.why == 'expired' ||
+      (hasExpiry && DateTime.now().isAfter(expiresAt));
+  bool get isClosed => state == 'closed' || bag?.ended == true;
+  bool get isSettled => isExhausted || isExpired || isClosed;
+  bool get isOpenable =>
+      !isOwner && !claimedByMe && !isExhausted && !isExpired && !isClosed;
+
+  /// 按当前登录用户校验是否可拆/可领（包含禁止自领校验）。
+  bool canOpenFor(int? currentUserId) =>
+      !isSelfClaimBlockedFor(currentUserId) && isOpenable;
+
+  /// 计算附带手气王/手气亡标记的领取记录。
+  List<RedPacketClaim> get rankedClaims => resolveRedPacketLuckRanks(
+    claims,
+    complete: isSettled,
+    isRandom: kind == 'random',
+  );
+
   String get typeBadge {
     if (mode == 'phrase') return '复读红包';
-    if (mode == 'cipher' || mode == 'image') return '密语红包';
-    if (mode == 'guess') return '猜词红包';
+    if (mode == 'cipher') return '字谜红包';
+    if (mode == 'image') return '识图红包';
+    if (mode == 'guess' || game == 'free_guess' || game == 'ldc') return '猜词红包';
     return kind == 'fixed' ? '等额D币' : '拼手气';
   }
 
   RedPacketInfo copyWith({
     String? id,
     String? provider,
+    String? paymentProvider,
+    String? currency,
     String? mode,
+    String? game,
     String? kind,
     String? prompt,
     String? phrase,
     String? clue,
+    RedPacketClue? clueData,
     String? secret,
+    int? secretLength,
     int? totalAmount,
     int? totalCount,
     int? remainingCount,
@@ -157,19 +477,28 @@ class RedPacketInfo {
     String? state,
     int? senderId,
     String? senderName,
+    bool? isOwner,
+    DateTime? refundedAt,
     bool? claimedByMe,
     int? myClaimAmount,
+    String? rewardError,
     List<RedPacketClaim>? claims,
+    RedPacketBagInfo? bag,
   }) {
     return RedPacketInfo(
       id: id ?? this.id,
       provider: provider ?? this.provider,
+      paymentProvider: paymentProvider ?? this.paymentProvider,
+      currency: currency ?? this.currency,
       mode: mode ?? this.mode,
+      game: game ?? this.game,
       kind: kind ?? this.kind,
       prompt: prompt ?? this.prompt,
       phrase: phrase ?? this.phrase,
       clue: clue ?? this.clue,
+      clueData: clueData ?? this.clueData,
       secret: secret ?? this.secret,
+      secretLength: secretLength ?? this.secretLength,
       totalAmount: totalAmount ?? this.totalAmount,
       totalCount: totalCount ?? this.totalCount,
       remainingCount: remainingCount ?? this.remainingCount,
@@ -181,10 +510,21 @@ class RedPacketInfo {
       state: state ?? this.state,
       senderId: senderId ?? this.senderId,
       senderName: senderName ?? this.senderName,
+      isOwner: isOwner ?? this.isOwner,
+      refundedAt: refundedAt ?? this.refundedAt,
       claimedByMe: claimedByMe ?? this.claimedByMe,
       myClaimAmount: myClaimAmount ?? this.myClaimAmount,
+      rewardError: rewardError ?? this.rewardError,
       claims: claims ?? this.claims,
+      bag: bag ?? this.bag,
     );
+  }
+
+  static int? _parseIntAmount(Object? raw) {
+    if (raw == null) return null;
+    if (raw is num) return raw.round();
+    final parsed = double.tryParse(raw.toString().trim());
+    return parsed?.round();
   }
 
   factory RedPacketInfo.fromJson(
@@ -204,46 +544,100 @@ class RedPacketInfo {
     final ldc = json['ldc'] is Map<String, dynamic>
         ? json['ldc'] as Map<String, dynamic>
         : const <String, dynamic>{};
+    final bagJson = json['bag'] is Map<String, dynamic>
+        ? json['bag'] as Map<String, dynamic>
+        : null;
+    final bag = bagJson != null ? RedPacketBagInfo.fromJson(bagJson) : null;
+
     final provider = (json['provider'] ?? 'coin52').toString();
+    final paymentProvider =
+        (reward['payment_provider'] ??
+                ldc['payment_provider'] ??
+                json['payment_provider'] ??
+                (provider == 'coin52' ? 'coin52' : null))
+            ?.toString();
+    final currency =
+        (coin52['currency'] ??
+                reward['currency'] ??
+                ldc['currency'] ??
+                bag?.unit ??
+                (paymentProvider == 'coin52' || provider == 'coin52'
+                    ? 'D币'
+                    : 'D币'))
+            .toString();
     final mode = (json['mode'] ?? 'open').toString();
+    final game = (json['game'] ?? '').toString();
     final expRaw =
         (coin52['expires_at'] ??
                 reward['ends_at'] ??
                 ldc['ends_at'] ??
+                bagJson?['ends_at'] ??
                 snapshot['expires_at'] ??
                 json['expires_at'])
             as num?;
+    final refundedRaw = (coin52['refunded_at'] ?? json['refunded_at']) as num?;
     final rawClaims =
         coin52['recipients'] ??
+        reward['recipients'] ??
         reward['claims'] ??
+        ldc['recipients'] ??
         ldc['claims'] ??
         json['claims'];
+
+    final totalCountRaw =
+        snapshot['total'] ??
+        coin52['count'] ??
+        reward['count'] ??
+        ldc['count'] ??
+        bagJson?['count'] ??
+        json['ldc_count'] ??
+        json['total_count'];
+    final totalCount = (totalCountRaw as num?)?.toInt() ?? 0;
+
+    final claimedCountRaw =
+        reward['claimed_count'] ??
+        ldc['claimed_count'] ??
+        bagJson?['claimed'];
+    final claimedCount = (claimedCountRaw as num?)?.toInt();
+
     final remainingRaw =
         snapshot['remaining'] ??
         coin52['remaining_count'] ??
         reward['remaining'] ??
         ldc['remaining'] ??
         json['remaining_count'];
-    final totalCountRaw =
-        snapshot['total'] ??
-        coin52['count'] ??
-        reward['count'] ??
-        ldc['count'] ??
-        json['ldc_count'] ??
-        json['total_count'];
+    final computedRemaining = remainingRaw != null
+        ? (remainingRaw as num).toInt()
+        : (claimedCount != null && totalCount > 0
+              ? (totalCount - claimedCount).clamp(0, totalCount)
+              : null);
+    final hasCountLimit =
+        computedRemaining != null ||
+        ((provider == 'coin52' ||
+                reward.isNotEmpty ||
+                ldc.isNotEmpty ||
+                bag?.count != null) &&
+            totalCount > 0);
+    final remainingCount =
+        computedRemaining ?? (hasCountLimit ? totalCount : 0);
+
     final totalAmountRaw =
         coin52['total'] ??
         reward['total'] ??
         ldc['total'] ??
         json['ldc_total'] ??
         json['total_amount'];
-    final hasCountLimit =
-        remainingRaw != null || (provider == 'coin52' && totalCountRaw != null);
-    final totalCount = (totalCountRaw as num?)?.toInt() ?? 0;
-    final remainingCount =
-        (remainingRaw as num?)?.toInt() ?? (hasCountLimit ? totalCount : 0);
+
+    final rewardMine = reward['mine'] is Map<String, dynamic>
+        ? reward['mine'] as Map<String, dynamic>
+        : null;
+    final ldcMine = ldc['mine'] is Map<String, dynamic>
+        ? ldc['mine'] as Map<String, dynamic>
+        : null;
     final myClaimRaw =
         coin52['mine'] ??
+        rewardMine?['amount'] ??
+        ldcMine?['amount'] ??
         reward['my_amount'] ??
         ldc['my_amount'] ??
         json['my_claim_amount'];
@@ -254,39 +648,74 @@ class RedPacketInfo {
         myClaimRaw != null ||
         reward['claimed'] == true ||
         ldc['claimed'] == true;
+
     final rawState =
         (snapshot['state'] ??
                 coin52['state'] ??
                 reward['state'] ??
                 ldc['state'] ??
+                (bag?.why ?? (bag?.ended == true ? 'closed' : null)) ??
                 json['state'] ??
                 'active')
             .toString();
-    final normalizedState = rawState == 'open' ? 'active' : rawState;
+    final normalizedState = switch (rawState) {
+      'open' => 'active',
+      'full' => 'exhausted',
+      _ => rawState,
+    };
+
+    final parsedClue = RedPacketClue.fromRaw(json['clue']);
+    final isOwner =
+        coin52['owner'] == true ||
+        reward['owner'] == true ||
+        ldc['owner'] == true ||
+        json['owner'] == true;
+    final parsedClaims = rawClaims is List
+        ? rawClaims
+              .whereType<Map<String, dynamic>>()
+              .map(RedPacketClaim.fromJson)
+              .toList(growable: false)
+        : const <RedPacketClaim>[];
+    final parsedKind =
+        (snapshot['kind'] ??
+                coin52['mode'] ??
+                reward['mode'] ??
+                ldc['mode'] ??
+                json['ldc_mode'] ??
+                json['kind'] ??
+                'random')
+            .toString();
+    final normalizedKind = parsedKind == 'fixed' ? 'fixed' : 'random';
+    final effectiveClaims = resolveRedPacketLuckRanks(
+      parsedClaims,
+      complete:
+          normalizedState == 'exhausted' ||
+          normalizedState == 'expired' ||
+          normalizedState == 'closed' ||
+          (hasCountLimit && remainingCount <= 0),
+      isRandom: normalizedKind == 'random',
+    );
+
     return RedPacketInfo(
       id: (json['id'] ?? 'rp_${DateTime.now().millisecondsSinceEpoch}')
           .toString(),
       provider: provider,
+      paymentProvider: paymentProvider,
+      currency: currency,
       mode: mode,
-      kind:
-          (snapshot['kind'] ??
-                  coin52['mode'] ??
-                  json['ldc_mode'] ??
-                  json['kind'] ??
-                  'random')
-              .toString(),
+      game: game,
+      kind: normalizedKind,
       prompt: (json['prompt'] ?? '恭喜发财，大吉大利').toString(),
       phrase: json['phrase']?.toString(),
-      clue: json['clue'] is Map
-          ? (json['clue'] as Map)['text']?.toString()
-          : json['clue']?.toString(),
+      clue: parsedClue.summaryText,
+      clueData: parsedClue.isEmpty ? null : parsedClue,
       secret: json['secret']?.toString(),
-      totalAmount: (totalAmountRaw as num?)?.toInt() ?? 0,
+      secretLength: (json['length'] as num?)?.toInt(),
+      totalAmount: _parseIntAmount(totalAmountRaw) ?? 0,
       totalCount: totalCount,
       remainingCount: remainingCount,
       remainingAmount:
-          ((coin52['remaining'] ?? json['remaining_amount'] ?? 0) as num)
-              .toInt(),
+          _parseIntAmount(coin52['remaining'] ?? json['remaining_amount']) ?? 0,
       openedCount: (json['opened'] as num?)?.toInt() ?? 0,
       hasCountLimit: hasCountLimit,
       hasExpiry: expRaw != null,
@@ -298,17 +727,25 @@ class RedPacketInfo {
             )
           : DateTime.now().add(const Duration(hours: 24)),
       state: normalizedState,
-      senderId: (json['sender_id'] as num?)?.toInt() ?? fallbackSenderId ?? 0,
+      senderId:
+          ((coin52['owner_id'] ?? json['sender_id']) as num?)?.toInt() ??
+          fallbackSenderId ??
+          0,
       senderName: (json['sender_name'] ?? fallbackSenderName ?? '热心群友')
           .toString(),
+      isOwner: isOwner,
+      refundedAt: refundedRaw != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              refundedRaw.toInt() > 1000000000000
+                  ? refundedRaw.toInt()
+                  : refundedRaw.toInt() * 1000,
+            )
+          : null,
       claimedByMe: solved,
-      myClaimAmount: (myClaimRaw as num?)?.toInt(),
-      claims: rawClaims is List
-          ? rawClaims
-                .whereType<Map<String, dynamic>>()
-                .map(RedPacketClaim.fromJson)
-                .toList()
-          : const [],
+      myClaimAmount: _parseIntAmount(myClaimRaw),
+      rewardError: json['reward_error']?.toString(),
+      claims: effectiveClaims,
+      bag: bag,
     );
   }
 
@@ -316,12 +753,19 @@ class RedPacketInfo {
     return {
       'id': id,
       'provider': provider,
+      if (paymentProvider != null) 'payment_provider': paymentProvider,
+      'currency': currency,
       'mode': mode,
+      if (game.isNotEmpty) 'game': game,
       'kind': kind,
       'prompt': prompt,
       if (phrase != null) 'phrase': phrase,
-      if (clue != null) 'clue': clue,
+      if (clueData != null && !clueData!.isEmpty)
+        'clue': clueData!.toJson()
+      else if (clue != null)
+        'clue': clue,
       if (secret != null) 'secret': secret,
+      if (secretLength != null) 'length': secretLength,
       'total_amount': totalAmount,
       'total_count': totalCount,
       'remaining_count': remainingCount,
@@ -331,9 +775,14 @@ class RedPacketInfo {
       'state': state,
       'sender_id': senderId,
       'sender_name': senderName,
+      'owner': isOwner,
+      if (refundedAt != null)
+        'refunded_at': refundedAt!.millisecondsSinceEpoch ~/ 1000,
       'claimed_by_me': claimedByMe,
       if (myClaimAmount != null) 'my_claim_amount': myClaimAmount,
+      if (rewardError != null) 'reward_error': rewardError,
       'claims': claims.map((e) => e.toJson()).toList(),
+      if (bag != null) 'bag': bag!.toJson(),
     };
   }
 }

@@ -174,6 +174,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         _liveRetryAt = null;
         _syncLiveMessages();
         _scheduleReadReport();
+        unawaited(
+          ref
+              .read(chatProvider.notifier)
+              .refreshAvailableRedPackets(widget.groupId),
+        );
       },
     );
     _latestPoll = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -181,7 +186,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       _scheduleReadReport();
     });
     Future<void>.microtask(() {
-      if (mounted) unawaited(_loadInitialMessages());
+      if (mounted) {
+        unawaited(_loadInitialMessages());
+        unawaited(
+          ref
+              .read(chatProvider.notifier)
+              .refreshAvailableRedPackets(widget.groupId),
+        );
+      }
     });
   }
 
@@ -696,9 +708,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       _historyError = null;
       _historyTargetId = targetId;
     });
-    final page = await ref
-        .read(chatProvider.notifier)
-        .fetchMessagesAround(widget.groupId, targetId);
+    ChatMessagesPage? page;
+    String? fetchError;
+    try {
+      page = await ref
+          .read(chatProvider.notifier)
+          .fetchMessagesAround(widget.groupId, targetId);
+    } on JinhuanApiException catch (e) {
+      fetchError = e.message;
+    } catch (_) {
+      fetchError = '加载历史上下文失败，请稍后重试';
+    }
     if (!mounted || _historyTargetId != targetId) return;
     final found = page?.items.any((m) => m.id == targetId) ?? false;
     if (found) await _prepareMessages(page!.items);
@@ -708,7 +728,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       if (found) {
         _historyMessages = page!.items;
       } else {
-        _historyError = '原消息无法查看';
+        _historyError = fetchError ?? '原消息无法查看';
       }
     });
     if (found &&
@@ -928,11 +948,52 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       _replyTarget = null;
     });
 
-    await ref
+    final sent = await ref
         .read(chatProvider.notifier)
         .sendGroupMessage(widget.groupId, text, replyTo: reply);
     HapticFeedback.lightImpact();
     _scrollToBottom();
+    if (sent != null && mounted && reply == null) {
+      unawaited(_checkMatchedPhraseRedPackets(sent.id));
+    }
+  }
+
+  /// 普通群消息发送后自动匹配可领口令红包并开包（对齐网页端 `matchRedpackMessage`）。
+  Future<void> _checkMatchedPhraseRedPackets(int sentMessageId) async {
+    try {
+      final outcomes = await ref
+          .read(chatProvider.notifier)
+          .matchAndOpenPhraseRedPackets(
+            groupId: widget.groupId,
+            sentMessageId: sentMessageId,
+          );
+      if (!mounted || outcomes.isEmpty) return;
+      final succeeded = outcomes.where((o) => o.success).toList();
+      if (succeeded.isEmpty) return;
+      final first = succeeded.first;
+      HapticFeedback.mediumImpact();
+      if (succeeded.length == 1 && first.messageId != null) {
+        await RedPacketOpenDialog.show(
+          context,
+          groupId: widget.groupId,
+          messageId: first.messageId!,
+          initialBanner: first.message,
+        );
+      } else {
+        final totalEarned = succeeded.fold<int>(0, (sum, item) => sum + item.amount);
+        JinhuanToast.show(
+          context,
+          totalEarned > 0
+              ? '自动拆开 ${succeeded.length} 个口令红包，共领到 ${ChatFormatters.formatCoins(totalEarned)} D币'
+              : '已自动拆开 ${succeeded.length} 个口令红包',
+          type: JinhuanToastType.success,
+        );
+      }
+    } on JinhuanApiException catch (e) {
+      debugPrint('口令红包自动匹配失败(messageId=$sentMessageId): ${e.message}');
+    } catch (e) {
+      debugPrint('口令红包自动匹配异常(messageId=$sentMessageId): $e');
+    }
   }
 
   Future<void> _pickAndSendImage() async {
@@ -979,7 +1040,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         height = frame.image.height;
         frame.image.dispose();
         codec.dispose();
-      } catch (_) {}
+      } catch (e) {
+        // 读取图片原始尺寸失败不影响继续上传，由服务端自行探测尺寸。
+        debugPrint('解析待发图片宽高失败: $e');
+      }
 
       final sent = await ref
           .read(chatProvider.notifier)
@@ -1070,8 +1134,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         _groupMembers = parsed;
         _loadedGroupMembers = true;
       });
-    } catch (_) {
-      // Fall back gracefully to 欢欢 + recent speakers in the chat timeline.
+    } on JinhuanApiException catch (e) {
+      // 拉取成员列表失败时回退至 @欢欢 与近期发言人，并记录原因以便排查。
+      debugPrint('拉取群成员列表失败(groupId=${widget.groupId}): ${e.message}');
+    } catch (e) {
+      debugPrint('拉取群成员列表异常(groupId=${widget.groupId}): $e');
     } finally {
       _loadingGroupMembers = false;
     }
@@ -1294,21 +1361,44 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                     ? '已转为图廊梗图 (#${msg.memeId})'
                     : '转为图廊梗图 (/to-post)',
                 accent: p.primary,
-                onTap: () {
+                onTap: () async {
                   Navigator.of(sheetCtx).pop();
                   if (msg.memeId != null) {
                     JinhuanToast.show(context, '该消息已在图廊收录（#${msg.memeId}）');
                     return;
                   }
-                  final postId = ref
-                      .read(chatProvider.notifier)
-                      .convertMessageToGalleryPost(widget.groupId, msg.id);
-                  if (postId > 0) {
-                    HapticFeedback.mediumImpact();
+                  try {
+                    final postId = await ref
+                        .read(chatProvider.notifier)
+                        .convertMessageToGalleryPost(widget.groupId, msg.id);
+                    if (!mounted) return;
+                    if (postId > 0) {
+                      HapticFeedback.mediumImpact();
+                      JinhuanToast.show(
+                        context,
+                        '已成功转存至图廊梗图 (#$postId)',
+                        type: JinhuanToastType.success,
+                      );
+                    } else {
+                      JinhuanToast.show(
+                        context,
+                        '转存完成，但未返回图廊编号',
+                        type: JinhuanToastType.error,
+                      );
+                    }
+                  } on JinhuanApiException catch (error) {
+                    if (!mounted) return;
                     JinhuanToast.show(
                       context,
-                      '已成功转存至图廊梗图 (#$postId) 🎉',
-                      type: JinhuanToastType.success,
+                      error.message,
+                      type: JinhuanToastType.error,
+                    );
+                  } catch (_) {
+                    if (!mounted) return;
+                    JinhuanToast.show(
+                      context,
+                      '转存至图廊失败，请稍后重试',
+                      type: JinhuanToastType.error,
                     );
                   }
                 },
@@ -1600,10 +1690,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     _lastWindowHadMore = hasMoreNewer;
 
     final openablePacketCount = messages
-        .where((m) => !m.mine && m.redPacket?.isOpenable == true)
+        .where((m) => !m.mine && m.redPacket?.canOpenFor(me.id) == true)
         .length;
+    final hasServerAvailablePacket = chatState.hasAvailableRedPacket(group.id);
+    final effectiveAvailableBadgeCount = openablePacketCount > 0
+        ? openablePacketCount
+        : (hasServerAvailablePacket ? 1 : 0);
     final packetReminder =
-        reading.packetReminder(group.id) && openablePacketCount > 0;
+        reading.packetReminder(group.id) && effectiveAvailableBadgeCount > 0;
 
     final away = _initialPositioned && reading.showAwayDigest
         ? _away.digest(messages, me.username)
@@ -1727,23 +1821,32 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                 size: 36,
                 iconSize: 17,
                 tooltip: '群红包袋',
-                badgeCount: packetReminder ? openablePacketCount : 0,
+                badgeCount: packetReminder ? effectiveAvailableBadgeCount : 0,
                 tintColor: packetReminder ? JinhuanColors.redPacketCoral : null,
                 iconColor: packetReminder
                     ? (p.isDark
                           ? JinhuanColors.redPacketGold
                           : JinhuanColors.redPacketInk)
                     : p.text,
-                onPressed: () => RedPacketBagSheet.show(
-                  context,
-                  groupId: group.id,
-                  groupName: group.name,
-                  onSendRedPacket: () => SendRedPacketSheet.show(
+                onPressed: () async {
+                  await RedPacketBagSheet.show(
                     context,
                     groupId: group.id,
                     groupName: group.name,
-                  ),
-                ),
+                    onSendRedPacket: () => SendRedPacketSheet.show(
+                      context,
+                      groupId: group.id,
+                      groupName: group.name,
+                    ),
+                  );
+                  if (mounted) {
+                    unawaited(
+                      ref
+                          .read(chatProvider.notifier)
+                          .refreshAvailableRedPackets(group.id),
+                    );
+                  }
+                },
               ),
             ),
           ),
@@ -2260,10 +2363,13 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         !message.isSystem &&
         !message.isDailyRank &&
         message.systemKind != 'release_notice';
+    final currentUserId = ref.read(sessionProvider).currentUser.id;
     final tile = _GroupMessageTile(
       message: message,
       continuation: continuation,
       isAnonymousGroup: group.isAnonymous,
+      inHistoryOverlay: history,
+      currentUserId: currentUserId,
       highlighted: _highlightedMsgId == message.id,
       isQuickRepeating: _quickRepeatingIds.contains(message.id),
       onMentionSender: canMention
@@ -2284,8 +2390,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
               context,
               groupId: widget.groupId,
               messageId: message.id,
+              initialMessage: message,
             ),
-      onQuickRepeatRedPacket: packet?.mode == 'phrase' && packet!.isOpenable
+      onQuickRepeatRedPacket:
+          packet != null &&
+              packet.mode == 'phrase' &&
+              packet.canOpenFor(currentUserId)
           ? () => _handleQuickRepeatPacket(message)
           : null,
     );
@@ -2325,7 +2435,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       }
       for (var i = 0; i < media.length; i++) {
         images.add(media[i]);
-        heroTags.add(history ? null : 'chat-media:${item.id}:$i');
+        heroTags.add(
+          history ? 'history-chat-media:${item.id}:$i' : 'chat-media:${item.id}:$i',
+        );
       }
     }
     final useFallback = selected == null;
@@ -3059,6 +3171,8 @@ class _GroupMessageTile extends ConsumerWidget {
     required this.message,
     required this.continuation,
     required this.isAnonymousGroup,
+    this.inHistoryOverlay = false,
+    this.currentUserId = 0,
     required this.onOpenActions,
     required this.onToggleReaction,
     required this.onJumpToQuote,
@@ -3075,6 +3189,9 @@ class _GroupMessageTile extends ConsumerWidget {
   final ChatMessage message;
   final bool continuation;
   final bool isAnonymousGroup;
+  /// 是否处于历史回看遮罩层；用于隔离 Hero Tag 命名空间避免同屏双 Hero 崩溃。
+  final bool inHistoryOverlay;
+  final int currentUserId;
   final VoidCallback onOpenActions;
   final ValueChanged<String> onToggleReaction;
   final void Function(int, int?) onJumpToQuote;
@@ -3248,34 +3365,50 @@ class _GroupMessageTile extends ConsumerWidget {
                   : 0,
             ),
             child: _ChatImage(
-              key: ValueKey((message.id, index, image.url, image.thumbnail)),
+              key: inHistoryOverlay
+                  ? ValueKey(
+                      ('history', message.id, index, image.url, image.thumbnail),
+                    )
+                  : ValueKey((message.id, index, image.url, image.thumbnail)),
               image: image,
               width: 594 * reading.mediaSize.scale,
-              heroTag: 'chat-media:${message.id}:$index',
+              heroTag: inHistoryOverlay
+                  ? 'history-chat-media:${message.id}:$index'
+                  : 'chat-media:${message.id}:$index',
               onOpen: () => onOpenImage(index),
               onLongPress: onOpenActions,
             ),
           ),
         if (hasRedPacket) ...[
           if (showTextBubble) const SizedBox(height: 8),
-          GestureDetector(
-            onLongPress: onOpenActions,
-            child: RedPacketCard(
-              width: maxBubbleWidth.clamp(220.0, 268.0),
-              prompt: message.redPacket!.prompt,
-              kind: ChatFormatters.redPacketKind(message.redPacket!),
-              status: ChatFormatters.redPacketStatus(message.redPacket!),
-              subtitle: ChatFormatters.redPacketSubtitle(message.redPacket!),
-              amountLabel: message.redPacket!.totalAmount > 0
-                  ? '${ChatFormatters.formatCoins(message.redPacket!.totalAmount)} D币'
-                  : null,
-              remainingText: ChatFormatters.redPacketRemainingText(
-                message.redPacket!,
-              ),
-              isQuickRepeating: isQuickRepeating,
-              onQuickRepeat: onQuickRepeatRedPacket,
-              onTap: onTapRedPacket,
-            ),
+          Builder(
+            builder: (context) {
+              final rp = message.redPacket!;
+              final selfBlocked = rp.isSelfClaimBlockedFor(currentUserId);
+              final status = selfBlocked && !rp.isSettled && !rp.claimedByMe
+                  ? RedPacketStatus.owned
+                  : ChatFormatters.redPacketStatus(rp);
+              final subtitle = selfBlocked && !rp.isSettled && !rp.claimedByMe
+                  ? '自己发出的 D币红包 · 点击查看领取记录'
+                  : ChatFormatters.redPacketSubtitle(rp);
+              return GestureDetector(
+                onLongPress: onOpenActions,
+                child: RedPacketCard(
+                  width: maxBubbleWidth.clamp(220.0, 268.0),
+                  prompt: rp.prompt,
+                  kind: ChatFormatters.redPacketKind(rp),
+                  status: status,
+                  subtitle: subtitle,
+                  amountLabel: rp.totalAmount > 0
+                      ? '${ChatFormatters.formatCoins(rp.totalAmount)} ${rp.currency}'
+                      : null,
+                  remainingText: ChatFormatters.redPacketRemainingText(rp),
+                  isQuickRepeating: isQuickRepeating,
+                  onQuickRepeat: onQuickRepeatRedPacket,
+                  onTap: onTapRedPacket,
+                ),
+              );
+            },
           ),
         ],
 

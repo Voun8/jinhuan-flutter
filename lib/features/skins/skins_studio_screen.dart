@@ -2,15 +2,25 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/bubble_skin_box.dart';
-import '../chat/chat_message_skin.dart';
 import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
+import '../chat/chat_message_skin.dart';
 
-/// Redesigned Apple iOS 26 Community Skins & Accessories Studio (社区装扮工坊).
+const _communityPartMeta = <(String kind, String label)>[
+  ('bubble', '气泡'),
+  ('frame', '头像框'),
+  ('title', '头衔'),
+  ('badge', '徽章'),
+  ('reply', '回应'),
+];
+
+/// 社区装扮工坊：支持内置气泡、社区 5 类远程装扮独立装备/卸下与增量热更新、头衔与炫彩昵称。
 class SkinsStudioScreen extends ConsumerStatefulWidget {
   const SkinsStudioScreen({super.key});
 
@@ -23,7 +33,9 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   bool _previewDark = false;
   int _activeTab = 0;
   String _selectedCategory = '全部';
+  String _selectedCommunityPart = 'all';
   bool _titleInitialized = false;
+  bool _syncingSkins = false;
 
   static const _titlePresets = [
     '摸鱼圣体',
@@ -34,9 +46,74 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    // 进入工坊时自动对比 `/api/community-skins/status` 增量检查社区装扮目录热更新。
+    Future<void>.microtask(_checkCommunitySkinsUpdate);
+  }
+
+  @override
   void dispose() {
     _titleController.dispose();
     super.dispose();
+  }
+
+  Future<void> _checkCommunitySkinsUpdate({bool force = false}) async {
+    if (_syncingSkins) return;
+    setState(() => _syncingSkins = true);
+    try {
+      final changed = await ref
+          .read(sessionProvider.notifier)
+          .syncCommunitySkins(force: force);
+      if (mounted && force) {
+        JinhuanToast.show(context, changed ? '社区装扮目录已更新' : '社区装扮已是最新');
+      }
+    } finally {
+      if (mounted) setState(() => _syncingSkins = false);
+    }
+  }
+
+  Future<void> _toggleCommunityPart(
+    CommunitySkinItem item,
+    String kind,
+    String label,
+    bool currentlyEquipped,
+  ) async {
+    final ok = await ref
+        .read(sessionProvider.notifier)
+        .setCommunitySkinPart(
+          kind: kind,
+          skinId: currentlyEquipped ? null : item.id,
+        );
+    if (!mounted) return;
+    if (ok) {
+      JinhuanToast.show(
+        context,
+        currentlyEquipped ? '已卸下「${item.name} · $label」' : '已装备「${item.name} · $label」',
+      );
+    } else {
+      final err = ref.read(sessionProvider).errorMessage;
+      JinhuanToast.show(context, err ?? '装扮保存失败');
+    }
+  }
+
+  Future<void> _toggleCommunityPack(
+    CommunitySkinItem item,
+    bool allEquipped,
+  ) async {
+    final ok = await ref
+        .read(sessionProvider.notifier)
+        .toggleCommunitySkinPack(item, equip: !allEquipped);
+    if (!mounted) return;
+    if (ok) {
+      JinhuanToast.show(
+        context,
+        allEquipped ? '已卸下「${item.name}」' : '已应用「${item.name}」',
+      );
+    } else {
+      final err = ref.read(sessionProvider).errorMessage;
+      JinhuanToast.show(context, err ?? '装扮保存失败');
+    }
   }
 
   @override
@@ -85,7 +162,6 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
       ),
       body: Column(
         children: [
-          // 1. Clean solid-canvas live preview stage (never obscured by nested glass)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
             child: _LiveChatPreviewCard(
@@ -93,8 +169,6 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
               previewDark: _previewDark,
             ),
           ),
-
-          // 2. Native iOS 26 Liquid Glass segmented control
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: LiquidGlassSegmentedControl<int>(
@@ -107,8 +181,6 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
               ],
             ),
           ),
-
-          // 3. Active tab body
           Expanded(
             child: switch (_activeTab) {
               0 => _buildBuiltinSkinsTab(context, user),
@@ -134,6 +206,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
             .where((s) => s.category == _selectedCategory)
             .toList();
 
+    final hasCommunityBubble = user.deco.communityBubble?.isNotEmpty == true;
     final equipped = BubbleSkinCatalog.resolve(user.deco.bubbleSkin).id;
 
     return CustomScrollView(
@@ -193,7 +266,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
             delegate: SliverChildBuilderDelegate(
               (ctx, i) {
                 final skin = filtered[i];
-                final isEquipped = skin.id == equipped;
+                final isEquipped = !hasCommunityBubble && skin.id == equipped;
                 return _BuiltinSkinTile(
                   skin: skin,
                   isEquipped: isEquipped,
@@ -217,8 +290,10 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
     JinhuanUser user,
   ) {
     final p = context.jinhuan;
-    final items = session.skinsCatalog;
-    if (items.isEmpty) {
+    final api = ref.watch(jinhuanApiClientProvider);
+    final allItems = session.skinsCatalog;
+
+    if (allItems.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -228,7 +303,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
               Icon(CupertinoIcons.sparkles, size: 42, color: p.text3),
               const SizedBox(height: 12),
               Text(
-                '暂无已加载的社区投稿装扮',
+                _syncingSkins ? '正在同步社区投稿装扮…' : '暂无已加载的社区投稿装扮',
                 style: TextStyle(fontSize: 15, color: p.text2),
               ),
               const SizedBox(height: 14),
@@ -238,8 +313,9 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                   horizontal: 22,
                   vertical: 10,
                 ),
-                onPressed: () =>
-                    ref.read(sessionProvider.notifier).refreshSession(),
+                onPressed: _syncingSkins
+                    ? null
+                    : () => _checkCommunitySkinsUpdate(force: true),
                 child: const Text('刷新社区装扮'),
               ),
             ],
@@ -248,119 +324,319 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
       );
     }
 
-    return ListView.separated(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(
-        16,
-        4,
-        16,
-        MediaQuery.paddingOf(context).bottom + 24,
-      ),
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (ctx, i) {
-        final item = items[i];
-        final isEquipped = user.deco.bubbleSkin == item.id;
-        final frameUrl = item.components['frame']?.imageUrl;
-        final badgeUrl = item.components['badge']?.imageUrl;
-        final parts = item.components.keys.map((k) {
-          return switch (k) {
-            'bubble' => '气泡',
-            'frame' => '头像框',
-            'badge' => '徽章',
-            'title' => '头衔',
-            'reply' => '回应',
-            _ => k,
-          };
-        }).toList();
+    final filteredItems = _selectedCommunityPart == 'all'
+        ? allItems
+        : allItems
+            .where((item) => item.components.containsKey(_selectedCommunityPart))
+            .toList();
 
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  color: p.surface2,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: (frameUrl ?? badgeUrl) != null
-                    ? Image(
-                        image: jinhuanCachedImage(
-                          context,
-                          (frameUrl ?? badgeUrl)!,
-                          54,
-                        ),
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => Center(
-                          child: Icon(
-                            CupertinoIcons.sparkles,
-                            color: p.primary,
+    final equippedSlots = <(String kind, String label, String id)>[
+      for (final (kind, label) in _communityPartMeta)
+        if (user.deco.communityPart(kind) case final String id
+            when id.isNotEmpty)
+          (kind, label, id),
+    ];
+    final catalogMap = ref.watch(communitySkinsByIdProvider);
+
+    return RefreshIndicator(
+      color: p.primary,
+      onRefresh: () => _checkCommunitySkinsUpdate(force: true),
+      child: CustomScrollView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        slivers: [
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  for (final (key, label) in [
+                    ('all', '全部 (${allItems.length})'),
+                    for (final (kind, name) in _communityPartMeta)
+                      (kind, name),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: GestureDetector(
+                        onTap: () =>
+                            setState(() => _selectedCommunityPart = key),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _selectedCommunityPart == key
+                                ? p.primary
+                                : p.surface,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: _selectedCommunityPart == key
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: _selectedCommunityPart == key
+                                  ? p.primaryInk
+                                  : p.text2,
+                            ),
                           ),
                         ),
-                      )
-                    : Center(
-                        child: Icon(CupertinoIcons.sparkles, color: p.primary),
-                      ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: p.text,
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '作者 ${item.author}${parts.isNotEmpty ? ' · ${parts.join(' / ')}' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, color: p.text2),
-                    ),
-                  ],
-                ),
+                ],
               ),
-              const SizedBox(width: 8),
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 7,
-                ),
-                minimumSize: Size.zero,
-                borderRadius: BorderRadius.circular(999),
-                color: isEquipped ? p.surface2 : p.primary,
-                onPressed: () {
-                  ref.read(sessionProvider.notifier).equipSkin(item.id);
-                  JinhuanToast.show(context, '已应用「${item.name}」');
-                },
-                child: Text(
-                  isEquipped ? '已装备' : '使用',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isEquipped ? p.text2 : p.primaryInk,
+            ),
+          ),
+          if (equippedSlots.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '已装备的社区装扮槽位（点按可卸下）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: p.text2,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final (kind, label, id) in equippedSlots)
+                            ActionChip(
+                              label: Text(
+                                '$label：${catalogMap[id]?.name ?? id} ×',
+                                style: TextStyle(fontSize: 12, color: p.text),
+                              ),
+                              backgroundColor: p.surface2,
+                              side: BorderSide.none,
+                              onPressed: () {
+                                ref
+                                    .read(sessionProvider.notifier)
+                                    .setCommunitySkinPart(
+                                      kind: kind,
+                                      skinId: null,
+                                    );
+                                JinhuanToast.show(context, '已卸下社区$label');
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              10,
+              16,
+              MediaQuery.paddingOf(context).bottom + 24,
+            ),
+            sliver: SliverList.separated(
+              itemCount: filteredItems.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (ctx, i) {
+                final item = filteredItems[i];
+                final itemParts = [
+                  for (final (kind, label) in _communityPartMeta)
+                    if (item.components.containsKey(kind)) (kind, label),
+                ];
+                final equippedCount = itemParts
+                    .where((part) => user.deco.communityPart(part.$1) == item.id)
+                    .length;
+                final allEquipped =
+                    itemParts.isNotEmpty && equippedCount == itemParts.length;
+                final previewUrl =
+                    item.components['frame']?.imageUrlFor(api.serverOrigin) ??
+                    item.components['badge']?.imageUrlFor(api.serverOrigin) ??
+                    item.components['bubble']?.imageUrlFor(api.serverOrigin) ??
+                    item.components['title']?.imageUrlFor(api.serverOrigin);
+
+                return Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: equippedCount > 0
+                        ? Border.all(
+                            color: p.primary.withValues(alpha: 0.45),
+                            width: 1.2,
+                          )
+                        : null,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              color: p.surface2,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: previewUrl != null
+                                ? Image(
+                                    image: jinhuanCachedImage(
+                                      context,
+                                      previewUrl,
+                                      52,
+                                      headers: jinhuanMediaHeadersFor(
+                                        previewUrl,
+                                        serverOrigin: api.serverOrigin,
+                                        sessionCookie: api.sessionCookie,
+                                      ),
+                                    ),
+                                    fit: BoxFit.cover,
+                                    gaplessPlayback: true,
+                                    errorBuilder: (_, _, _) => Center(
+                                      child: Icon(
+                                        CupertinoIcons.sparkles,
+                                        color: p.primary,
+                                      ),
+                                    ),
+                                  )
+                                : Center(
+                                    child: Icon(
+                                      CupertinoIcons.sparkles,
+                                      color: p.primary,
+                                    ),
+                                  ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '作者 ${item.author}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: p.text2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            minimumSize: Size.zero,
+                            borderRadius: BorderRadius.circular(999),
+                            color: allEquipped ? p.surface2 : p.primary,
+                            onPressed: itemParts.isEmpty
+                                ? null
+                                : () =>
+                                      _toggleCommunityPack(item, allEquipped),
+                            child: Text(
+                              allEquipped ? '卸下全套' : '一键穿戴',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: allEquipped ? p.text2 : p.primaryInk,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (itemParts.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final (kind, label) in itemParts)
+                              Builder(
+                                builder: (_) {
+                                  final active =
+                                      user.deco.communityPart(kind) == item.id;
+                                  return GestureDetector(
+                                    onTap: () => _toggleCommunityPart(
+                                      item,
+                                      kind,
+                                      label,
+                                      active,
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: active
+                                            ? p.primary.withValues(alpha: 0.16)
+                                            : p.surface2,
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: active
+                                            ? Border.all(
+                                                color: p.primary,
+                                                width: 1,
+                                              )
+                                            : null,
+                                      ),
+                                      child: Text(
+                                        active ? '$label ✓' : label,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: active
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                          color: active ? p.primary : p.text2,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
@@ -513,8 +789,16 @@ class _LiveChatPreviewCard extends ConsumerWidget {
         previewDark ? JinhuanTheme.deepForest : JinhuanTheme.warmPaper;
     final skinMeta = BubbleSkinCatalog.resolve(user.deco.bubbleSkin);
     final liveSkin = ChatMessageSkin.resolve(ref, user);
-    final equippedLabel = user.deco.communityBubble?.isNotEmpty == true
-        ? '社区装扮 · ${user.deco.communityBubble}'
+    final catalogMap = ref.watch(communitySkinsByIdProvider);
+
+    final communityBubbleId = user.deco.communityBubble;
+    final hasCommunityBubble = communityBubbleId?.isNotEmpty == true;
+    final communityBubbleName = hasCommunityBubble
+        ? (catalogMap[communityBubbleId]?.name ??
+              (communityBubbleId == 'aurora-preset' ? '极光流转' : communityBubbleId!))
+        : null;
+    final equippedLabel = hasCommunityBubble
+        ? '社区装扮 · $communityBubbleName'
         : '当前装备 · ${skinMeta.displayName}';
 
     return Theme(
@@ -534,19 +818,21 @@ class _LiveChatPreviewCard extends ConsumerWidget {
               children: [
                 Row(
                   children: [
-                    Text(
-                      equippedLabel,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: sp.text2,
+                    Expanded(
+                      child: Text(
+                        equippedLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: sp.text2,
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     Text(
-                      user.deco.communityBubble?.isNotEmpty == true
-                          ? '远程自适应'
-                          : skinMeta.category,
+                      hasCommunityBubble ? '远程自适应' : skinMeta.category,
                       style: TextStyle(fontSize: 11.5, color: sp.text3),
                     ),
                   ],

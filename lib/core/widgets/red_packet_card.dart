@@ -26,23 +26,34 @@ enum RedPacketKind {
   }
 }
 
-/// Lifecycle state of a Jinhuan red packet card.
+/// 红包生命周期状态（含自己发出的 D 币红包不可自领态）。
 enum RedPacketStatus {
   active,
+  owned,
   claimed,
   exhausted,
   expired;
 
   bool get isOpened => this != RedPacketStatus.active;
 
-  static RedPacketStatus fromString(String? raw, {bool claimed = false}) {
+  static RedPacketStatus fromString(
+    String? raw, {
+    bool claimed = false,
+    bool owned = false,
+  }) {
     if (claimed) return RedPacketStatus.claimed;
-    return switch ((raw ?? '').trim().toLowerCase()) {
+    final parsed = switch ((raw ?? '').trim().toLowerCase()) {
       'claimed' || 'opened' || 'solved' => RedPacketStatus.claimed,
-      'exhausted' || 'empty' || 'finished' => RedPacketStatus.exhausted,
+      'exhausted' || 'empty' || 'finished' || 'full' =>
+        RedPacketStatus.exhausted,
       'expired' => RedPacketStatus.expired,
+      'closed' => RedPacketStatus.exhausted,
       _ => RedPacketStatus.active,
     };
+    if (parsed == RedPacketStatus.active && owned) {
+      return RedPacketStatus.owned;
+    }
+    return parsed;
   }
 }
 
@@ -76,6 +87,7 @@ class RedPacketCard extends StatelessWidget {
 
   String get _statusLabel => switch (status) {
     RedPacketStatus.active => '待领取',
+    RedPacketStatus.owned => '自己发出 · 不可自领',
     RedPacketStatus.claimed => '已领取',
     RedPacketStatus.exhausted => '已领完',
     RedPacketStatus.expired => '已过期',
@@ -84,10 +96,11 @@ class RedPacketCard extends StatelessWidget {
   String get _defaultSubtitle => switch (status) {
     RedPacketStatus.active => switch (kind) {
       RedPacketKind.phrase => '复读口令后即可拆开',
-      RedPacketKind.cipher => '解开密语领奖励',
+      RedPacketKind.cipher => '解开字谜领奖励',
       RedPacketKind.guess => '参与猜词赢 D币',
       _ => '轻点拆开红包',
     },
+    RedPacketStatus.owned => '点击查看领取进度与记录',
     _ => '查看红包详情',
   };
 
@@ -95,13 +108,14 @@ class RedPacketCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = context.jinhuan.isDark;
     final active = !status.isOpened;
+    final isOwned = status == RedPacketStatus.owned;
     final paper = dark ? const Color(0xFF302527) : const Color(0xFFFFF7EE);
     final accent = dark ? const Color(0xFFF2BC8F) : const Color(0xFF932F32);
     final rule = dark ? const Color(0xFF61464B) : const Color(0xFFE6CBBE);
-    final ink = active || dark
+    final ink = active || isOwned || dark
         ? const Color(0xFFFFF6E9)
         : const Color(0xFF542C32);
-    final secondary = active
+    final secondary = active || isOwned
         ? const Color(0xFFFFDCC2)
         : dark
         ? const Color(0xFFE8C4BC)
@@ -147,6 +161,8 @@ class RedPacketCard extends StatelessWidget {
                         end: Alignment.bottomRight,
                         colors: active
                             ? const [Color(0xFF9C2635), Color(0xFFB9403D)]
+                            : isOwned
+                            ? const [Color(0xFF833440), Color(0xFF9E4448)]
                             : dark
                             ? const [Color(0xFF57333A), Color(0xFF4B3038)]
                             : const [Color(0xFFF2D5CA), Color(0xFFF7E3D8)],

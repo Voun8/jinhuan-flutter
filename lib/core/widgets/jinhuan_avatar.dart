@@ -1,7 +1,10 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../network/jinhuan_api_client.dart';
 import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
@@ -318,7 +321,7 @@ class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
   }
 }
 
-class _AvatarCore extends StatelessWidget {
+class _AvatarCore extends ConsumerWidget {
   const _AvatarCore({
     required this.name,
     required this.imageUrl,
@@ -345,7 +348,7 @@ class _AvatarCore extends StatelessWidget {
     if (trimmed.isEmpty) return '欢';
     final runes = trimmed.runes.toList();
     final first = String.fromCharCode(runes.first);
-    // For ASCII/Latin usernames, show up to 2 uppercase characters.
+    // 英文/拉丁用户名最多展示前 2 个大写字母。
     if (runes.first < 128 && runes.length >= 2) {
       final second = String.fromCharCode(runes[1]);
       return '$first$second'.toUpperCase();
@@ -362,7 +365,7 @@ class _AvatarCore extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final fallback = Container(
       width: size,
       height: size,
@@ -385,11 +388,19 @@ class _AvatarCore extends StatelessWidget {
       ),
     );
 
-    final url = resolveJinhuanMediaUrl(imageUrl);
+    final api = ref.watch(jinhuanApiClientProvider);
+    final url = resolveJinhuanMediaUrl(imageUrl, baseUrl: api.serverOrigin);
     if (url == null) return fallback;
 
+    final headers = kIsWeb
+        ? null
+        : jinhuanMediaHeadersFor(
+            url,
+            serverOrigin: api.serverOrigin,
+            sessionCookie: api.sessionCookie,
+          );
     return Image(
-      image: jinhuanCachedImage(context, url, size),
+      image: jinhuanCachedImage(context, url, size, headers: headers),
       width: size,
       height: size,
       fit: BoxFit.cover,

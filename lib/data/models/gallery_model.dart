@@ -50,14 +50,19 @@ class MemeMediaItem {
   final int height;
   final String? artworkKey;
 
+  bool get isLivePhoto =>
+      kind == 'l' && (videoUrl?.trim().isNotEmpty == true);
+
   bool get isVideo =>
       kind == 'v' && (videoUrl?.trim().isNotEmpty == true);
+
+  bool get hasVideoStream => videoUrl?.trim().isNotEmpty == true;
 
   bool get hasImage =>
       kind != 'f' &&
       (url?.trim().isNotEmpty == true || thumbnail?.trim().isNotEmpty == true);
 
-  bool get hasViewableMedia => hasImage || isVideo;
+  bool get hasViewableMedia => hasImage || isVideo || isLivePhoto;
 
   MemeMediaItem copyWith({
     String? url,
@@ -521,7 +526,7 @@ class MemePost {
   bool get isTextOnly => kind == 'text';
   bool get isSensitive => sensitive || spoiler;
   List<MemeMediaItem> get viewableImages {
-    final media = images.where((item) => item.hasImage).toList();
+    final media = images.where((item) => item.hasViewableMedia).toList();
     if (media.isNotEmpty) return media;
     final cover = MemeMediaItem(
       url: imageUrl,
@@ -529,7 +534,7 @@ class MemePost {
       width: width,
       height: height,
     );
-    return cover.hasImage ? [cover] : const [];
+    return cover.hasViewableMedia ? [cover] : const [];
   }
 
   bool get isFavorited => favFolderIds.isNotEmpty;

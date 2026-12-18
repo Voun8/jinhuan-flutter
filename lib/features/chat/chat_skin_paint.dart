@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'chat_skin_art.dart';
 import 'chat_skin_border_image.dart';
@@ -173,6 +174,10 @@ class SkinPaint {
     }
     final opacity = (units.read(css['opacity']) ?? 1).clamp(0.0, 1.0);
     if (opacity != 1) child = Opacity(opacity: opacity, child: child);
+    final blendMode = _parseBlendMode(css['mix-blend-mode']);
+    if (blendMode != null) {
+      child = _SkinBlendLayer(blendMode: blendMode, child: child);
+    }
     if (transform != null) {
       final origin = skinPositionPair(
         css['transform-origin'] ?? 'center',
@@ -235,13 +240,14 @@ class _SkinBackground {
           positions = layers.map((layer) => layer.position).toList();
           repeats = layers.map((layer) => layer.repeat).toList();
           clips = layers.map((layer) => layer.clip).toList();
+          // 仅从 background 简写顶层独立词项提取背景色，忽略 gradient(...) / url(...) 函数体内的色词。
           color =
-              skinCssWords(value)
-                  .map((word) => skinColor(word, units, ink))
-                  .whereType<Color>()
-                  .lastOrNull ??
               layers
                   .expand((layer) => skinCssWords(layer.raw))
+                  .where(
+                    (word) =>
+                        !word.startsWith('url(') && !isSkinGradient(word),
+                  )
                   .map((word) => skinColor(word, units, ink))
                   .whereType<Color>()
                   .lastOrNull ??
@@ -370,24 +376,83 @@ Widget _layers(
     if (isSkinGradient(layer.source)) {
       child = CustomPaint(painter: _GradientLayer(layer, units, ink));
     } else if (art(layer.source) case final ChatSkinArt picture) {
-      child = Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned.fromRect(
-            rect: layer.rect(area.size, units),
-            child: picture.paint(switch (layer.size) {
-              'contain' => BoxFit.contain,
-              'cover' => BoxFit.cover,
-              'auto' => BoxFit.scaleDown,
-              _ =>
-                skinCssWords(layer.size).contains('auto') ||
-                        skinCssWords(layer.size).length == 1
-                    ? BoxFit.contain
-                    : BoxFit.fill,
-            }),
-          ),
-        ],
-      );
+      final imageRepeat = switch (layer.repeat) {
+        'repeat' => ImageRepeat.repeat,
+        'repeat-x' => ImageRepeat.repeatX,
+        'repeat-y' => ImageRepeat.repeatY,
+        _ => ImageRepeat.noRepeat,
+      };
+      if (imageRepeat != ImageRepeat.noRepeat) {
+        final tileRect = layer.rect(area.size, units);
+        // 平铺模式：按 background-size 切分或铺满整个背景区域。
+        final hasExplicitSize =
+            layer.size != 'auto' &&
+            layer.size != 'contain' &&
+            layer.size != 'cover';
+        if (hasExplicitSize &&
+            tileRect.width > 0 &&
+            tileRect.height > 0 &&
+            (tileRect.width < area.width || tileRect.height < area.height)) {
+          final repeatX =
+              imageRepeat == ImageRepeat.repeat ||
+              imageRepeat == ImageRepeat.repeatX;
+          final repeatY =
+              imageRepeat == ImageRepeat.repeat ||
+              imageRepeat == ImageRepeat.repeatY;
+          final startX = repeatX
+              ? (tileRect.left % tileRect.width) - tileRect.width
+              : tileRect.left;
+          final startY = repeatY
+              ? (tileRect.top % tileRect.height) - tileRect.height
+              : tileRect.top;
+          final cols = repeatX
+              ? ((area.width - startX) / tileRect.width).ceil().clamp(1, 32)
+              : 1;
+          final rows = repeatY
+              ? ((area.height - startY) / tileRect.height).ceil().clamp(1, 32)
+              : 1;
+          child = Stack(
+            clipBehavior: Clip.hardEdge,
+            children: [
+              for (var ry = 0; ry < rows; ry++)
+                for (var cx = 0; cx < cols; cx++)
+                  Positioned(
+                    left: startX + cx * tileRect.width,
+                    top: startY + ry * tileRect.height,
+                    width: tileRect.width,
+                    height: tileRect.height,
+                    child: picture.paint(BoxFit.fill),
+                  ),
+            ],
+          );
+        } else {
+          child = SizedBox.expand(
+            child: picture.paint(BoxFit.none, repeat: imageRepeat),
+          );
+        }
+      } else {
+        child = Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fromRect(
+              rect: layer.rect(area.size, units),
+              child: picture.paint(
+                switch (layer.size) {
+                  'contain' => BoxFit.contain,
+                  'cover' => BoxFit.cover,
+                  'auto' => BoxFit.scaleDown,
+                  _ =>
+                    skinCssWords(layer.size).contains('auto') ||
+                            skinCssWords(layer.size).length == 1
+                        ? BoxFit.contain
+                        : BoxFit.fill,
+                },
+                repeat: imageRepeat,
+              ),
+            ),
+          ],
+        );
+      }
     } else {
       return null;
     }
@@ -796,4 +861,69 @@ class _SkinClip extends CustomClipper<Path> {
   @override
   bool shouldReclip(_SkinClip oldClipper) =>
       oldClipper.value != value || oldClipper.units != units;
+}
+
+/// 将 CSS `mix-blend-mode` 映射为 Flutter [BlendMode]。
+BlendMode? _parseBlendMode(String? raw) {
+  return switch (raw?.trim().toLowerCase()) {
+    'multiply' => BlendMode.multiply,
+    'screen' => BlendMode.screen,
+    'overlay' => BlendMode.overlay,
+    'darken' => BlendMode.darken,
+    'lighten' => BlendMode.lighten,
+    'color-dodge' => BlendMode.colorDodge,
+    'color-burn' => BlendMode.colorBurn,
+    'hard-light' => BlendMode.hardLight,
+    'soft-light' => BlendMode.softLight,
+    'difference' => BlendMode.difference,
+    'exclusion' => BlendMode.exclusion,
+    'hue' => BlendMode.hue,
+    'saturation' => BlendMode.saturation,
+    'color' => BlendMode.color,
+    'luminosity' => BlendMode.luminosity,
+    'plus-lighter' => BlendMode.plus,
+    _ => null,
+  };
+}
+
+/// 使用 `saveLayer(Paint()..blendMode = ...)` 实现 CSS `mix-blend-mode` 图层混合渲染。
+class _SkinBlendLayer extends SingleChildRenderObjectWidget {
+  const _SkinBlendLayer({required this.blendMode, required super.child});
+
+  final BlendMode blendMode;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSkinBlendLayer(blendMode);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSkinBlendLayer renderObject,
+  ) {
+    renderObject.blendMode = blendMode;
+  }
+}
+
+class _RenderSkinBlendLayer extends RenderProxyBox {
+  _RenderSkinBlendLayer(this._blendMode);
+
+  BlendMode _blendMode;
+
+  set blendMode(BlendMode value) {
+    if (_blendMode == value) return;
+    _blendMode = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    context.canvas.saveLayer(
+      offset & size,
+      Paint()..blendMode = _blendMode,
+    );
+    super.paint(context, offset);
+    context.canvas.restore();
+  }
 }

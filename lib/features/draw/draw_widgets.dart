@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -797,21 +798,25 @@ class _WebPackPouchPainter extends CustomPainter {
 /// - Framed dark `.dr-portrait` window with theme backdrop + circular gold-rimmed avatar + serial
 /// - Cream archival paper `.dr-record` sheet with flowing rarity pill, bold ink name, dotted score,
 ///   3-column `.dr-life` strip, score bar, 6-axis hexagon `.dr-radar`, and `.dr-ability-tag` chips!
-class DrawCardFace extends StatelessWidget {
+class DrawCardFace extends ConsumerWidget {
   const DrawCardFace({super.key, required this.card, this.compact = false});
 
   final DrawCard card;
   final bool compact;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final api = ref.watch(jinhuanApiClientProvider);
     final json = card.json;
     final rarity = card.rarity.trim().toUpperCase();
     final theme = json.text('bg_theme').isNotEmpty
         ? json.text('bg_theme')
         : json.text('theme');
     final background =
-        resolveJinhuanMediaUrl(json.text('custom_bg')) ??
+        resolveJinhuanMediaUrl(
+          json.text('custom_bg'),
+          baseUrl: api.serverOrigin,
+        ) ??
         (const {
               'jinhuan',
               'china',
@@ -821,9 +826,29 @@ class DrawCardFace extends StatelessWidget {
               'game',
               'myth',
             }.contains(theme)
-            ? resolveJinhuanMediaUrl('/draw-bg/$theme.webp')
+            ? resolveJinhuanMediaUrl(
+                '/draw-bg/$theme.webp',
+                baseUrl: api.serverOrigin,
+              )
             : null);
-    final avatar = resolveJinhuanMediaUrl(json.text('avatar'));
+    final avatar = resolveJinhuanMediaUrl(
+      json.text('avatar'),
+      baseUrl: api.serverOrigin,
+    );
+    final backgroundHeaders = kIsWeb || background == null
+        ? null
+        : jinhuanMediaHeadersFor(
+            background,
+            serverOrigin: api.serverOrigin,
+            sessionCookie: api.sessionCookie,
+          );
+    final avatarHeaders = kIsWeb || avatar == null
+        ? null
+        : jinhuanMediaHeadersFor(
+            avatar,
+            serverOrigin: api.serverOrigin,
+            sessionCookie: api.sessionCookie,
+          );
     final slabColors = _slabGradients[rarity] ?? _slabGradients['N']!;
     final chipColors =
         _rarityChipGradients[rarity] ?? _rarityChipGradients['N']!;
@@ -839,7 +864,9 @@ class DrawCardFace extends StatelessWidget {
         chipInk: chipInk,
         scoreColor: scoreColor,
         background: background,
+        backgroundHeaders: backgroundHeaders,
         avatar: avatar,
+        avatarHeaders: avatarHeaders,
       );
     }
 
@@ -935,6 +962,7 @@ class DrawCardFace extends StatelessWidget {
                                 context,
                                 background,
                                 320,
+                                headers: backgroundHeaders,
                               ),
                               fit: BoxFit.cover,
                               errorBuilder: (_, _, _) =>
@@ -990,6 +1018,7 @@ class DrawCardFace extends StatelessWidget {
                                                 context,
                                                 avatar,
                                                 220,
+                                                headers: avatarHeaders,
                                               ),
                                               fit: BoxFit.cover,
                                               errorBuilder: (_, _, _) => Center(
@@ -1304,7 +1333,9 @@ class DrawCardFace extends StatelessWidget {
     required Color chipInk,
     required Color scoreColor,
     required String? background,
+    required Map<String, String>? backgroundHeaders,
     required String? avatar,
+    required Map<String, String>? avatarHeaders,
   }) {
     final title = card.json.text('title');
     return AspectRatio(
@@ -1342,7 +1373,12 @@ class DrawCardFace extends StatelessWidget {
                       children: [
                         if (background != null)
                           Image(
-                            image: jinhuanCachedImage(context, background, 140),
+                            image: jinhuanCachedImage(
+                              context,
+                              background,
+                              140,
+                              headers: backgroundHeaders,
+                            ),
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => const SizedBox.shrink(),
                           ),
@@ -1358,6 +1394,7 @@ class DrawCardFace extends StatelessWidget {
                                           context,
                                           avatar,
                                           96,
+                                          headers: avatarHeaders,
                                         ),
                                         fit: BoxFit.cover,
                                         errorBuilder: (_, _, _) =>

@@ -1,3 +1,9 @@
+const Object _decoUnset = Object();
+
+/// 用户装扮配置模型。
+///
+/// 通过 [raw] 完整保留服务端返回的所有未知/网页端高级字段（如 `gr`/`ft`/`fl`/`cg_*`/`rt`/`rf`/`showcase` 等），
+/// 序列化回传 `PATCH /api/me/profile` 时基于原始 Map 合并覆盖，严禁抹除网页端装扮数据。
 class UserDeco {
   const UserDeco({
     this.bubbleSkin = 'default',
@@ -20,6 +26,7 @@ class UserDeco {
     this.scope,
     this.badgeMode,
     this.fancyColors = const [],
+    this.raw = const {},
   });
 
   final String bubbleSkin;
@@ -43,22 +50,44 @@ class UserDeco {
   final String? badgeMode;
   final List<String> fancyColors;
 
+  /// 原始服务端 `deco` 字段镜像，保留所有未知/网页端高级字段以防保存时被抹除。
+  final Map<String, dynamic> raw;
+
   bool get appliesInChat =>
       scope == null || scope == '' || scope == 'all' || scope == 'chat';
 
+  /// 判断某类社区装扮当前装备的皮肤 ID。
+  String? communityPart(String kind) => switch (kind) {
+    'bubble' => communityBubble,
+    'frame' => communityFrame,
+    'title' => communityTitle,
+    'badge' => communityBadge,
+    'reply' => communityReply,
+    _ => null,
+  };
+
+  /// 使用 sentinel 支持将社区装扮等可空字段显式清空为 `null`。
   UserDeco copyWith({
     String? bubbleSkin,
     String? title,
     String? titleFont,
     String? titleShape,
     String? titleFill,
-    String? titleColor,
+    Object? titleColor = _decoUnset,
     bool? fancyName,
     int? badgeTier,
-    String? badgeId,
+    Object? badgeId = _decoUnset,
     List<String>? accessories,
-    String? communityBubble,
-    String? communityFrame,
+    Object? communityBubble = _decoUnset,
+    Object? communityFrame = _decoUnset,
+    Object? communityTitle = _decoUnset,
+    Object? communityBadge = _decoUnset,
+    Object? communityReply = _decoUnset,
+    Object? personalTitle = _decoUnset,
+    Object? officialTitle = _decoUnset,
+    Object? scope = _decoUnset,
+    Object? badgeMode = _decoUnset,
+    List<String>? fancyColors,
   }) {
     return UserDeco(
       bubbleSkin: bubbleSkin ?? this.bubbleSkin,
@@ -66,21 +95,42 @@ class UserDeco {
       titleFont: titleFont ?? this.titleFont,
       titleShape: titleShape ?? this.titleShape,
       titleFill: titleFill ?? this.titleFill,
-      titleColor: titleColor ?? this.titleColor,
+      titleColor: identical(titleColor, _decoUnset)
+          ? this.titleColor
+          : titleColor as String?,
       fancyName: fancyName ?? this.fancyName,
       badgeTier: badgeTier ?? this.badgeTier,
-      badgeId: badgeId ?? this.badgeId,
+      badgeId: identical(badgeId, _decoUnset)
+          ? this.badgeId
+          : badgeId as String?,
       accessories: accessories ?? this.accessories,
-      communityBubble: communityBubble ?? this.communityBubble,
-      communityFrame: communityFrame ?? this.communityFrame,
-      communityTitle: communityTitle,
-      communityBadge: communityBadge,
-      communityReply: communityReply,
-      personalTitle: personalTitle,
-      officialTitle: officialTitle,
-      scope: scope,
-      badgeMode: badgeMode,
-      fancyColors: fancyColors,
+      communityBubble: identical(communityBubble, _decoUnset)
+          ? this.communityBubble
+          : communityBubble as String?,
+      communityFrame: identical(communityFrame, _decoUnset)
+          ? this.communityFrame
+          : communityFrame as String?,
+      communityTitle: identical(communityTitle, _decoUnset)
+          ? this.communityTitle
+          : communityTitle as String?,
+      communityBadge: identical(communityBadge, _decoUnset)
+          ? this.communityBadge
+          : communityBadge as String?,
+      communityReply: identical(communityReply, _decoUnset)
+          ? this.communityReply
+          : communityReply as String?,
+      personalTitle: identical(personalTitle, _decoUnset)
+          ? this.personalTitle
+          : personalTitle as String?,
+      officialTitle: identical(officialTitle, _decoUnset)
+          ? this.officialTitle
+          : officialTitle as String?,
+      scope: identical(scope, _decoUnset) ? this.scope : scope as String?,
+      badgeMode: identical(badgeMode, _decoUnset)
+          ? this.badgeMode
+          : badgeMode as String?,
+      fancyColors: fancyColors ?? this.fancyColors,
+      raw: raw,
     );
   }
 
@@ -88,8 +138,9 @@ class UserDeco {
     if (json == null) {
       return UserDeco(fancyName: fancy);
     }
-    final community = json['community'] is Map<String, dynamic>
-        ? json['community'] as Map<String, dynamic>
+    final rawCopy = _cloneMap(json);
+    final community = json['community'] is Map
+        ? Map<String, dynamic>.from(json['community'] as Map)
         : const <String, dynamic>{};
     final rawAccessories = json['accessories'];
     final accessories = rawAccessories is List
@@ -108,60 +159,125 @@ class UserDeco {
               ? 2
               : 1);
 
+    String? readNonEmpty(dynamic v) {
+      final text = v?.toString().trim();
+      return (text == null || text.isEmpty) ? null : text;
+    }
+
     return UserDeco(
       bubbleSkin: (json['bb'] ?? json['bubbleSkin'] ?? 'default').toString(),
       title: (json['t'] ?? json['title'] ?? '').toString(),
       titleFont: (json['f'] ?? json['titleFont'] ?? 'hei').toString(),
       titleShape: (json['sh'] ?? json['titleShape'] ?? 'pill').toString(),
       titleFill: (json['fill'] ?? json['titleFill'] ?? 'soft').toString(),
-      titleColor: (json['c'] ?? json['titleColor'])?.toString(),
+      titleColor: readNonEmpty(json['c'] ?? json['titleColor']),
       fancyName:
           (json['fancyName'] as bool?) ?? (json['fancy'] as bool?) ?? fancy,
       badgeTier: (json['badgeTier'] as num?)?.toInt() ?? tierFromBn ?? 1,
-      badgeId: (json['bd'] ?? json['badgeId'])?.toString(),
+      badgeId: readNonEmpty(json['bd'] ?? json['badgeId']),
       accessories: accessories,
-      communityBubble: community['bubble']?.toString(),
-      communityFrame: community['frame']?.toString(),
-      communityTitle: community['title']?.toString(),
-      communityBadge: community['badge']?.toString(),
-      communityReply: community['reply']?.toString(),
-      personalTitle: json['pt'] as String?,
-      officialTitle: json['ot'] as String?,
-      scope: json['sc'] as String?,
-      badgeMode: json['badge_mode'] as String?,
+      communityBubble: readNonEmpty(community['bubble']),
+      communityFrame: readNonEmpty(community['frame']),
+      communityTitle: readNonEmpty(community['title']),
+      communityBadge: readNonEmpty(community['badge']),
+      communityReply: readNonEmpty(community['reply']),
+      personalTitle: readNonEmpty(json['pt']),
+      officialTitle: readNonEmpty(json['ot']),
+      scope: readNonEmpty(json['sc']),
+      badgeMode: readNonEmpty(json['badge_mode']),
       fancyColors:
           (json['fc'] as List?)?.whereType<String>().toList() ?? const [],
+      raw: rawCopy,
     );
   }
 
+  /// 基于 [raw] 合并已知字段，保留所有未知/网页端高级字段（如 `gr`/`ft`/`fl`/`cg_*`/`rt`/`rf`）。
   Map<String, dynamic> toJson() {
+    final merged = _cloneMap(raw);
+    merged['bb'] = bubbleSkin;
+    if (title.isNotEmpty) {
+      merged['t'] = title;
+    } else {
+      merged.remove('t');
+      merged.remove('title');
+    }
+    merged['f'] = titleFont;
+    merged['sh'] = titleShape;
+    merged['fill'] = titleFill;
+    if (titleColor != null && titleColor!.isNotEmpty) {
+      merged['c'] = titleColor;
+    } else {
+      merged.remove('c');
+    }
+    merged['fancy'] = fancyName;
+    if (fancyColors.isNotEmpty) {
+      merged['fc'] = fancyColors;
+    } else {
+      merged.remove('fc');
+    }
+    if (scope != null && scope!.isNotEmpty) {
+      merged['sc'] = scope;
+    } else {
+      merged.remove('sc');
+    }
+    if (personalTitle != null && personalTitle!.isNotEmpty) {
+      merged['pt'] = personalTitle;
+    } else {
+      merged.remove('pt');
+    }
+    if (officialTitle != null && officialTitle!.isNotEmpty) {
+      merged['ot'] = officialTitle;
+    } else {
+      merged.remove('ot');
+    }
+    if (badgeMode != null && badgeMode!.isNotEmpty) {
+      merged['badge_mode'] = badgeMode;
+    } else {
+      merged.remove('badge_mode');
+    }
+    merged['badgeTier'] = badgeTier;
+    if (badgeId != null && badgeId!.isNotEmpty) {
+      merged['bd'] = badgeId;
+    } else {
+      merged.remove('bd');
+    }
+    if (accessories.isNotEmpty) {
+      merged['accessories'] = accessories;
+    } else {
+      merged.remove('accessories');
+    }
+
+    final existingCommunity = merged['community'] is Map
+        ? Map<String, dynamic>.from(merged['community'] as Map)
+        : <String, dynamic>{};
+    void setPart(String key, String? value) {
+      if (value != null && value.isNotEmpty) {
+        existingCommunity[key] = value;
+      } else {
+        existingCommunity.remove(key);
+      }
+    }
+
+    setPart('bubble', communityBubble);
+    setPart('frame', communityFrame);
+    setPart('title', communityTitle);
+    setPart('badge', communityBadge);
+    setPart('reply', communityReply);
+    if (existingCommunity.isNotEmpty) {
+      merged['community'] = existingCommunity;
+    } else {
+      merged.remove('community');
+    }
+    return merged;
+  }
+
+  static Map<String, dynamic> _cloneMap(Map<String, dynamic> source) {
     return {
-      'bb': bubbleSkin,
-      if (title.isNotEmpty) 't': title,
-      'f': titleFont,
-      'sh': titleShape,
-      'fill': titleFill,
-      if (titleColor != null) 'c': titleColor,
-      'fancy': fancyName,
-      if (fancyColors.isNotEmpty) 'fc': fancyColors,
-      if (scope != null) 'sc': scope,
-      if (personalTitle != null) 'pt': personalTitle,
-      if (officialTitle != null) 'ot': officialTitle,
-      if (badgeMode != null) 'badge_mode': badgeMode,
-      'badgeTier': badgeTier,
-      if (badgeId != null) 'bd': badgeId,
-      if (accessories.isNotEmpty) 'accessories': accessories,
-      if (communityBubble != null ||
-          communityFrame != null ||
-          communityTitle != null ||
-          communityBadge != null ||
-          communityReply != null)
-        'community': {
-          if (communityBubble != null) 'bubble': communityBubble,
-          if (communityFrame != null) 'frame': communityFrame,
-          if (communityTitle != null) 'title': communityTitle,
-          if (communityBadge != null) 'badge': communityBadge,
-          if (communityReply != null) 'reply': communityReply,
+      for (final entry in source.entries)
+        entry.key: switch (entry.value) {
+          final Map map => _cloneMap(Map<String, dynamic>.from(map)),
+          final List list => List<dynamic>.from(list),
+          final other => other,
         },
     };
   }
@@ -187,6 +303,9 @@ class JinhuanUser {
     this.badges = const [],
     this.isBot = false,
     this.anon,
+    this.autumnAccess = false,
+    this.missGifts = 0,
+    this.newbie = false,
   });
 
   final int id;
@@ -208,6 +327,15 @@ class JinhuanUser {
   final bool isBot;
   final Map<String, dynamic>? anon;
 
+  /// 是否拥有「死如秋叶」板块访问权限（对应 `/api/me` 的 `user.autumn_access`）。
+  final bool autumnAccess;
+
+  /// 「死如秋叶 · 好久不见」未读礼物数（对应 `/api/me` 的 `user.miss_gifts`）。
+  final int missGifts;
+
+  /// 是否受 30 天新手门控限制（对应 `/api/me` 顶层 `newbie`）。
+  final bool newbie;
+
   String get displayName => name.isNotEmpty ? name : username;
 
   JinhuanUser copyWith({
@@ -228,6 +356,9 @@ class JinhuanUser {
     UserDeco? deco,
     List<String>? badges,
     bool? isBot,
+    bool? autumnAccess,
+    int? missGifts,
+    bool? newbie,
   }) {
     return JinhuanUser(
       id: id ?? this.id,
@@ -248,13 +379,19 @@ class JinhuanUser {
       badges: badges ?? this.badges,
       isBot: isBot ?? this.isBot,
       anon: anon,
+      autumnAccess: autumnAccess ?? this.autumnAccess,
+      missGifts: missGifts ?? this.missGifts,
+      newbie: newbie ?? this.newbie,
     );
   }
 
-  factory JinhuanUser.fromJson(Map<String, dynamic> json) {
+  factory JinhuanUser.fromJson(
+    Map<String, dynamic> json, {
+    bool? newbieOverride,
+  }) {
     final fancy = json['fancy'] == true;
-    final decoRaw = json['deco'] is Map<String, dynamic>
-        ? json['deco'] as Map<String, dynamic>
+    final decoRaw = json['deco'] is Map
+        ? Map<String, dynamic>.from(json['deco'] as Map)
         : null;
     final rawBadges = json['badges'];
     return JinhuanUser(
@@ -281,9 +418,13 @@ class JinhuanUser {
           ? rawBadges.map((e) => e.toString()).toList()
           : const [],
       isBot: json['is_bot'] == true || json['ai'] == true,
-      anon: json['anon'] is Map<String, dynamic>
-          ? json['anon'] as Map<String, dynamic>
+      anon: json['anon'] is Map
+          ? Map<String, dynamic>.from(json['anon'] as Map)
           : null,
+      autumnAccess:
+          json['autumn_access'] == true || json['autumnAccess'] == true,
+      missGifts: (json['miss_gifts'] as num?)?.toInt() ?? 0,
+      newbie: newbieOverride ?? (json['newbie'] == true),
     );
   }
 
@@ -310,6 +451,9 @@ class JinhuanUser {
       'badges': badges,
       'is_bot': isBot,
       'anon': ?anon,
+      'autumn_access': autumnAccess,
+      'miss_gifts': missGifts,
+      'newbie': newbie,
     };
   }
 

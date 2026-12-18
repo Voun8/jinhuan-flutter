@@ -21,15 +21,21 @@ class SkinComponentSpec {
   final int? width;
   final int? height;
 
-  /// Resolves live 52dmeme.com image URL when this component is an image asset.
-  String? get imageUrl {
+  /// 按动态 `origin` 解析图片地址（兼容自定义/测试服务器域名）。
+  String? imageUrlFor(String origin) {
     if (sha256 != null &&
         sha256!.isNotEmpty &&
         (mimeType == null || mimeType!.startsWith('image/'))) {
-      return 'https://52dmeme.com/api/community-skins/image/$sha256';
+      final cleanOrigin = origin.endsWith('/')
+          ? origin.substring(0, origin.length - 1)
+          : origin;
+      return '$cleanOrigin/api/community-skins/image/$sha256';
     }
     return null;
   }
+
+  /// 默认指向 `https://52dmeme.com` 的图片地址（便于无 origin 上下文处回退）。
+  String? get imageUrl => imageUrlFor('https://52dmeme.com');
 
   SkinComponentSpec copyWith({
     String? kind,

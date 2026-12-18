@@ -23,19 +23,30 @@ class PersonalChatSkin {
     required this.id,
     required this.origin,
     required this.titleY,
+    this.sessionCookie,
   });
 
   final String id;
   final String origin;
   final double titleY;
+  final String? sessionCookie;
 
   static const _ink = Color(0xff304052);
   static final _id = RegExp(r'^pv2-p\d{3}-(?:doodle|ssr)$');
 
   static bool supports(String? id) => id != null && _id.hasMatch(id);
 
-  ImageProvider _asset(String role) =>
-      jinhuanCachedProvider('$origin/assets/personal-v2/$id-$role.webp');
+  ImageProvider _asset(String role) {
+    final url = '$origin/assets/personal-v2/$id-$role.webp';
+    return jinhuanCachedProvider(
+      url,
+      headers: jinhuanMediaHeadersFor(
+        url,
+        serverOrigin: origin,
+        sessionCookie: sessionCookie,
+      ),
+    );
+  }
 
   Future<void> precache(BuildContext context, Set<String> roles) async {
     await Future.wait([

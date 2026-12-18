@@ -1,4 +1,3 @@
-import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -11,23 +10,20 @@ import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../data/models/chat_model.dart';
+import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
 import 'chat_skin_css.dart';
 import 'chat_skin_surface.dart';
 import 'personal_chat_skin.dart';
 
-final _communitySkins = Provider(
+/// 社区装扮目录单一事实来源查表（O(1)）：直接消费 `sessionProvider.skinsCatalog`。
+final communitySkinsByIdProvider = Provider<Map<String, CommunitySkinItem>>(
   (ref) => {
     for (final skin in ref.watch(sessionProvider.select((s) => s.skinsCatalog)))
       skin.id: skin,
   },
 );
-
-final _publicCommunitySkins = FutureProvider((ref) async {
-  final skins = await ref.watch(jinhuanApiClientProvider).getCommunitySkins();
-  return {for (final skin in skins) skin.id: skin};
-});
 
 final _personalNames = FutureProvider(
   (ref) => ref.watch(jinhuanApiClientProvider).getPersonalSkinNames(),
@@ -47,6 +43,7 @@ final _chatPresets = FutureProvider((ref) async {
       part: ChatSkinStyle(
         ChatSkinSheet.parse(css, part, _auroraPreset, selector: selector),
         api.serverOrigin,
+        sessionCookie: api.sessionCookie,
       ),
   };
 });
@@ -64,6 +61,7 @@ final _skinCss = FutureProvider.family<ChatSkinStyle, _CssKey>((
   return ChatSkinStyle(
     ChatSkinSheet.parse(css, key.part, key.id),
     api.serverOrigin,
+    sessionCookie: api.sessionCookie,
   );
 });
 
@@ -114,12 +112,15 @@ final _communityPartProvider = FutureProvider.family<_CommunityPart?, _PartKey>(
           ? null
           : _CommunityPart('极光流转', part, style, null, null);
     }
-    final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
-    final catalog = ref.watch(_communitySkins);
-    final loadedCatalog = catalog.isEmpty
-        ? await ref.watch(_publicCommunitySkins.future)
-        : catalog;
-    if (!ref.mounted) return null;
+    final api = ref.watch(jinhuanApiClientProvider);
+    final origin = api.serverOrigin;
+    final catalog = ref.watch(communitySkinsByIdProvider);
+    if (catalog.isEmpty) {
+      // 当目录尚未加载时，通过单一事实来源 sessionProvider.syncCommunitySkins 拉取一次。
+      await ref.read(sessionProvider.notifier).syncCommunitySkins();
+      if (!ref.mounted) return null;
+    }
+    final loadedCatalog = ref.read(communitySkinsByIdProvider);
     final skin = loadedCatalog[id];
     final component = skin?.components[part.name];
     if (skin == null || component == null) return null;
@@ -136,12 +137,24 @@ final _communityPartProvider = FutureProvider.family<_CommunityPart?, _PartKey>(
               .future,
         );
       } on JinhuanApiException {
-        // An image component can still be used when its stylesheet is unavailable.
+        // 样式表不可用时，图片类部件仍可继续降级展示。
       }
     }
-    final image =
-        component.imageUrl != null && hash != null && _hash.hasMatch(hash)
-        ? jinhuanCachedProvider('$origin/api/community-skins/image/$hash')
+    final resolvedImageUrl =
+        component.imageUrlFor(origin) != null &&
+            hash != null &&
+            _hash.hasMatch(hash)
+        ? '$origin/api/community-skins/image/$hash'
+        : null;
+    final image = resolvedImageUrl != null
+        ? jinhuanCachedProvider(
+            resolvedImageUrl,
+            headers: jinhuanMediaHeadersFor(
+              resolvedImageUrl,
+              serverOrigin: origin,
+              sessionCookie: api.sessionCookie,
+            ),
+          )
         : null;
     final slice = component.slice;
     final limit = math.min(component.width ?? 13, component.height ?? 13);
@@ -244,24 +257,24 @@ class ChatMessageSkin {
     }
     if (parts.isEmpty && !needsPersonalNames) return null;
 
-    // Warm lightweight CSS/catalog metadata in the background without blocking
-    // message display or saturating sockets with offscreen image downloads!
-    unawaited(
-      Future.wait<void>([
-        for (final (key, _) in parts)
-          ref.read(_communityPartProvider(key).future).then((_) {}),
-        if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
-        if (personal.isNotEmpty)
-          ref.read(personalSkinArtProvider.future).then((_) {}),
-      ]).catchError((Object _) => const <void>[]),
-    );
-    return null;
+    // 仅等待轻量级装扮目录与 CSS 元数据（带短超时兜底），不阻塞离线大图下载，
+    // 兼顾首帧气泡样式零闪烁与不占满图片并发 Socket。
+    return Future.wait<void>([
+          for (final (key, _) in parts)
+            ref.read(_communityPartProvider(key).future).then((_) {}),
+          if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
+          if (personal.isNotEmpty)
+            ref.read(personalSkinArtProvider.future).then((_) {}),
+        ])
+        .timeout(const Duration(seconds: 2), onTimeout: () => const <void>[])
+        .catchError((Object _) => const <void>[]);
   }
 
   factory ChatMessageSkin.resolve(WidgetRef ref, JinhuanUser user) {
     final raw = user.deco;
     final deco = raw.appliesInChat ? raw : const UserDeco();
-    final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
+    final api = ref.watch(jinhuanApiClientProvider);
+    final origin = api.serverOrigin;
 
     final personal = deco.personalTitle;
     final personalSkin = personal != null && PersonalChatSkin.supports(personal)
@@ -269,6 +282,7 @@ class ChatMessageSkin {
             id: personal,
             origin: origin,
             titleY: ref.watch(personalSkinArtProvider).value?[personal] ?? .5,
+            sessionCookie: api.sessionCookie,
           )
         : null;
     final personalName = personal == null

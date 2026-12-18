@@ -270,19 +270,58 @@ class JinhuanApiClient {
     return data['sent'] == true || data['ok'] == true;
   }
 
-  /// Confirm password reset with 64-hex token via `POST /api/auth/reset/confirm`.
+  /// 校验邮件注册/重置令牌是否有效（`GET /api/auth/token/check`）。
+  Future<bool> checkAuthToken({
+    required String kind,
+    required String token,
+  }) async {
+    final data = await _getJson(
+      '/api/auth/token/check',
+      queryParameters: {'kind': kind, 't': token.trim().toLowerCase()},
+    );
+    return data['valid'] == true;
+  }
+
+  /// 使用邮件注册确认令牌激活账号并直接获取 `sid`（`POST /api/auth/email/verify`，无需 Turnstile）。
+  Future<String?> verifyEmailSignup({
+    required String token,
+    String? invite,
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/api/auth/email/verify',
+        data: {
+          't': token.trim().toLowerCase(),
+          if (invite != null && invite.trim().isNotEmpty)
+            'invite': invite.trim().toUpperCase(),
+        },
+      );
+      if ((res.statusCode ?? 500) >= 400) {
+        throw _errorFromResponse(res);
+      }
+      return _extractSidCookie(res.headers.map['set-cookie']);
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
+  }
+
+  /// 使用 64 位十六进制令牌确认重置密码并获取新 `sid`（`POST /api/auth/reset/confirm`，无需 Turnstile）。
   Future<String?> confirmPasswordReset({
     required String token,
     required String password,
   }) async {
-    final res = await _dio.post<dynamic>(
-      '/api/auth/reset/confirm',
-      data: {'token': token.trim().toLowerCase(), 'password': password},
-    );
-    if ((res.statusCode ?? 500) >= 400) {
-      throw _errorFromResponse(res);
+    try {
+      final res = await _dio.post<dynamic>(
+        '/api/auth/reset/confirm',
+        data: {'token': token.trim().toLowerCase(), 'password': password},
+      );
+      if ((res.statusCode ?? 500) >= 400) {
+        throw _errorFromResponse(res);
+      }
+      return _extractSidCookie(res.headers.map['set-cookie']);
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
     }
-    return _extractSidCookie(res.headers.map['set-cookie']);
   }
 
   Future<void> logout() async {
@@ -292,8 +331,11 @@ class JinhuanApiClient {
   Future<JinhuanUser?> getMe() async {
     final data = await _getJson('/api/me');
     final rawUser = data['user'];
-    if (rawUser is Map<String, dynamic>) {
-      return JinhuanUser.fromJson(rawUser);
+    if (rawUser is Map) {
+      return JinhuanUser.fromJson(
+        Map<String, dynamic>.from(rawUser),
+        newbieOverride: data['newbie'] == true,
+      );
     }
     return null;
   }
@@ -1309,8 +1351,11 @@ class JinhuanApiClient {
     return _postJson('/api/pet/world/welcome', {'operation': operation});
   }
 
-  Future<List<CommunitySkinItem>> getCommunitySkins() async {
+  /// 读取完整社区装扮目录（含 `source` 哈希，用于增量热更新比对）。
+  Future<({String source, List<CommunitySkinItem> skins})>
+  getCommunitySkinsCatalog() async {
     final data = await _getJson('/api/community-skins');
+    final source = (data['source'] ?? '').toString();
     Iterable<CommunitySkinItem> read(String key) sync* {
       if (data[key] case final List entries) {
         yield* entries.whereType<Map<String, dynamic>>().map(
@@ -1332,8 +1377,14 @@ class JinhuanApiClient {
         );
       }
     }
-    return skins.values.toList();
+    return (source: source, skins: skins.values.toList());
   }
+
+  Future<List<CommunitySkinItem>> getCommunitySkins() async =>
+      (await getCommunitySkinsCatalog()).skins;
+
+  Future<Map<String, dynamic>> getCommunitySkinsStatus() =>
+      getJson('/api/community-skins/status');
 
   Future<String> getCommunitySkinCss(String id, String kind, String hash) =>
       _getSkinText('/api/community-skins/css/$id/$kind/$hash');
@@ -1352,8 +1403,10 @@ class JinhuanApiClient {
       final declaration = source.indexOf(marker);
       if (declaration < 0) continue;
       final start = source.indexOf('{', declaration + marker.length);
-      final end = source.lastIndexOf('}');
-      if (start < 0 || end <= start) continue;
+      if (start < 0) continue;
+      // 匹配与起始花括号成对的闭合位置，避免文件后续新增导出对象时截断失败。
+      final end = _matchBalancedBrace(source, start);
+      if (end <= start) continue;
       final data = jsonDecode(source.substring(start, end + 1));
       if (data is! Map<String, dynamic>) continue;
       for (final entry in data.entries) {
@@ -1365,15 +1418,108 @@ class JinhuanApiClient {
     return result;
   }
 
-  Future<String> _getSkinText(String path) async {
-    final response = await _dio.get<String>(
-      path,
-      options: Options(responseType: ResponseType.plain),
-    );
-    if (response.statusCode != 200 || response.data == null) {
-      throw const JinhuanApiException(message: '装扮素材加载失败');
+  static int _matchBalancedBrace(String source, int openIndex) {
+    var depth = 0;
+    String? quote;
+    for (var i = openIndex; i < source.length; i++) {
+      final c = source[i];
+      if (c == '\\') {
+        i++;
+      } else if (quote != null) {
+        if (c == quote) quote = null;
+      } else if (c == '"' || c == "'") {
+        quote = c;
+      } else if (c == '{') {
+        depth++;
+      } else if (c == '}') {
+        if (--depth == 0) return i;
+      }
     }
-    return response.data!;
+    return -1;
+  }
+
+  Future<String> _getSkinText(String path) => getText(path);
+
+  // ==================== 通用公开 HTTP 请求方法 ====================
+
+  /// 发起 GET 请求并解包 JSON 响应。
+  Future<Map<String, dynamic>> getJson(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) => _getJson(
+    path,
+    queryParameters: queryParameters,
+    cancelToken: cancelToken,
+  );
+
+  /// 发起 POST JSON 请求并解包响应。
+  Future<Map<String, dynamic>> postJson(
+    String path, [
+    Map<String, dynamic> body = const {},
+  ]) => _postJson(path, body);
+
+  /// 发起 PUT JSON 请求并解包响应。
+  Future<Map<String, dynamic>> putJson(
+    String path, [
+    Map<String, dynamic> body = const {},
+  ]) => _putJson(path, body);
+
+  /// 发起 PATCH JSON 请求并解包响应。
+  Future<Map<String, dynamic>> patchJson(
+    String path, [
+    Map<String, dynamic> body = const {},
+  ]) => _patchJson(path, body);
+
+  /// 发起 DELETE 请求并解包 JSON 响应。
+  Future<Map<String, dynamic>> deleteJson(
+    String path, {
+    Map<String, dynamic>? body,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    try {
+      final res = await _dio.delete<dynamic>(
+        path,
+        data: body,
+        queryParameters: queryParameters,
+      );
+      return _unwrapJson(res);
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
+  }
+
+  /// 发起 Multipart 表单上传并解包 JSON 响应。
+  Future<Map<String, dynamic>> postMultipart(
+    String path,
+    FormData formData,
+  ) async {
+    try {
+      final res = await _dio.post<dynamic>(path, data: formData);
+      return _unwrapJson(res);
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
+  }
+
+  /// 发起 GET 纯文本请求（用于拉取 CSS/静态脚本等文本资源）。
+  Future<String> getText(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    try {
+      final res = await _dio.get<String>(
+        path,
+        queryParameters: queryParameters,
+        options: Options(responseType: ResponseType.plain),
+      );
+      if ((res.statusCode ?? 500) >= 400 || res.data == null) {
+        throw _errorFromResponse(res);
+      }
+      return res.data!;
+    } on DioException catch (e) {
+      throw _errorFromDio(e);
+    }
   }
 
   // ==================== HTTP Helpers ====================

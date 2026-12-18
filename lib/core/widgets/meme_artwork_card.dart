@@ -3,12 +3,14 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../network/jinhuan_api_client.dart';
 import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
-import 'jinhuan_image_viewer.dart';
+import 'jinhuan_cached_image.dart';
 
 /// Procedural meme illustration style presets for offline Demo Mode.
 enum MemeArtStyle {
@@ -28,7 +30,7 @@ enum MemeArtStyle {
 /// - Otherwise (offline Demo Mode or local asset keys), renders an artistic,
 ///   witty vector illustration keyed by [artworkKey] / [title] so the Gallery
 ///   always looks vibrant with zero broken images.
-class MemeArtworkBox extends StatelessWidget {
+class MemeArtworkBox extends ConsumerWidget {
   const MemeArtworkBox({
     super.key,
     this.imageUrl,
@@ -54,12 +56,13 @@ class MemeArtworkBox extends StatelessWidget {
   final String blurLabel;
   final VoidCallback? onRevealBlur;
 
-  String? get _resolvedNetworkUrl => resolveJinhuanMediaUrl(imageUrl);
-
-  bool get _hasNetworkUrl => _resolvedNetworkUrl != null;
-
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final api = ref.watch(jinhuanApiClientProvider);
+    final resolvedUrl = resolveJinhuanMediaUrl(
+      imageUrl,
+      baseUrl: api.serverOrigin,
+    );
     final radius = borderRadius ?? BorderRadius.circular(12);
     final rawProcedural = _ProceduralMemeArtwork(
       artworkKey: artworkKey ?? title ?? 'jinhuan',
@@ -67,9 +70,7 @@ class MemeArtworkBox extends StatelessWidget {
       subtitle: subtitle,
       tags: tags,
     );
-    // Scale procedural artwork uniformly from a spacious reference canvas when
-    // rendered in narrow 2-column masonry cards so all 7 styles stay crisp with
-    // zero RenderFlex overflow at any viewport size.
+    // 在窄双列瀑布流卡片中按参考画布等比缩放程序插画，防止溢出。
     final procedural = LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
@@ -92,30 +93,46 @@ class MemeArtworkBox extends StatelessWidget {
     );
 
     Widget visual;
-    if (_hasNetworkUrl) {
-      final resolvedUrl = _resolvedNetworkUrl!;
-      final parsed = Uri.tryParse(resolvedUrl);
-      final isDefaultOrigin =
-          parsed != null &&
-          parsed.origin == AppPreferencesState.defaultMainServerUrl;
+    if (resolvedUrl != null) {
+      final headers = kIsWeb
+          ? null
+          : jinhuanMediaHeadersFor(
+              resolvedUrl,
+              serverOrigin: api.serverOrigin,
+              sessionCookie: api.sessionCookie,
+            );
       visual = Image(
-        image: NetworkImage(
-          resolvedUrl,
-          headers: kIsWeb
-              ? null
-              : {
-                  'User-Agent': kJinhuanBrowserUserAgent,
-                  'Accept':
-                      'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-                  if (isDefaultOrigin)
-                    'Referer': '${AppPreferencesState.defaultMainServerUrl}/',
-                },
-        ),
+        image: NetworkImage(resolvedUrl, headers: headers),
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
         gaplessPlayback: true,
-        errorBuilder: (context, error, stackTrace) => procedural,
+        errorBuilder: (context, error, stackTrace) {
+          debugPrint('加载卡片网络图失败 ($resolvedUrl): $error');
+          return ColoredBox(
+            color: context.jinhuan.surface2,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    LucideIcons.imageOff,
+                    size: 20,
+                    color: context.jinhuan.text3,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '图片加载失败',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: context.jinhuan.text3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) return child;
           return ColoredBox(color: context.jinhuan.surface2);
