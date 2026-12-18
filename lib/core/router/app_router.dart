@@ -36,6 +36,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   ref.listen<bool>(sessionProvider.select((s) => s.isLoggedIn), (_, _) {
     authRefresh.value++;
   });
+  ref.listen<String?>(
+    appPreferencesProvider.select((p) => p.sessionCookie),
+    (_, _) {
+      authRefresh.value++;
+    },
+  );
   ref.listen<bool>(appPreferencesProvider.select((p) => p.guestBrowsing), (_, _) {
     authRefresh.value++;
   });

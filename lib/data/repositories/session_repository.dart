@@ -148,7 +148,16 @@ class SessionNotifier extends Notifier<SessionState> {
       if (me == null) {
         final config = await configFuture;
         if (!ref.mounted) return;
-        await ref.read(appPreferencesProvider.notifier).setCachedUserJson(null);
+        final prefsNotifier = ref.read(appPreferencesProvider.notifier);
+        if (ref.read(appPreferencesProvider).sessionCookie?.isNotEmpty ==
+            true) {
+          // 清理已失效的本地会话 Cookie，避免路由误判为已登录而跳过登录页。
+          _lastLoadedCookie = '';
+          await prefsNotifier.clearSessions();
+        } else {
+          await prefsNotifier.setCachedUserJson(null);
+        }
+        if (!ref.mounted) return;
         state = state.copyWith(
           currentUser: SessionState.guestUser,
           isLoggedIn: false,
@@ -467,7 +476,9 @@ class SessionNotifier extends Notifier<SessionState> {
     try {
       await ref.read(jinhuanApiClientProvider).logout();
     } catch (_) {}
-    await ref.read(appPreferencesProvider.notifier).clearSessions();
+    final prefsNotifier = ref.read(appPreferencesProvider.notifier);
+    await prefsNotifier.clearSessions();
+    await prefsNotifier.setGuestBrowsing(false);
     _lastLoadedCookie = '';
     if (!ref.mounted) return;
     state = state.copyWith(

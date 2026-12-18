@@ -1,12 +1,14 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
+import 'jinhuan_image_viewer.dart';
 
 /// Procedural meme illustration style presets for offline Demo Mode.
 enum MemeArtStyle {
@@ -91,8 +93,24 @@ class MemeArtworkBox extends StatelessWidget {
 
     Widget visual;
     if (_hasNetworkUrl) {
+      final resolvedUrl = _resolvedNetworkUrl!;
+      final parsed = Uri.tryParse(resolvedUrl);
+      final isDefaultOrigin =
+          parsed != null &&
+          parsed.origin == AppPreferencesState.defaultMainServerUrl;
       visual = Image(
-        image: NetworkImage(_resolvedNetworkUrl!),
+        image: NetworkImage(
+          resolvedUrl,
+          headers: kIsWeb
+              ? null
+              : {
+                  'User-Agent': kJinhuanBrowserUserAgent,
+                  'Accept':
+                      'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+                  if (isDefaultOrigin)
+                    'Referer': '${AppPreferencesState.defaultMainServerUrl}/',
+                },
+        ),
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,

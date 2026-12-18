@@ -26,12 +26,14 @@ ImageProvider<Object> jinhuanCachedImage(
   double size, {
   BaseCacheManager? cacheManager,
   String? cacheKey,
+  Map<String, String>? headers,
 }) {
-  if (kIsWeb) return NetworkImage(url);
+  if (kIsWeb) return NetworkImage(url, headers: headers);
   final provider = CachedNetworkImageProvider(
     url,
     cacheManager: cacheManager ?? jinhuanMediaCache,
     cacheKey: cacheKey,
+    headers: headers,
   );
   final lowerPath = (Uri.tryParse(url)?.path ?? url).toLowerCase();
   final isAnimated =

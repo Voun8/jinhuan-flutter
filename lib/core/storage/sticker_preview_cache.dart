@@ -4,7 +4,7 @@ import 'jinhuan_file_service.dart';
 
 final stickerPreviewCache = StickerPreviewCache(
   Config(
-    'jinhuanStickerPreviews',
+    'jinhuanStickerPreviewsV2',
     stalePeriod: const Duration(days: 60),
     maxNrOfCacheObjects: 2400,
     fileService: createJinhuanFileService(

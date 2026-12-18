@@ -71,27 +71,40 @@ bool _isExtProxyWhitelistedHost(String host) {
       lower.endsWith('.ldstatic.com');
 }
 
+const String kJinhuanBrowserUserAgent =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '
+    'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
 Map<String, String>? buildJinhuanMediaHeaders(
   Uri? parsed,
   JinhuanApiClient api,
 ) {
   if (kIsWeb || parsed == null) return null;
+  final headers = <String, String>{
+    'User-Agent': kJinhuanBrowserUserAgent,
+    'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+  };
   final cookie = api.sessionCookie;
-  final isSameOriginMedia =
-      parsed.origin == api.serverOrigin &&
-      (parsed.path.startsWith('/img/') ||
-          parsed.path.startsWith('/api/dm/media/') ||
-          parsed.path.startsWith('/api/autumn/leap/media/') ||
-          parsed.path == '/ext');
-  if (isSameOriginMedia && cookie != null && cookie.isNotEmpty) {
-    return {'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie'};
+  if (parsed.origin == api.serverOrigin) {
+    headers['Referer'] = '${api.serverOrigin}/';
+    final isSameOriginMedia =
+        parsed.path.startsWith('/img/') ||
+        parsed.path.startsWith('/stickers/') ||
+        parsed.path.startsWith('/emoji/') ||
+        parsed.path.startsWith('/api/dm/media/') ||
+        parsed.path.startsWith('/api/autumn/leap/media/') ||
+        parsed.path == '/ext';
+    if (isSameOriginMedia && cookie != null && cookie.isNotEmpty) {
+      headers['Cookie'] = cookie.contains('=') ? cookie : 'sid=$cookie';
+    }
+    return headers;
   }
   final isBiliCdn =
       parsed.host == 'hdslb.com' || parsed.host.endsWith('.hdslb.com');
   if (isBiliCdn) {
-    return const {'Referer': 'https://www.bilibili.com/'};
+    headers['Referer'] = 'https://www.bilibili.com/';
   }
-  return null;
+  return headers;
 }
 
 List<String> buildJinhuanImageCandidates(
