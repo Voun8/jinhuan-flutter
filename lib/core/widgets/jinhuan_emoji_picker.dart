@@ -478,6 +478,7 @@ class JinhuanReplyText extends StatefulWidget {
     this.maxLines,
     this.stylePresets = true,
     this.onOpenLink,
+    this.onOpenHashtag,
   });
 
   final String text;
@@ -486,6 +487,7 @@ class JinhuanReplyText extends StatefulWidget {
   final int? maxLines;
   final bool stylePresets;
   final ValueChanged<Uri>? onOpenLink;
+  final ValueChanged<String>? onOpenHashtag;
 
   @override
   State<JinhuanReplyText> createState() => _JinhuanReplyTextState();
@@ -494,6 +496,9 @@ class JinhuanReplyText extends StatefulWidget {
 const _stickerToken = r'\[([a-z]+):([a-z0-9_]+)\]';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
 final _stickerPattern = RegExp(_stickerToken);
+// Match web linkify: at most 16 characters, not URL fragments or escaped ##.
+const _hashtagToken =
+    r'''(?<![\w#&/=])#([^\s#@，。、,.!！?？:：;；()（）\[\]<>"'*`~]{1,16})''';
 
 /// Returns sticker keys only when the entire message consists of stickers.
 List<String> jinhuanStandaloneStickerKeys(String body) {
@@ -510,12 +515,17 @@ List<String> jinhuanStandaloneStickerKeys(String body) {
 
 class _JinhuanReplyTextState extends State<JinhuanReplyText> {
   static final _linksAndStickers = RegExp('$_stickerToken|($jinhuanHttpLink)');
+  static final _linksStickersAndTags = RegExp(
+    '$_stickerToken|($jinhuanHttpLink)|$_hashtagToken',
+  );
   final _linkRecognizers = <String, TapGestureRecognizer>{};
 
   @override
   void didUpdateWidget(JinhuanReplyText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text || widget.onOpenLink == null) {
+    if (oldWidget.text != widget.text ||
+        (oldWidget.onOpenLink == null) != (widget.onOpenLink == null) ||
+        (oldWidget.onOpenHashtag == null) != (widget.onOpenHashtag == null)) {
       _clearLinks();
     }
   }
@@ -542,7 +552,9 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
       return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
     }
 
-    final pattern = widget.onOpenLink == null
+    final pattern = widget.onOpenHashtag != null
+        ? _linksStickersAndTags
+        : widget.onOpenLink == null
         ? _stickerPattern
         : _linksAndStickers;
     final matches = pattern.allMatches(text).toList();
@@ -562,19 +574,32 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
         spans.add(TextSpan(text: text.substring(cursor, m.start)));
       }
       cursor = m.end;
+      final tag = widget.onOpenHashtag != null ? m[4] : null;
+      if (tag != null) {
+        final recognizer = _linkRecognizers.putIfAbsent(
+          '#$tag',
+          TapGestureRecognizer.new,
+        )..onTap = () => widget.onOpenHashtag?.call(tag);
+        spans.add(
+          TextSpan(
+            text: '#$tag',
+            style: TextStyle(color: context.jinhuan.primary),
+            recognizer: recognizer,
+          ),
+        );
+        continue;
+      }
       if (m[1] == null) {
         final address = m[3]!;
         final uri = Uri.tryParse(address);
-        if (uri == null || uri.host.isEmpty) {
+        if (uri == null || uri.host.isEmpty || widget.onOpenLink == null) {
           spans.add(TextSpan(text: address));
           continue;
         }
         final recognizer = _linkRecognizers.putIfAbsent(
           address,
-          () =>
-              TapGestureRecognizer()
-                ..onTap = () => widget.onOpenLink?.call(uri),
-        );
+          TapGestureRecognizer.new,
+        )..onTap = () => widget.onOpenLink?.call(uri);
         spans.add(
           TextSpan(
             text: address,

@@ -11,12 +11,14 @@ class ChatMessageBody extends StatelessWidget {
     required this.onJumpToMessage,
     required this.onOpenPost,
     required this.onOpenLink,
+    this.onOpenHashtag,
   });
 
   final String body;
   final void Function(int messageId, int? groupId) onJumpToMessage;
   final ValueChanged<int> onOpenPost;
   final ValueChanged<Uri> onOpenLink;
+  final ValueChanged<String>? onOpenHashtag;
 
   static final _reference = RegExp(r'^(msg|m|g):(\d+)$');
   static final _lineBreakEdges = RegExp(r'^[\r\n]+|[\r\n]+$');
@@ -33,6 +35,7 @@ class ChatMessageBody extends StatelessWidget {
           stylePresets: false,
           stickerSize: 24,
           onOpenLink: onOpenLink,
+          onOpenHashtag: onOpenHashtag,
         ),
       );
     }
@@ -63,6 +66,7 @@ class ChatMessageBody extends StatelessWidget {
           author: metadata.first.trim(),
           text: match[2]!.trim(),
           onOpenLink: onOpenLink,
+          onOpenHashtag: onOpenHashtag,
           onTap: target == null
               ? null
               : kind == 'm'
@@ -93,12 +97,14 @@ class _BodyQuote extends StatelessWidget {
     required this.author,
     required this.text,
     required this.onOpenLink,
+    this.onOpenHashtag,
     this.onTap,
   });
 
   final String author;
   final String text;
   final ValueChanged<Uri> onOpenLink;
+  final ValueChanged<String>? onOpenHashtag;
   final VoidCallback? onTap;
 
   @override
@@ -153,6 +159,7 @@ class _BodyQuote extends StatelessWidget {
                 style: ChatMessageBody._style.copyWith(color: ink),
                 stylePresets: false,
                 onOpenLink: onOpenLink,
+                onOpenHashtag: onOpenHashtag,
               ),
             ],
           ),

@@ -980,6 +980,43 @@ class JinhuanApiClient {
     cancelToken: cancelToken,
   );
 
+  /// Uses the same history-reader permissions and descending cursor as web chat.
+  Future<ChatMessagesPage> searchGroupMessages(
+    int groupId, {
+    String query = '',
+    String username = '',
+    bool imagesOnly = false,
+    int? before,
+  }) async {
+    if (groupId <= 0 ||
+        groupId > 9007199254740991 ||
+        (before != null && (before <= 0 || before > 9007199254740991))) {
+      throw const JinhuanApiException(message: '群聊或消息编号无效');
+    }
+    final q = query.trim();
+    final who = username.trim().replaceFirst(RegExp(r'^@'), '');
+    if (q.length > 50 || who.length > 40) {
+      throw const JinhuanApiException(message: '搜索内容最多 50 字，用户名最多 40 字');
+    }
+    if (q.isEmpty && who.isEmpty && !imagesOnly) {
+      return const ChatMessagesPage(items: []);
+    }
+    final data = await _chatJson(
+      'GET',
+      '/chat/groups/$groupId/search',
+      queryParameters: {
+        'q': q,
+        'user': who,
+        if (imagesOnly) 'img': '1',
+        'before': ?before,
+      },
+    );
+    return ChatMessagesPage(
+      items: ChatMessage.listFromJson(data['items']),
+      more: data['more'] == true,
+    );
+  }
+
   Future<ChatMessagesPage> getGroupMessagesPage(
     int groupId, {
     int? after,

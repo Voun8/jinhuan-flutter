@@ -31,6 +31,7 @@ import 'chat_formatters.dart';
 import 'chat_group_settings_sheet.dart';
 import 'chat_link_preview.dart';
 import 'chat_message_body.dart';
+import 'chat_search_screen.dart';
 import 'chat_message_skin.dart';
 import 'chat_reading_preferences.dart';
 import 'chat_special_message.dart';
@@ -738,6 +739,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         builder: (_) => MemeDetailScreen(postId: postId),
       ),
     );
+  }
+
+  Future<void> _openSearch([String query = '']) async {
+    _inputFocusNode.unfocus();
+    final target = await Navigator.of(context, rootNavigator: true).push<int>(
+      CupertinoPageRoute<int>(
+        builder: (_) =>
+            ChatSearchScreen(groupId: widget.groupId, initialQuery: query),
+      ),
+    );
+    if (mounted && target != null) await _jumpToMessage(target);
   }
 
   void _closeHistoryOverlay() {
@@ -1703,6 +1715,18 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
             padding: const EdgeInsets.only(right: 6),
             child: Center(
               child: LiquidGlassIconButton(
+                icon: LucideIcons.search,
+                size: 36,
+                iconSize: 17,
+                tooltip: '搜索聊天记录',
+                onPressed: _openSearch,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Center(
+              child: LiquidGlassIconButton(
                 icon: LucideIcons.banknote,
                 size: 36,
                 iconSize: 17,
@@ -2276,6 +2300,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       onJumpToQuote: (id, groupId) =>
           _openQuoteMessage(id, groupId, history: history),
       onOpenQuotePost: _openQuotePost,
+      onOpenHashtag: (tag) => _openSearch('#$tag'),
       onOpenImage: (index) => _openMessageImage(message, index, history),
       onToggleReaction: (emoji) => _toggleReaction(message, emoji),
       onTapRedPacket: packet == null
@@ -3053,6 +3078,7 @@ class _GroupMessageTile extends ConsumerWidget {
     required this.onToggleReaction,
     required this.onJumpToQuote,
     required this.onOpenQuotePost,
+    required this.onOpenHashtag,
     required this.onOpenImage,
     this.highlighted = false,
     this.isQuickRepeating = false,
@@ -3069,6 +3095,7 @@ class _GroupMessageTile extends ConsumerWidget {
   final ValueChanged<String> onToggleReaction;
   final void Function(int, int?) onJumpToQuote;
   final ValueChanged<int> onOpenQuotePost;
+  final ValueChanged<String> onOpenHashtag;
   final ValueChanged<int> onOpenImage;
   final bool highlighted;
   final bool isQuickRepeating;
@@ -3190,6 +3217,7 @@ class _GroupMessageTile extends ConsumerWidget {
                 body: textBody,
                 onJumpToMessage: onJumpToQuote,
                 onOpenPost: onOpenQuotePost,
+                onOpenHashtag: onOpenHashtag,
                 onOpenLink: openLink,
               ),
             ),
