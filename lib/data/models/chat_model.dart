@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'gallery_model.dart';
 import 'user_model.dart';
 
@@ -530,6 +532,7 @@ class ChatGroup {
     this.description = '',
     this.isDefault = false,
     this.isAnonymous = false,
+    this.abyss,
     this.ownerControls = false,
     this.applyOpen = false,
     this.members = 0,
@@ -552,6 +555,7 @@ class ChatGroup {
   final String description;
   final bool isDefault;
   final bool isAnonymous;
+  final ChatAbyssInfo? abyss;
   final bool ownerControls;
   final bool applyOpen;
   final int members;
@@ -579,6 +583,7 @@ class ChatGroup {
     String? description,
     bool? isDefault,
     bool? isAnonymous,
+    ChatAbyssInfo? abyss,
     bool? ownerControls,
     bool? applyOpen,
     int? members,
@@ -601,6 +606,7 @@ class ChatGroup {
       description: description ?? this.description,
       isDefault: isDefault ?? this.isDefault,
       isAnonymous: isAnonymous ?? this.isAnonymous,
+      abyss: abyss ?? this.abyss,
       ownerControls: ownerControls ?? this.ownerControls,
       applyOpen: applyOpen ?? this.applyOpen,
       members: members ?? this.members,
@@ -633,6 +639,9 @@ class ChatGroup {
           json['is_anonymous'] == true ||
           json['anon'] == true ||
           json['anon'] is Map,
+      abyss: json['abyss'] is Map<String, dynamic>
+          ? ChatAbyssInfo.fromJson(json['abyss'] as Map<String, dynamic>)
+          : null,
       ownerControls: json['owner_ctl'] == true,
       applyOpen: json['apply_open'] == true,
       members: (json['members'] as num?)?.toInt() ?? 0,
@@ -662,6 +671,7 @@ class ChatGroup {
       'description': description,
       'is_default': isDefault,
       'is_anonymous': isAnonymous,
+      if (abyss != null) 'abyss': abyss!.toJson(),
       'owner_ctl': ownerControls,
       'apply_open': applyOpen,
       'members': members,
@@ -681,6 +691,41 @@ class ChatGroup {
         },
     };
   }
+}
+
+class ChatAbyssInfo {
+  const ChatAbyssInfo({
+    required this.visits,
+    this.identity,
+    this.resetsAt,
+    this.day,
+  });
+
+  final int visits;
+  final String? identity;
+  final DateTime? resetsAt;
+  final int? day;
+
+  factory ChatAbyssInfo.fromJson(Map<String, dynamic> json) {
+    final raw = (json['resets_at'] as num?)?.toInt();
+    return ChatAbyssInfo(
+      visits: (json['visits'] as num?)?.toInt() ?? 0,
+      identity: json['identity']?.toString(),
+      day: (json['day'] as num?)?.toInt(),
+      resetsAt: raw == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              raw > 1000000000000 ? raw : raw * 1000,
+            ),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'visits': visits,
+    'identity': identity,
+    if (day != null) 'day': day,
+    if (resetsAt != null) 'resets_at': resetsAt!.millisecondsSinceEpoch ~/ 1000,
+  };
 }
 
 typedef ChatRealtimeCursor = ({int cursor, String? generation});
@@ -797,7 +842,10 @@ class ChatMessage {
 
   List<MemeMediaItem> get viewableImages {
     if (mediaExpired || deleted) return const [];
-    if (media.isNotEmpty) return media.where((item) => item.hasImage).toList();
+    if (media.isNotEmpty) {
+      final images = media.where((item) => item.hasImage).toList();
+      if (images.isNotEmpty || imageUrl == null) return images;
+    }
     final legacy = MemeMediaItem(
       url: imageUrl?.trim().isNotEmpty == true ? imageUrl : linkedImage,
       width: width,
@@ -876,13 +924,24 @@ class ChatMessage {
 
     final sender = JinhuanUser.fromJson(rawUser);
 
+    final rawMedia = json['media'];
+    final mediaJson = rawMedia is String
+        ? _decodeMediaJson(rawMedia)
+        : rawMedia is List
+        ? rawMedia
+        : const [];
+    final image = json['image'];
+    final resolvedImage = image is String && image.trim().isNotEmpty
+        ? image
+        : mediaAssetUrl(json['image_key']);
+
     return ChatMessage(
       id: (json['id'] as num?)?.toInt() ?? 0,
       floor: (json['floor'] as num?)?.toInt() ?? 0,
       groupId: (json['group_id'] as num?)?.toInt() ?? 1,
       body: (json['body'] ?? '').toString(),
-      imageUrl: json['image']?.toString(),
-      media: (json['media'] as List? ?? const [])
+      imageUrl: resolvedImage,
+      media: mediaJson
           .whereType<Map<String, dynamic>>()
           .map(MemeMediaItem.fromJson)
           .toList(),
@@ -926,6 +985,15 @@ class ChatMessage {
       memeId: (json['meme_id'] as num?)?.toInt(),
       mine: json['mine'] == true,
     );
+  }
+
+  static List<dynamic> _decodeMediaJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is List ? decoded : const [];
+    } on FormatException {
+      return const [];
+    }
   }
 
   Map<String, dynamic> toJson() {

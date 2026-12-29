@@ -12,7 +12,7 @@ String? resolveJinhuanMediaUrl(String? raw, {String? baseUrl}) {
   final base = Uri.tryParse(
     baseUrl ?? AppPreferencesState.defaultMainServerUrl,
   );
-  final path = Uri.tryParse(trimmed);
+  final path = Uri.tryParse(_normalizeJinhuanMediaPath(trimmed));
   if (base == null || path == null) return null;
   final resolved = base.resolveUri(path);
   return (resolved.scheme == 'http' || resolved.scheme == 'https') &&
@@ -20,6 +20,9 @@ String? resolveJinhuanMediaUrl(String? raw, {String? baseUrl}) {
       ? resolved.toString()
       : null;
 }
+
+String _normalizeJinhuanMediaPath(String value) =>
+    RegExp(r'^[acdhmq]/').hasMatch(value) ? '/img/$value' : value;
 
 enum ConnectionMode { live }
 

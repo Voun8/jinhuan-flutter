@@ -2,10 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
-import 'jinhuan_cached_image.dart';
+import 'jinhuan_image_viewer.dart';
 
 /// User avatar with 5-tier Jinhuan badge ring (`tier` 0..5), optional online
 /// indicator dot, and crisp deterministic initials fallback.
@@ -162,38 +161,38 @@ class _StaticTierRing extends StatelessWidget {
 
     final Gradient gradient = switch (tier) {
       1 => const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: JinhuanColors.tier1Bronze,
-        ),
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: JinhuanColors.tier1Bronze,
+      ),
       2 => const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: JinhuanColors.tier2Silver,
-        ),
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: JinhuanColors.tier2Silver,
+      ),
       3 => const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: JinhuanColors.tier3Gold,
-        ),
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: JinhuanColors.tier3Gold,
+      ),
       _ => const SweepGradient(colors: JinhuanColors.tier4Rainbow),
     };
 
     final List<BoxShadow>? shadows = switch (tier) {
       3 => [
-          BoxShadow(
-            color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
-            blurRadius: 8,
-            spreadRadius: 0.5,
-          ),
-        ],
+        BoxShadow(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+          blurRadius: 8,
+          spreadRadius: 0.5,
+        ),
+      ],
       4 => [
-          BoxShadow(
-            color: const Color(0xFFA78BFA).withValues(alpha: 0.32),
-            blurRadius: 10,
-            spreadRadius: 0.5,
-          ),
-        ],
+        BoxShadow(
+          color: const Color(0xFFA78BFA).withValues(alpha: 0.32),
+          blurRadius: 10,
+          spreadRadius: 0.5,
+        ),
+      ],
       _ => null,
     };
 
@@ -208,10 +207,7 @@ class _StaticTierRing extends StatelessWidget {
       ),
       child: Container(
         padding: EdgeInsets.all(innerGap),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: p.surface,
-        ),
+        decoration: BoxDecoration(shape: BoxShape.circle, color: p.surface),
         child: ClipOval(child: child),
       ),
     );
@@ -282,37 +278,34 @@ class _LegendaryAnimatedRingState extends State<_LegendaryAnimatedRing>
     final p = context.jinhuan;
     return RepaintBoundary(
       child: AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          width: widget.size,
-          height: widget.size,
-          padding: EdgeInsets.all(widget.ringThickness),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: SweepGradient(
-              colors: JinhuanColors.tier5Legend,
-              transform: GradientRotation(_controller.value * math.pi * 2),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFFFDE047).withValues(alpha: 0.45),
-                blurRadius: 12,
-                spreadRadius: 1,
+        animation: _controller,
+        builder: (context, child) {
+          return Container(
+            width: widget.size,
+            height: widget.size,
+            padding: EdgeInsets.all(widget.ringThickness),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: SweepGradient(
+                colors: JinhuanColors.tier5Legend,
+                transform: GradientRotation(_controller.value * math.pi * 2),
               ),
-            ],
-          ),
-          child: child,
-        );
-      },
-      child: Container(
-        padding: EdgeInsets.all(widget.innerGap),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: p.surface,
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFFDE047).withValues(alpha: 0.45),
+                  blurRadius: 12,
+                  spreadRadius: 1,
+                ),
+              ],
+            ),
+            child: child,
+          );
+        },
+        child: Container(
+          padding: EdgeInsets.all(widget.innerGap),
+          decoration: BoxDecoration(shape: BoxShape.circle, color: p.surface),
+          child: ClipOval(child: widget.child),
         ),
-        child: ClipOval(child: widget.child),
-      ),
       ),
     );
   }
@@ -385,16 +378,15 @@ class _AvatarCore extends StatelessWidget {
       ),
     );
 
-    final url = resolveJinhuanMediaUrl(imageUrl);
-    if (url == null) return fallback;
-
-    return Image(
-      image: jinhuanCachedImage(context, url, size),
-      width: size,
-      height: size,
+    if (imageUrl?.trim().isNotEmpty != true) return fallback;
+    return JinhuanMediaImage(
+      sources: [imageUrl],
       fit: BoxFit.cover,
-      errorBuilder: (context, error, stackTrace) => fallback,
-      frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
+      allowHtml: false,
+      allowRetry: false,
+      decodeWidth: size,
+      placeholderBuilder: (_) => fallback,
+      errorBuilder: (_, _, _) => fallback,
     );
   }
 }
@@ -420,14 +412,15 @@ class JinhuanBadgePill extends StatelessWidget {
   final bool compact;
 
   List<Color> get _bgColors => switch (rarity) {
-        JinhuanBadgeRarity.legend => const [Color(0xFFF59E0B), Color(0xFFFDE047)],
-        JinhuanBadgeRarity.epic => const [Color(0xFF7C3AED), Color(0xFFDB2777)],
-        JinhuanBadgeRarity.rare => const [Color(0xFF0369A1), Color(0xFF0D9488)],
-        JinhuanBadgeRarity.fun => const [Color(0xFFE11D48), Color(0xFFEA580C)],
-      };
+    JinhuanBadgeRarity.legend => const [Color(0xFFF59E0B), Color(0xFFFDE047)],
+    JinhuanBadgeRarity.epic => const [Color(0xFF7C3AED), Color(0xFFDB2777)],
+    JinhuanBadgeRarity.rare => const [Color(0xFF0369A1), Color(0xFF0D9488)],
+    JinhuanBadgeRarity.fun => const [Color(0xFFE11D48), Color(0xFFEA580C)],
+  };
 
-  Color get _inkColor =>
-      rarity == JinhuanBadgeRarity.legend ? const Color(0xFF451A03) : Colors.white;
+  Color get _inkColor => rarity == JinhuanBadgeRarity.legend
+      ? const Color(0xFF451A03)
+      : Colors.white;
 
   @override
   Widget build(BuildContext context) {

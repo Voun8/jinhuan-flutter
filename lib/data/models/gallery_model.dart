@@ -1,5 +1,20 @@
 import 'user_model.dart';
 
+String? mediaAssetUrl(Object? raw) {
+  final value = raw is String ? raw.trim() : null;
+  if (value == null || value.isEmpty) return null;
+  final uri = Uri.tryParse(value);
+  if (value.startsWith('/') || uri?.hasScheme == true) return value;
+  return value.startsWith('img/') ? '/$value' : '/img/$value';
+}
+
+bool _isMediaKind(String? value) =>
+    value == 'i' ||
+    value == 'g' ||
+    value == 'v' ||
+    value == 'l' ||
+    value == 'f';
+
 typedef MemePostsPage = ({
   List<MemePost> items,
   int offset,
@@ -77,14 +92,35 @@ class MemeMediaItem {
   }
 
   factory MemeMediaItem.fromJson(Map<String, dynamic> json) {
+    final rawKey = json['k']?.toString();
+    final posterKey = json['p']?.toString();
+    final explicitUrl = json['u'] ?? json['url'] ?? json['image_url'];
+    final explicitVideo = json['v'] ?? json['videoUrl'] ?? json['video_url'];
+    final videoUrl = explicitVideo != null
+        ? mediaAssetUrl(explicitVideo)
+        : posterKey != null && rawKey != null && !_isMediaKind(rawKey)
+        ? mediaAssetUrl(rawKey)
+        : null;
     return MemeMediaItem(
-      url: (json['u'] ?? json['url'])?.toString(),
-      thumbnail: json['t']?.toString(),
-      original: json['o']?.toString(),
+      url:
+          mediaAssetUrl(explicitUrl) ??
+          mediaAssetUrl(
+            posterKey ??
+                (rawKey != null && !_isMediaKind(rawKey) ? rawKey : null),
+          ) ??
+          mediaAssetUrl(json['o'] ?? json['original']),
+      thumbnail: mediaAssetUrl(
+        json['t'] ?? json['thumbnail'] ?? json['thumb_url'],
+      ),
+      original: mediaAssetUrl(json['o'] ?? json['original']),
       viewOnly: json['view_only'] == true || json['view_only'] == 1,
-      videoUrl: (json['v'] ?? json['videoUrl'])?.toString(),
+      videoUrl: videoUrl,
       blurred: json['b'] == true || json['b'] == 1,
-      kind: (json['k'] ?? json['kind'] ?? 'i').toString(),
+      kind:
+          (json['kind'] ??
+                  (_isMediaKind(rawKey) ? rawKey : null) ??
+                  (videoUrl != null ? 'v' : 'i'))
+              .toString(),
       width: switch (json['w'] ?? json['width']) {
         final num value => value.toInt(),
         _ => 800,

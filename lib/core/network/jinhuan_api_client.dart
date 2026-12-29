@@ -1220,6 +1220,81 @@ class JinhuanApiClient {
         : null;
   }
 
+  Future<void> favoriteChatMessage(int msgId) async {
+    await _postJson('/api/chat/messages/$msgId/favorite', const {});
+  }
+
+  Future<List<Map<String, dynamic>>> getChatFavorites() async {
+    final favorites = <Map<String, dynamic>>[];
+    String? cursor;
+    do {
+      final data = await _getJson(
+        '/api/chat/favorites',
+        queryParameters: cursor == null ? null : {'before': cursor},
+      );
+      final items = data['items'];
+      if (items is List) {
+        favorites.addAll(items.whereType<Map<String, dynamic>>());
+      }
+      cursor = data['next']?.toString();
+    } while (cursor != null && cursor.isNotEmpty && favorites.length < 100);
+    return favorites;
+  }
+
+  Future<List<MemeMediaItem>> getChatFavoriteMedia(int msgId) async {
+    final data = await _getJson('/api/chat/favorites/$msgId/media');
+    final media = data['media'];
+    return media is List
+        ? media
+              .whereType<Map<String, dynamic>>()
+              .map(MemeMediaItem.fromJson)
+              .toList()
+        : const [];
+  }
+
+  Future<void> removeChatFavorite(int msgId) async {
+    await _deleteJson('/api/chat/favorites/$msgId');
+  }
+
+  Future<Map<String, dynamic>> getAbyssStatus() => _getJson('/api/chat/abyss');
+
+  Future<Map<String, dynamic>> joinAbyss(int groupId) => _postJson(
+    '/api/chat/groups/$groupId/join-req',
+    {'adult_content_ack': true},
+  );
+
+  Future<Map<String, dynamic>> watchDuel(
+    int groupId, {
+    String? tableId,
+    required int revision,
+    required CancelToken cancelToken,
+    String? epoch,
+    int? after,
+  }) => _getJson(
+    '/api/chat/groups/$groupId/duels${tableId == null ? '' : '/$tableId'}',
+    queryParameters: {'rev': revision, 'epoch': ?epoch, 'after': ?after},
+    cancelToken: cancelToken,
+  );
+
+  Future<String> openChatDuelTable(int groupId) async {
+    final response = await _postJson('/api/chat/groups/$groupId/duels', {
+      'options': {'mode': 'landlord', 'size': 3},
+    });
+    final id = response['id'];
+    if (id is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+      throw const JinhuanApiException(message: '牌桌编号无效，请刷新大厅');
+    }
+    return id;
+  }
+
+  Future<void> sendDuelCommand(
+    int groupId,
+    String tableId,
+    Map<String, dynamic> body,
+  ) async {
+    await _postJson('/api/chat/groups/$groupId/duels/$tableId', body);
+  }
+
   Future<void> recallGroupMessage(int msgId) async {
     await _chatJson(
       'DELETE',

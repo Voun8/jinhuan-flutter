@@ -338,6 +338,8 @@ class ChatMessageSkin {
           title: label == null ? deco.title : null,
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
+        if (user.abyssIdentity case final String identity)
+          Text(identity, style: TextStyle(color: p.text2, fontSize: 12)),
         if ((label, _communityTitle) case (
           final String label,
           final _CommunityPart titlePart,

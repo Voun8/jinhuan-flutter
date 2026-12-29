@@ -187,6 +187,7 @@ class JinhuanUser {
     this.badges = const [],
     this.isBot = false,
     this.anon,
+    this.abyssIdentity,
   });
 
   final int id;
@@ -207,6 +208,7 @@ class JinhuanUser {
   final List<String> badges;
   final bool isBot;
   final Map<String, dynamic>? anon;
+  final String? abyssIdentity;
 
   String get displayName => name.isNotEmpty ? name : username;
 
@@ -248,6 +250,7 @@ class JinhuanUser {
       badges: badges ?? this.badges,
       isBot: isBot ?? this.isBot,
       anon: anon,
+      abyssIdentity: abyssIdentity,
     );
   }
 
@@ -281,6 +284,7 @@ class JinhuanUser {
           ? rawBadges.map((e) => e.toString()).toList()
           : const [],
       isBot: json['is_bot'] == true || json['ai'] == true,
+      abyssIdentity: json['abyss_identity']?.toString(),
       anon: json['anon'] is Map<String, dynamic>
           ? json['anon'] as Map<String, dynamic>
           : null,
@@ -310,6 +314,7 @@ class JinhuanUser {
       'badges': badges,
       'is_bot': isBot,
       'anon': ?anon,
+      'abyss_identity': ?abyssIdentity,
     };
   }
 

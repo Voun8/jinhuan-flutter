@@ -99,19 +99,37 @@ class FancyNameText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final baseStyle = (style ?? Theme.of(context).textTheme.titleSmall)?.copyWith(
+    final baseStyle =
+        (style ?? Theme.of(context).textTheme.titleSmall)?.copyWith(
           fontWeight: style?.fontWeight ?? FontWeight.w600,
           color: style?.color ?? p.text,
         ) ??
-        TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
-          color: p.text,
-        );
+        TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.text);
+
+    final background =
+        context.findAncestorWidgetOfExactType<Material>()?.color ?? p.bg;
+    final surface = Color.alphaBlend(background, p.bg);
+    final luminance = surface.computeLuminance();
+    Color readable(Color ink) {
+      double contrast(Color color) {
+        final value = Color.alphaBlend(color, surface).computeLuminance();
+        return value > luminance
+            ? (value + .05) / (luminance + .05)
+            : (luminance + .05) / (value + .05);
+      }
+
+      if (contrast(ink) >= 4.5) return ink;
+      final target = luminance > .179 ? Colors.black : Colors.white;
+      for (var step = 1; step < 10; step++) {
+        final adjusted = Color.lerp(ink, target, step / 10)!;
+        if (contrast(adjusted) >= 4.5) return adjusted;
+      }
+      return target;
+    }
 
     Widget nameWidget;
     if (_isFancy) {
-      final colors = _resolveGradient(p.isDark);
+      final colors = _resolveGradient(p.isDark).map(readable).toList();
       final fontSize = baseStyle.fontSize ?? 13.5;
       final approxWidth = (name.length * fontSize).clamp(36.0, 220.0);
       final shader = LinearGradient(
@@ -124,7 +142,6 @@ class FancyNameText extends StatelessWidget {
         maxLines: maxLines,
         overflow: overflow,
         style: baseStyle.copyWith(
-          color: null,
           fontWeight: FontWeight.w700,
           foreground: Paint()..shader = shader,
         ),
@@ -134,7 +151,7 @@ class FancyNameText extends StatelessWidget {
         name,
         maxLines: maxLines,
         overflow: overflow,
-        style: baseStyle,
+        style: baseStyle.copyWith(color: readable(baseStyle.color ?? p.text)),
       );
     }
 
@@ -162,7 +179,9 @@ class FancyNameText extends StatelessWidget {
           _TitleBadge(
             text: resolvedTitle,
             accent: _resolveTitleAccent(p) ?? p.primary,
-            bgColor: _resolveTitleAccent(p)?.withValues(alpha: p.isDark ? 0.22 : 0.13) ??
+            bgColor:
+                _resolveTitleAccent(p)
+                    ?.withValues(alpha: p.isDark ? 0.22 : 0.13) ??
                 p.primarySoft,
             shape: _resolvedShape,
           ),
@@ -190,17 +209,17 @@ class _TitleBadge extends StatelessWidget {
     final radius = switch (shape) {
       'rect' || 'seal' => BorderRadius.circular(4),
       'tag' => const BorderRadius.only(
-          topLeft: Radius.circular(4),
-          bottomLeft: Radius.circular(4),
-          topRight: Radius.circular(999),
-          bottomRight: Radius.circular(999),
-        ),
+        topLeft: Radius.circular(4),
+        bottomLeft: Radius.circular(4),
+        topRight: Radius.circular(999),
+        bottomRight: Radius.circular(999),
+      ),
       'ribbon' => const BorderRadius.only(
-          topLeft: Radius.circular(8),
-          bottomRight: Radius.circular(8),
-          topRight: Radius.circular(2),
-          bottomLeft: Radius.circular(2),
-        ),
+        topLeft: Radius.circular(8),
+        bottomRight: Radius.circular(8),
+        topRight: Radius.circular(2),
+        bottomLeft: Radius.circular(2),
+      ),
       _ => BorderRadius.circular(999),
     };
 

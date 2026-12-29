@@ -28,6 +28,8 @@ import '../gallery/meme_detail_screen.dart';
 import 'chat_away_digest.dart';
 import 'chat_daily_rank_card.dart';
 import 'chat_formatters.dart';
+import 'chat_favorites_sheet.dart';
+import 'duel_screen.dart';
 import 'chat_group_settings_sheet.dart';
 import 'chat_link_preview.dart';
 import 'chat_message_body.dart';
@@ -404,10 +406,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     if (nearBottom != _isNearBottom) setState(() => _isNearBottom = nearBottom);
 
     final chat = ref.read(chatProvider);
-    final olderThreshold =
-        pos.userScrollDirection == ScrollDirection.forward ? 1100.0 : 360.0;
-    final newerThreshold =
-        pos.userScrollDirection == ScrollDirection.reverse ? 900.0 : 360.0;
+    final olderThreshold = pos.userScrollDirection == ScrollDirection.forward
+        ? 1100.0
+        : 360.0;
+    final newerThreshold = pos.userScrollDirection == ScrollDirection.reverse
+        ? 900.0
+        : 360.0;
     if (pos.extentBefore < olderThreshold &&
         chat.hasMoreOlder(widget.groupId)) {
       _loadOlderMessages();
@@ -1146,14 +1150,18 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     }
 
     if (query.isEmpty) return candidates.take(12).toList();
-    return candidates.where((c) {
-      final name = c.displayName.toLowerCase();
-      final handle = c.mention.toLowerCase();
-      if (c.isBot && (query == 'ai' || query == 'bot' || 'huanhuan'.contains(query))) {
-        return true;
-      }
-      return name.contains(query) || handle.contains(query);
-    }).take(12).toList();
+    return candidates
+        .where((c) {
+          final name = c.displayName.toLowerCase();
+          final handle = c.mention.toLowerCase();
+          if (c.isBot &&
+              (query == 'ai' || query == 'bot' || 'huanhuan'.contains(query))) {
+            return true;
+          }
+          return name.contains(query) || handle.contains(query);
+        })
+        .take(12)
+        .toList();
   }
 
   void _applyMention(_MentionCandidate candidate) {
@@ -1177,7 +1185,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     _inputFocusNode.requestFocus();
   }
 
-  void _showMessageActionSheet(ChatMessage msg) {
+  void _showMessageActionSheet(ChatMessage msg, ChatGroup group) {
     if (msg.deleted || msg.isSystem) return;
     HapticFeedback.selectionClick();
     final p = context.jinhuan;
@@ -1186,8 +1194,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       context: context,
       useRootNavigator: true,
       useSafeArea: true,
+      isScrollControlled: true,
       builder: (sheetCtx) {
-        return Padding(
+        return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1300,31 +1309,56 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                   _showBoostDialog(msg);
                 },
               ),
-              _ActionSheetTile(
-                icon: LucideIcons.imagePlus,
-                label: msg.memeId != null
-                    ? '已转为图廊梗图 (#${msg.memeId})'
-                    : '转为图廊梗图 (/to-post)',
-                accent: p.primary,
-                onTap: () {
-                  Navigator.of(sheetCtx).pop();
-                  if (msg.memeId != null) {
-                    JinhuanToast.show(context, '该消息已在图廊收录（#${msg.memeId}）');
-                    return;
-                  }
-                  final postId = ref
-                      .read(chatProvider.notifier)
-                      .convertMessageToGalleryPost(widget.groupId, msg.id);
-                  if (postId > 0) {
-                    HapticFeedback.mediumImpact();
-                    JinhuanToast.show(
-                      context,
-                      '已成功转存至图廊梗图 (#$postId) 🎉',
-                      type: JinhuanToastType.success,
-                    );
-                  }
-                },
-              ),
+              if (!msg.hasRedPacket && group.abyss == null)
+                _ActionSheetTile(
+                  icon: LucideIcons.bookmark,
+                  label: '收藏消息',
+                  onTap: () async {
+                    Navigator.of(sheetCtx).pop();
+                    try {
+                      await ref
+                          .read(jinhuanApiClientProvider)
+                          .favoriteChatMessage(msg.id);
+                      if (mounted) {
+                        JinhuanToast.show(context, '已收藏，可从群工具查看');
+                      }
+                    } on JinhuanApiException catch (error) {
+                      if (mounted) {
+                        JinhuanToast.show(
+                          context,
+                          error.message,
+                          type: JinhuanToastType.error,
+                        );
+                      }
+                    }
+                  },
+                ),
+              if (group.abyss == null)
+                _ActionSheetTile(
+                  icon: LucideIcons.imagePlus,
+                  label: msg.memeId != null
+                      ? '已转为图廊梗图 (#${msg.memeId})'
+                      : '转为图廊梗图 (/to-post)',
+                  accent: p.primary,
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    if (msg.memeId != null) {
+                      JinhuanToast.show(context, '该消息已在图廊收录（#${msg.memeId}）');
+                      return;
+                    }
+                    final postId = ref
+                        .read(chatProvider.notifier)
+                        .convertMessageToGalleryPost(widget.groupId, msg.id);
+                    if (postId > 0) {
+                      HapticFeedback.mediumImpact();
+                      JinhuanToast.show(
+                        context,
+                        '已成功转存至图廊梗图 (#$postId) 🎉',
+                        type: JinhuanToastType.success,
+                      );
+                    }
+                  },
+                ),
               _ActionSheetTile(
                 icon: LucideIcons.copy,
                 label: '复制文字内容',
@@ -1363,6 +1397,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       },
     );
   }
+
+  void _openDuel([String? tableId]) {
+    _inputFocusNode.unfocus();
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => DuelScreen(groupId: widget.groupId, tableId: tableId),
+      ),
+    );
+  }
+
+  void _openChatFavorites() => showChatFavoritesSheet(context);
 
   Future<void> _updateInteraction(
     Future<ChatMessage?> Function() request,
@@ -1567,6 +1612,26 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       _stopLiveUpdates();
       _liveWindow = null;
     });
+    ref.listen(
+      chatProvider.select(
+        (state) => state.groups
+            .where((g) => g.id == widget.groupId)
+            .firstOrNull
+            ?.abyss,
+      ),
+      (previous, next) {
+        if (previous != null && next == null) {
+          _groupExited = true;
+          _stopLiveUpdates();
+          _readReportTimer?.cancel();
+          final route = ModalRoute.of(context);
+          if (route != null && route.isActive) {
+            Navigator.of(context).popUntil((page) => page == route);
+            Navigator.of(context).maybePop();
+          }
+        }
+      },
+    );
     final knownGroup = chatState.groups
         .where((g) => g.id == widget.groupId)
         .firstOrNull;
@@ -1685,6 +1750,28 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                     ),
                   ),
                 ],
+                if (group.abyss != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.err.withValues(alpha: 0.13),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: p.err.withValues(alpha: 0.35)),
+                    ),
+                    child: Text(
+                      '地狱修罗',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: p.err,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 1),
@@ -1699,11 +1786,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                   ),
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  '${group.online} 人在线 · ${group.members} 成员',
-                  style: JinhuanTheme.tabular(
-                    Theme.of(context).textTheme.labelSmall!
-                        .copyWith(color: p.text3),
+                Flexible(
+                  child: Text(
+                    '${group.online} 人在线 · ${group.members} 成员',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: JinhuanTheme.tabular(
+                      Theme.of(context).textTheme.labelSmall!
+                          .copyWith(color: p.text3),
+                    ),
                   ),
                 ),
               ],
@@ -1711,18 +1802,31 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           ],
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Center(
-              child: LiquidGlassIconButton(
-                icon: LucideIcons.search,
-                size: 36,
-                iconSize: 17,
-                tooltip: '搜索聊天记录',
-                onPressed: _openSearch,
+          if (group.abyss == null)
+            PopupMenuButton<String>(
+              tooltip: '群工具',
+              onSelected: (value) {
+                if (value == 'duel') _openDuel();
+                if (value == 'favorites') _openChatFavorites();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'duel', child: Text('斗D主')),
+                PopupMenuItem(value: 'favorites', child: Text('消息收藏')),
+              ],
+            ),
+          if (group.abyss == null)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Center(
+                child: LiquidGlassIconButton(
+                  icon: LucideIcons.search,
+                  size: 36,
+                  iconSize: 17,
+                  tooltip: '搜索聊天记录',
+                  onPressed: _openSearch,
+                ),
               ),
             ),
-          ),
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: Center(
@@ -1977,12 +2081,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           // Rich bottom composer + @mention suggestions + optional sticker drawer
           IgnorePointer(
             ignoring: !_initialPositioned,
-            child: _buildComposer(
-              context,
-              group,
-              messages: messages,
-              me: me,
-            ),
+            child: _buildComposer(context, group, messages: messages, me: me),
           ),
         ],
       ),
@@ -2284,7 +2383,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         !message.isSystem &&
         !message.isDailyRank &&
         message.systemKind != 'release_notice';
+    final duel =
+        message.systemKind == 'duel_open' ||
+        message.systemKind == 'duel_result';
     final tile = _GroupMessageTile(
+      onDuel: group.abyss == null && duel && !message.deleted
+          ? () => _openDuel(
+              message.systemKind == 'duel_open'
+                  ? message.systemRef?.split(':').first
+                  : null,
+            )
+          : null,
       message: message,
       continuation: continuation,
       isAnonymousGroup: group.isAnonymous,
@@ -2293,14 +2402,16 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       onMentionSender: canMention
           ? () => _mentionUser(username, history: history)
           : null,
-      onOpenActions: () => _showMessageActionSheet(message),
+      onOpenActions: () => _showMessageActionSheet(message, group),
       onJumpToReply: reply != null && reply.id > 0 && !reply.deleted
           ? () => _jumpToMessage(reply.id, recordBack: !history)
           : null,
       onJumpToQuote: (id, groupId) =>
           _openQuoteMessage(id, groupId, history: history),
       onOpenQuotePost: _openQuotePost,
-      onOpenHashtag: (tag) => _openSearch('#$tag'),
+      onOpenHashtag: (tag) {
+        if (group.abyss == null) _openSearch('#$tag');
+      },
       onOpenImage: (index) => _openMessageImage(message, index, history),
       onToggleReaction: (emoji) => _toggleReaction(message, emoji),
       onTapRedPacket: packet == null
@@ -2924,10 +3035,7 @@ class _ActionSheetTile extends StatelessWidget {
 }
 
 class _SwipeToReplyTile extends StatefulWidget {
-  const _SwipeToReplyTile({
-    required this.onReply,
-    required this.child,
-  });
+  const _SwipeToReplyTile({required this.onReply, required this.child});
 
   final VoidCallback onReply;
   final Widget child;
@@ -2953,10 +3061,10 @@ class _SwipeToReplyTileState extends State<_SwipeToReplyTile> {
     final nextRaw = _offset + dx;
     final next = nextRaw < 0
         ? (nextRaw.abs() <= _triggerDistance
-              ? nextRaw
-              : -_triggerDistance -
-                    (nextRaw.abs() - _triggerDistance) * 0.35)
-            .clamp(-_maxPull, 0.0)
+                  ? nextRaw
+                  : -_triggerDistance -
+                        (nextRaw.abs() - _triggerDistance) * 0.35)
+              .clamp(-_maxPull, 0.0)
         : 0.0;
     if (next == _offset) return;
     final nowTriggered = next.abs() >= _triggerDistance;
@@ -3018,10 +3126,7 @@ class _SwipeToReplyTileState extends State<_SwipeToReplyTile> {
                 ),
               ),
             ),
-          Transform.translate(
-            offset: Offset(_offset, 0),
-            child: content,
-          ),
+          Transform.translate(offset: Offset(_offset, 0), child: content),
         ],
       );
     }
@@ -3074,6 +3179,7 @@ class _GroupMessageTile extends ConsumerWidget {
     required this.message,
     required this.continuation,
     required this.isAnonymousGroup,
+    this.onDuel,
     required this.onOpenActions,
     required this.onToggleReaction,
     required this.onJumpToQuote,
@@ -3091,6 +3197,7 @@ class _GroupMessageTile extends ConsumerWidget {
   final ChatMessage message;
   final bool continuation;
   final bool isAnonymousGroup;
+  final VoidCallback? onDuel;
   final VoidCallback onOpenActions;
   final ValueChanged<String> onToggleReaction;
   final void Function(int, int?) onJumpToQuote;
@@ -3108,6 +3215,17 @@ class _GroupMessageTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.jinhuan;
 
+    if (onDuel != null) {
+      return Column(
+        children: [
+          Text(message.body, textAlign: TextAlign.center),
+          TextButton(
+            onPressed: onDuel,
+            child: Text(message.systemKind == 'duel_open' ? '查看牌桌' : '斗D主大厅'),
+          ),
+        ],
+      );
+    }
     if (message.isDailyRank) return ChatDailyRankCard(body: message.body);
     if (message.systemKind == 'release_notice') {
       return ChatReleaseNotice(body: message.body, deleted: message.deleted);
@@ -3145,6 +3263,7 @@ class _GroupMessageTile extends ConsumerWidget {
         siteHost: server.host,
       );
     }
+
     final maxBubbleWidth = (MediaQuery.sizeOf(context).width - 69).clamp(
       0.0,
       640.0,
@@ -3569,10 +3688,7 @@ class _ChatImageState extends State<_ChatImage> {
               children: [
                 ImageFiltered(
                   enabled: blurred,
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: 18,
-                    sigmaY: 18,
-                  ),
+                  imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: JinhuanMediaImage(
                     sources: [image.thumbnail, image.url],
                     decodeWidth: widget.width,

@@ -153,6 +153,7 @@ class ChatNotifier extends Notifier<ChatState> {
   int _dmRequest = 0;
   StreamSubscription<ChatGroupListing>? _inbox;
   Timer? _inboxRetry;
+  Timer? _abyssReset;
   bool _inboxLive = false;
   int _inboxFailures = 0;
 
@@ -189,6 +190,7 @@ class ChatNotifier extends Notifier<ChatState> {
     ref.onDispose(() {
       lifecycle.dispose();
       poll.cancel();
+      _abyssReset?.cancel();
       _stopInbox();
     });
     Future<void>.microtask(() {
@@ -284,13 +286,32 @@ class ChatNotifier extends Notifier<ChatState> {
       return;
     }
     _appliedGroupRequest = request;
+    _abyssReset?.cancel();
+    final abyss = listing.groups.where((g) => g.abyss != null).firstOrNull;
+    final previous = state.groups.where((g) => g.abyss != null).firstOrNull;
+    if (previous != null &&
+        (previous.id != abyss?.id ||
+            previous.abyss?.day != abyss?.abyss?.day ||
+            previous.abyss?.resetsAt != abyss?.abyss?.resetsAt)) {
+      _forgetGroup(previous.id);
+    }
+    final reset = abyss?.abyss?.resetsAt;
+    final expired = reset != null && !reset.isAfter(DateTime.now());
+    if (abyss != null && reset != null && !expired) {
+      _abyssReset = Timer(reset.difference(DateTime.now()), () {
+        if (!ref.mounted) return;
+        _forgetGroup(abyss.id);
+        unawaited(_refreshGroups(ref.read(jinhuanApiClientProvider)));
+      });
+    }
     final currentById = {for (final group in state.groups) group.id: group};
     state = state.copyWith(
       canManageGroups: canManage,
       dmUnread: listing.dmUnread,
       groups: [
         for (final group in listing.groups)
-          _mergeGroupSnapshot(group, currentById[group.id]),
+          if (!expired || group.abyss == null)
+            _mergeGroupSnapshot(group, currentById[group.id]),
       ],
     );
   }
@@ -873,8 +894,12 @@ class ChatNotifier extends Notifier<ChatState> {
       await api.leaveChatGroup(groupId, me.id);
     }
     if (!ref.mounted || version != _sessionVersion) return;
+    _forgetGroup(groupId);
+  }
+
+  void _forgetGroup(int groupId) {
     // Ignore responses from history/inbox requests that predate leaving.
-    _groupWindowVersion.update(groupId, (v) => v + 1, ifAbsent: () => 1);
+    _groupWindowVersion[groupId] = ++_nextWindowVersion;
     _appliedGroupRequest = ++_groupRequest;
     _groupRealtimeCursors.remove(groupId);
     _groupSyncTimes.remove(groupId);

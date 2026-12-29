@@ -12,6 +12,7 @@ import '../../data/repositories/session_repository.dart';
 import '../draw/draw_screen.dart';
 import '../profile/auth_sheet.dart';
 import 'chat_formatters.dart';
+import 'abyss_join_sheet.dart';
 import 'chat_room_screen.dart';
 import 'dm_room_screen.dart';
 import 'red_packet_widgets.dart';
@@ -25,6 +26,21 @@ class ChatHubScreen extends ConsumerStatefulWidget {
 
 class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
   int _tabIndex = 0;
+
+  Future<void> _openAbyss() async {
+    final id = await showAbyssJoinSheet(context);
+    if (!mounted || id == null) return;
+    final group = ref
+        .read(chatProvider)
+        .groups
+        .where((g) => g.id == id)
+        .firstOrNull;
+    if (group?.abyss != null) {
+      _openGroup(group!);
+    } else {
+      JinhuanToast.show(context, '群列表同步中，请下拉刷新');
+    }
+  }
 
   void _openGroup(ChatGroup group) {
     Navigator.of(context, rootNavigator: true).push(
@@ -122,6 +138,8 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
                 ),
               ),
               actions: [
+                if (session.isLoggedIn)
+                  TextButton(onPressed: _openAbyss, child: const Text('地狱修罗')),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: TextButton(
@@ -305,6 +323,29 @@ class _GroupRow extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (group.abyss != null)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.err.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: p.err.withValues(alpha: 0.32),
+                            ),
+                          ),
+                          child: Text(
+                            '修罗',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.err,
+                            ),
+                          ),
+                        ),
                       if (group.latestAt != null)
                         Text(
                           _shortTime(group.latestAt!),

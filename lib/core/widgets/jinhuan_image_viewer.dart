@@ -24,6 +24,8 @@ class JinhuanMediaImage extends ConsumerStatefulWidget {
     this.allowRetry = true,
     this.decodeWidth,
     this.onLoaded,
+    this.placeholderBuilder,
+    this.errorBuilder,
   });
 
   final List<String?> sources;
@@ -32,6 +34,8 @@ class JinhuanMediaImage extends ConsumerStatefulWidget {
   final bool allowRetry;
   final double? decodeWidth;
   final VoidCallback? onLoaded;
+  final WidgetBuilder? placeholderBuilder;
+  final Widget Function(BuildContext, Object, StackTrace?)? errorBuilder;
 
   @override
   ConsumerState<JinhuanMediaImage> createState() => _JinhuanMediaImageState();
@@ -83,6 +87,9 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
 
     Widget load(int index) {
       if (index == candidates.length) {
+        if (widget.errorBuilder != null) {
+          return widget.errorBuilder!(context, 'image_load_failed', null);
+        }
         return ColoredBox(
           color: placeholderColor,
           child: Center(
@@ -153,9 +160,13 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
               });
             }
             if (wasSynchronouslyLoaded || frame != null) return child;
-            return ColoredBox(color: placeholderColor);
+            return widget.placeholderBuilder?.call(context) ??
+                ColoredBox(color: placeholderColor);
           },
-          errorBuilder: (_, _, _) => load(index + 1),
+          errorBuilder: (context, error, stackTrace) =>
+              index + 1 == candidates.length && widget.errorBuilder != null
+              ? widget.errorBuilder!(context, error, stackTrace)
+              : load(index + 1),
         );
       }
       return Image.network(
@@ -179,10 +190,14 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
                 }
                 return child;
               },
-        loadingBuilder: (_, child, progress) => progress == null
+        loadingBuilder: (context, child, progress) => progress == null
             ? child
-            : ColoredBox(color: placeholderColor),
-        errorBuilder: (_, _, _) => load(index + 1),
+            : widget.placeholderBuilder?.call(context) ??
+                  ColoredBox(color: placeholderColor),
+        errorBuilder: (context, error, stackTrace) =>
+            index + 1 == candidates.length && widget.errorBuilder != null
+            ? widget.errorBuilder!(context, error, stackTrace)
+            : load(index + 1),
       );
     }
 

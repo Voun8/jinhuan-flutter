@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jinhuan_app/core/storage/app_preferences.dart';
@@ -69,6 +71,54 @@ void main() {
         '/img/chat/legacy.png',
       );
     });
+    test('accepts current chat media keys and JSON-encoded media', () {
+      final message = ChatMessage.fromJson({
+        'image_key': 'c/2026/12/photo.webp',
+        'media': jsonEncode([
+          {
+            'u': '/img/c/2026/12/photo.webp',
+            'thumb_url': '/img/c/2026/12/photo-thumb.webp',
+            'width': 320,
+            'height': 240,
+          },
+        ]),
+      });
+      expect(message.imageUrl, '/img/c/2026/12/photo.webp');
+      expect(message.media.single.thumbnail, '/img/c/2026/12/photo-thumb.webp');
+      expect(message.media.single.width, 320);
+      expect(
+        resolveJinhuanMediaUrl('c/2026/12/photo.webp'),
+        'https://52dmeme.com/img/c/2026/12/photo.webp',
+      );
+      final video = ChatMessage.fromJson({
+        'media': jsonEncode([
+          {
+            'k': 'c/2026/12/video.mp4',
+            'p': 'c/2026/12/video-poster.webp',
+            'kind': 'v',
+          },
+        ]),
+      });
+      expect(video.media.single.url, '/img/c/2026/12/video-poster.webp');
+      expect(video.media.single.videoUrl, '/img/c/2026/12/video.mp4');
+      expect(video.media.single.kind, 'v');
+    });
+    test('reads the current 地狱修罗 group marker', () {
+      final group = ChatGroup.fromJson({
+        'id': 52,
+        'name': '地狱修罗',
+        'abyss': {
+          'day': 20450,
+          'visits': 7,
+          'identity': '夜魇',
+          'resets_at': 1893456000,
+        },
+      });
+      expect(group.abyss?.visits, 7);
+      expect(group.abyss?.identity, '夜魇');
+      expect(group.abyss?.resetsAt, isNotNull);
+      expect(group.abyss?.day, 20450);
+    });
     test(
       'parses live native phrase red packet summary without marking exhausted',
       () {
@@ -99,7 +149,12 @@ void main() {
         'name': '迷友大群',
         'unread': 12,
         'last_read': 5500,
-        'latest': {'id': 5512, 'text': 'hello', 'by': 'alice', 'at': 1700000000},
+        'latest': {
+          'id': 5512,
+          'text': 'hello',
+          'by': 'alice',
+          'at': 1700000000,
+        },
       });
       expect(g.unread, 12);
       expect(g.lastRead, 5500);
@@ -167,22 +222,31 @@ void main() {
       expect(matches[2].status, GuessCharStatus.correct);
 
       final present = GuessScoringEngine.computeCharacterMatches('鹿长颈', '长颈鹿');
-      expect(
-        present.every((m) => m.status == GuessCharStatus.present),
-        isTrue,
-      );
+      expect(present.every((m) => m.status == GuessCharStatus.present), isTrue);
     });
 
-    test('deterministic literal question checker handles length and position', () {
-      final lenYes = GuessScoringEngine.checkLiteralQuestion('答案有3个字吗', '长颈鹿');
-      expect(lenYes?.verdict, GuessVerdict.yes);
+    test(
+      'deterministic literal question checker handles length and position',
+      () {
+        final lenYes = GuessScoringEngine.checkLiteralQuestion(
+          '答案有3个字吗',
+          '长颈鹿',
+        );
+        expect(lenYes?.verdict, GuessVerdict.yes);
 
-      final posYes = GuessScoringEngine.checkLiteralQuestion('第三个字是鹿吗', '长颈鹿');
-      expect(posYes?.verdict, GuessVerdict.yes);
+        final posYes = GuessScoringEngine.checkLiteralQuestion(
+          '第三个字是鹿吗',
+          '长颈鹿',
+        );
+        expect(posYes?.verdict, GuessVerdict.yes);
 
-      final subNo = GuessScoringEngine.checkLiteralQuestion('substring("猫")', '长颈鹿');
-      expect(subNo?.verdict, GuessVerdict.no);
-    });
+        final subNo = GuessScoringEngine.checkLiteralQuestion(
+          'substring("猫")',
+          '长颈鹿',
+        );
+        expect(subNo?.verdict, GuessVerdict.no);
+      },
+    );
   });
 
   group('UndercoverPainterNotifier', () {
@@ -197,10 +261,7 @@ void main() {
       expect(state.phase, UndercoverPhase.drawing);
       expect(state.players.length, 4);
 
-      notifier.addStroke(const [
-        StrokePoint(0.1, 0.2),
-        StrokePoint(0.5, 0.6),
-      ]);
+      notifier.addStroke(const [StrokePoint(0.1, 0.2), StrokePoint(0.5, 0.6)]);
       expect(container.read(undercoverPainterProvider).strokes.length, 1);
 
       notifier.undoMyLastStroke();
