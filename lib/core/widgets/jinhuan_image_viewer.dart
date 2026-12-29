@@ -1,222 +1,33 @@
+import 'dart:async';
 import 'dart:ui';
 
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:extended_image/extended_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/models/gallery_model.dart';
 import '../network/jinhuan_api_client.dart';
 import '../storage/app_preferences.dart';
-import '../storage/jinhuan_media_cache.dart';
 import 'jinhuan_ui_kit.dart';
+import 'viewer/jinhuan_media_helpers.dart';
+import 'viewer/jinhuan_viewer_pages.dart';
 
-const _mediaSaveChannel = MethodChannel('jinhuan/media_save');
+export 'jinhuan_cached_image.dart'
+    show kJinhuanBrowserUserAgent, jinhuanMediaHeadersFor;
+export 'viewer/jinhuan_media_helpers.dart'
+    show buildJinhuanMediaHeaders, buildJinhuanImageCandidates;
+export 'viewer/jinhuan_viewer_pages.dart'
+    show JinhuanMediaHero, JinhuanMediaImage;
 
-class JinhuanMediaImage extends ConsumerStatefulWidget {
-  const JinhuanMediaImage({
-    super.key,
-    required this.sources,
-    this.fit = BoxFit.contain,
-    this.allowHtml = true,
-    this.allowRetry = true,
-    this.decodeWidth,
-    this.onLoaded,
-    this.placeholderBuilder,
-    this.errorBuilder,
-  });
-
-  final List<String?> sources;
-  final BoxFit fit;
-  final bool allowHtml;
-  final bool allowRetry;
-  final double? decodeWidth;
-  final VoidCallback? onLoaded;
-  final WidgetBuilder? placeholderBuilder;
-  final Widget Function(BuildContext, Object, StackTrace?)? errorBuilder;
-
-  @override
-  ConsumerState<JinhuanMediaImage> createState() => _JinhuanMediaImageState();
-}
-
-class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
-  int _retryCount = 0;
-
-  void _retry(List<String> candidates) {
-    for (final url in candidates) {
-      jinhuanMediaCache.removeFile(url);
-    }
-    setState(() => _retryCount++);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final api = ref.watch(jinhuanApiClientProvider);
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final cacheWidth =
-        !kIsWeb && widget.decodeWidth != null && widget.decodeWidth! > 0
-        ? (((widget.decodeWidth! * dpr).ceil() + 63) ~/ 64).clamp(2, 24) * 64
-        : null;
-    final urls = <String>{};
-    for (final source in widget.sources) {
-      final url = resolveJinhuanMediaUrl(source, baseUrl: api.serverOrigin);
-      if (url == null) continue;
-      final lowerPath = Uri.tryParse(url)?.path.toLowerCase() ?? '';
-      if (lowerPath.endsWith('.mp4') ||
-          lowerPath.endsWith('.webm') ||
-          lowerPath.endsWith('.mov') ||
-          lowerPath.endsWith('.m4v')) {
-        continue;
-      }
-      urls.add(url);
-      if (Uri.parse(url).origin != api.serverOrigin) {
-        urls.add(
-          Uri.parse(api.serverOrigin)
-              .replace(path: '/ext', queryParameters: {'u': url})
-              .toString(),
-        );
-      }
-    }
-    final candidates = urls.toList();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final placeholderColor = isDark
-        ? const Color(0xFF1A1D21)
-        : const Color(0xFFEDEEF2);
-
-    Widget load(int index) {
-      if (index == candidates.length) {
-        if (widget.errorBuilder != null) {
-          return widget.errorBuilder!(context, 'image_load_failed', null);
-        }
-        return ColoredBox(
-          color: placeholderColor,
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('图片加载失败', style: TextStyle(fontSize: 12)),
-                if (widget.allowRetry && candidates.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  TextButton(
-                    onPressed: () => _retry(candidates),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('重试', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      }
-      final url = candidates[index];
-      final parsed = Uri.tryParse(url);
-      final cookie = api.sessionCookie;
-      final isSiteImg =
-          parsed != null &&
-          parsed.origin == api.serverOrigin &&
-          parsed.path.startsWith('/img/');
-      final isBiliCdn =
-          parsed != null &&
-          (parsed.host == 'hdslb.com' || parsed.host.endsWith('.hdslb.com'));
-      final headers = !kIsWeb
-          ? (isSiteImg && cookie != null && cookie.isNotEmpty
-                ? {'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie'}
-                : isBiliCdn
-                ? const {'Referer': 'https://www.bilibili.com/'}
-                : null)
-          : null;
-      if (parsed != null &&
-          parsed.origin == api.serverOrigin &&
-          parsed.path.toLowerCase().endsWith('.svg')) {
-        return SvgPicture.network(
-          url,
-          headers: headers,
-          fit: widget.fit,
-          placeholderBuilder: widget.placeholderBuilder,
-          errorBuilder: (_, _, _) => load(index + 1),
-        );
-      }
-      if (!kIsWeb) {
-        final ImageProvider baseProvider = CachedNetworkImageProvider(
-          url,
-          cacheManager: jinhuanMediaCache,
-          headers: headers,
-        );
-        final isAnimated =
-            parsed?.path.toLowerCase().endsWith('.gif') ?? false;
-        final ImageProvider provider = (cacheWidth != null && !isAnimated)
-            ? ResizeImage(baseProvider, width: cacheWidth)
-            : baseProvider;
-        return Image(
-          key: ValueKey((url, _retryCount)),
-          image: provider,
-          width: double.infinity,
-          height: double.infinity,
-          fit: widget.fit,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.low,
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-            if (frame == 0 && widget.onLoaded != null) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (context.mounted) widget.onLoaded?.call();
-              });
-            }
-            if (wasSynchronouslyLoaded || frame != null) return child;
-            return widget.placeholderBuilder?.call(context) ??
-                ColoredBox(color: placeholderColor);
-          },
-          errorBuilder: (context, error, stackTrace) =>
-              index + 1 == candidates.length && widget.errorBuilder != null
-              ? widget.errorBuilder!(context, error, stackTrace)
-              : load(index + 1),
-        );
-      }
-      return Image.network(
-        url,
-        key: ValueKey((url, _retryCount)),
-        headers: headers,
-        webHtmlElementStrategy: widget.allowHtml
-            ? WebHtmlElementStrategy.fallback
-            : WebHtmlElementStrategy.never,
-        width: double.infinity,
-        height: double.infinity,
-        fit: widget.fit,
-        gaplessPlayback: true,
-        frameBuilder: widget.onLoaded == null
-            ? null
-            : (context, child, frame, _) {
-                if (frame == 0) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (context.mounted) widget.onLoaded?.call();
-                  });
-                }
-                return child;
-              },
-        loadingBuilder: (context, child, progress) => progress == null
-            ? child
-            : widget.placeholderBuilder?.call(context) ??
-                  ColoredBox(color: placeholderColor),
-        errorBuilder: (context, error, stackTrace) =>
-            index + 1 == candidates.length && widget.errorBuilder != null
-            ? widget.errorBuilder!(context, error, stackTrace)
-            : load(index + 1),
-      );
-    }
-
-    return load(0);
-  }
-}
-
+/// 打开微信风格全屏媒体查看器（支持图片、视频与实况照片）。
+///
+/// 当提供 [heroTags] 与 [isHeroVisible] 时：
+/// - 打开时平滑从点击气泡位置 Hero 放大。
+/// - 关闭或系统返回时按当前页检测 [isHeroVisible]：在屏则 Hero 归位；
+///   离屏则关闭 Hero 并原地缩放（0.92 -> 1.0）叠加淡出。
 Future<void> showJinhuanImageViewer(
   BuildContext context, {
   required List<MemeMediaItem> images,
@@ -224,21 +35,28 @@ Future<void> showJinhuanImageViewer(
   bool respectBlur = false,
   bool allowOriginal = true,
   Future<List<MemeMediaItem>> Function()? loadMore,
+  List<String?>? heroTags,
+  bool Function(String tag)? isHeroVisible,
+  double? thumbDecodeWidth,
 }) {
-  if (images.isEmpty) return Future.value();
+  if (images.isEmpty) return Future<void>.value();
+  final safeInitial = initialIndex.clamp(0, images.length - 1);
   return Navigator.of(context, rootNavigator: true).push<void>(
     PageRouteBuilder<void>(
       opaque: false,
       barrierDismissible: true,
       barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 220),
-      reverseTransitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (_, _, _) => _ImageViewer(
+      transitionDuration: const Duration(milliseconds: 240),
+      reverseTransitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (_, _, _) => _JinhuanMediaViewer(
         images: images,
-        initialIndex: initialIndex,
+        initialIndex: safeInitial,
         respectBlur: respectBlur,
         allowOriginal: allowOriginal,
         loadMore: loadMore,
+        heroTags: heroTags,
+        isHeroVisible: isHeroVisible,
+        thumbDecodeWidth: thumbDecodeWidth,
       ),
       transitionsBuilder: (_, animation, _, child) {
         final curved = CurvedAnimation(
@@ -249,7 +67,7 @@ Future<void> showJinhuanImageViewer(
         return FadeTransition(
           opacity: curved,
           child: ScaleTransition(
-            scale: Tween<double>(begin: 0.93, end: 1.0).animate(curved),
+            scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
             child: child,
           ),
         );
@@ -258,13 +76,16 @@ Future<void> showJinhuanImageViewer(
   );
 }
 
-class _ImageViewer extends ConsumerStatefulWidget {
-  const _ImageViewer({
+class _JinhuanMediaViewer extends ConsumerStatefulWidget {
+  const _JinhuanMediaViewer({
     required this.images,
     required this.initialIndex,
     required this.respectBlur,
-    required this.allowOriginal,
-    required this.loadMore,
+    this.allowOriginal = true,
+    this.loadMore,
+    this.heroTags,
+    this.isHeroVisible,
+    this.thumbDecodeWidth,
   });
 
   final List<MemeMediaItem> images;
@@ -272,348 +93,265 @@ class _ImageViewer extends ConsumerStatefulWidget {
   final bool respectBlur;
   final bool allowOriginal;
   final Future<List<MemeMediaItem>> Function()? loadMore;
+  final List<String?>? heroTags;
+  final bool Function(String tag)? isHeroVisible;
+  final double? thumbDecodeWidth;
 
   @override
-  ConsumerState<_ImageViewer> createState() => _ImageViewerState();
+  ConsumerState<_JinhuanMediaViewer> createState() =>
+      _JinhuanMediaViewerState();
 }
 
-class _ImageViewerState extends ConsumerState<_ImageViewer> {
-  late List<MemeMediaItem> _images = widget.images;
-  late int _index = widget.initialIndex.clamp(0, _images.length - 1);
-  late final Set<int> _revealed;
-  late final _pages = PageController(initialPage: _index);
-  final _transform = TransformationController();
-  String? _error;
+class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
+  late final ExtendedPageController _pageController;
+  late List<MemeMediaItem> _images;
+  late int _index;
   bool _showOriginal = false;
-  bool _zoomed = false;
+  bool _showChrome = true;
+  bool _chromeBeforeSlide = true;
+  bool _wasSliding = false;
   bool _saving = false;
-  double _dismissOffsetY = 0;
-  bool _dismissDragging = false;
-
-  void _updateZoom() {
-    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
-    if (zoomed != _zoomed) setState(() => _zoomed = zoomed);
-  }
-
-  void _changeImage(int index) {
-    if (_index == index) return;
-    _transform.value = Matrix4.identity();
-    setState(() {
-      _index = index;
-      _showOriginal = false;
-    });
-  }
-
-  void _goToPage(int index) {
-    _pages.animateToPage(
-      index,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-    );
-  }
+  bool _disableHeroOnPop = false;
+  bool _allowSystemPop = false;
+  final Set<int> _revealedIndices = <int>{};
+  final Set<int> _livePlayingIndices = <int>{};
 
   @override
   void initState() {
     super.initState();
-    _revealed = {_index};
-    _transform.addListener(_updateZoom);
-    if (widget.loadMore != null) _loadImages();
+    _images = List<MemeMediaItem>.of(widget.images);
+    _index = widget.initialIndex;
+    _pageController = ExtendedPageController(initialPage: _index);
+    final loader = widget.loadMore;
+    if (loader != null) {
+      unawaited(_loadMoreMedia(loader));
+    }
+  }
+
+  Future<void> _loadMoreMedia(
+    Future<List<MemeMediaItem>> Function() loader,
+  ) async {
+    try {
+      final more = await loader();
+      if (!mounted || more.length <= _images.length) return;
+      setState(() => _images = List<MemeMediaItem>.of(more));
+    } on Exception catch (error) {
+      debugPrint('查看器追加加载更多媒体失败: $error');
+    }
   }
 
   @override
   void dispose() {
-    _pages.dispose();
-    _transform.dispose();
+    _pageController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadImages() async {
-    try {
-      final images = await widget.loadMore!();
-      if (mounted && images.length > _images.length) {
-        setState(() => _images = images);
-      }
-    } catch (_) {
-      if (mounted) setState(() => _error = '其余图片加载失败');
+  String? _heroTagAt(int i) {
+    final tags = widget.heroTags;
+    if (tags == null || i < 0 || i >= tags.length) return null;
+    return tags[i];
+  }
+
+  bool _isHeroVisibleAt(int i) {
+    final tag = _heroTagAt(i);
+    if (tag == null) return false;
+    return widget.isHeroVisible?.call(tag) ?? true;
+  }
+
+  void _popWithHeroCheck() {
+    if (_allowSystemPop) return;
+    final visible = _isHeroVisibleAt(_index);
+    if (!visible) {
+      setState(() {
+        _disableHeroOnPop = true;
+        _allowSystemPop = true;
+      });
+      // 等待一帧让 Hero 节点卸载后再 pop，确保离屏退场走缩放+淡出动画而非飞向屏外。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).pop();
+      });
+      return;
     }
+    setState(() {
+      _disableHeroOnPop = false;
+      _allowSystemPop = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
   }
 
-  bool _isBlurred(int index) =>
-      widget.respectBlur &&
-      _images[index].blurred &&
-      !_revealed.contains(index);
-
-  bool _canShowOriginal(int index) =>
-      widget.allowOriginal &&
-      !_images[index].viewOnly &&
-      !_isBlurred(index) &&
-      _images[index].original?.isNotEmpty == true;
-
-  Future<void> _showSaveMenu(int index) async {
-    if (kIsWeb || _saving) return;
-    HapticFeedback.mediumImpact();
-    final save = await showCupertinoModalPopup<bool>(
-      context: context,
-      useRootNavigator: true,
-      builder: (sheetCtx) => CupertinoActionSheet(
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(sheetCtx, true),
-            child: const Text('保存到相册'),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          isDefaultAction: true,
-          onPressed: () => Navigator.pop(sheetCtx, false),
-          child: const Text('取消'),
-        ),
-      ),
-    );
-    if (save != true || !mounted) return;
-    await _saveImageToGallery(index);
+  bool _canShowOriginal(int i) {
+    if (!widget.allowOriginal) return false;
+    final item = _images[i];
+    final orig = item.original?.trim() ?? '';
+    return orig.isNotEmpty && orig != (item.url?.trim() ?? '');
   }
 
-  Future<void> _saveImageToGallery(int index) async {
-    if (_saving || index < 0 || index >= _images.length) return;
+  Future<void> _saveCurrentMedia() async {
+    if (_saving || kIsWeb) return;
+    final item = _images[_index];
+    final api = ref.read(jinhuanApiClientProvider);
+
     setState(() => _saving = true);
     try {
-      final api = ref.read(jinhuanApiClientProvider);
-      final image = _images[index];
-      final sources = [
-        if (_showOriginal && _canShowOriginal(index)) image.original,
-        image.url,
-        image.thumbnail,
-      ];
-      final urls = <String>[];
-      for (final src in sources) {
-        final url = resolveJinhuanMediaUrl(src, baseUrl: api.serverOrigin);
-        if (url != null && !urls.contains(url)) urls.add(url);
-      }
-      if (urls.isEmpty) {
-        if (mounted) {
-          JinhuanToast.show(context, '暂无可保存的图片地址', type: JinhuanToastType.error);
-        }
-        return;
-      }
-
-      Uint8List? bytes;
-      String? resolvedUrl;
-      final cookie = api.sessionCookie;
-      for (final url in urls) {
-        try {
-          final parsed = Uri.tryParse(url);
-          final isSiteImg =
-              parsed != null &&
-              parsed.origin == api.serverOrigin &&
-              parsed.path.startsWith('/img/');
-          final headers =
-              isSiteImg && cookie != null && cookie.isNotEmpty
-              ? {'Cookie': cookie.contains('=') ? cookie : 'sid=$cookie'}
-              : null;
-          final file = await jinhuanMediaCache.getSingleFile(
-            url,
-            headers: headers,
-          );
-          final data = await file.readAsBytes();
-          if (data.isNotEmpty) {
-            bytes = data;
-            resolvedUrl = url;
-            break;
-          }
-        } catch (_) {}
-      }
-      if (bytes == null || resolvedUrl == null) {
-        if (mounted) {
-          JinhuanToast.show(context, '图片下载失败，请重试', type: JinhuanToastType.error);
-        }
-        return;
-      }
-
-      final path = Uri.tryParse(resolvedUrl)?.path.toLowerCase() ?? '';
-      final ext = path.endsWith('.png')
-          ? 'png'
-          : path.endsWith('.gif')
-          ? 'gif'
-          : path.endsWith('.webp')
-          ? 'webp'
-          : 'jpg';
-      final mime = switch (ext) {
-        'png' => 'image/png',
-        'gif' => 'image/gif',
-        'webp' => 'image/webp',
-        _ => 'image/jpeg',
-      };
-      await _mediaSaveChannel.invokeMethod<bool>('saveImage', {
-        'bytes': bytes,
-        'filename': 'jinhuan_${DateTime.now().millisecondsSinceEpoch}.$ext',
-        'mime': mime,
-      });
+      final result = await saveJinhuanMediaToAlbum(
+        item: item,
+        api: api,
+        preferOriginal: _showOriginal && _canShowOriginal(_index),
+      );
       if (mounted) {
-        JinhuanToast.show(context, '已保存到相册', type: JinhuanToastType.success);
-      }
-    } on PlatformException catch (e) {
-      if (mounted) {
-        JinhuanToast.show(
-          context,
-          e.message ?? '保存失败',
-          type: JinhuanToastType.error,
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        JinhuanToast.show(context, '保存失败，请重试', type: JinhuanToastType.error);
+        JinhuanToast.show(context, result.message);
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  Widget _imagePage(BuildContext context, int index) {
-    final image = _images[index];
-    final blurred = _isBlurred(index);
-    final current = index == _index;
-    return InteractiveViewer(
-      transformationController: current ? _transform : null,
-      panEnabled: current && _zoomed,
-      maxScale: 5,
-      child: DefaultTextStyle.merge(
-        style: const TextStyle(color: Colors.white),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: blurred ? null : () => Navigator.of(context).pop(),
-              onLongPress: blurred ? null : () => _showSaveMenu(index),
-              child: ImageFiltered(
-                enabled: blurred,
-                imageFilter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                child: JinhuanMediaImage(
-                  sources: [
-                    if (current && _showOriginal && _canShowOriginal(index))
-                      image.original,
-                    image.url,
-                    image.thumbnail,
-                    if (_canShowOriginal(index)) image.original,
-                  ],
-                  allowHtml: !blurred,
-                  allowRetry: false,
-                ),
-              ),
-            ),
-            if (blurred)
-              Center(
-                child: FilledButton(
-                  onPressed: () => setState(() => _revealed.add(index)),
-                  child: const Text('显示图片'),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
+  Future<void> _openInBrowser() async {
+    final item = _images[_index];
+    final api = ref.read(jinhuanApiClientProvider);
+    final raw = (item.isVideo || _livePlayingIndices.contains(_index))
+        ? item.videoUrl
+        : (_showOriginal && _canShowOriginal(_index)
+              ? item.original
+              : item.url ?? item.thumbnail);
+    final resolved = resolveJinhuanMediaUrl(raw, baseUrl: api.serverOrigin);
+    if (resolved == null) return;
+    await launchUrl(Uri.parse(resolved), mode: LaunchMode.externalApplication);
+  }
+
+  String _viewerTitle(MemeMediaItem item) {
+    if (_images.length > 1) return '${_index + 1} / ${_images.length}';
+    if (item.isVideo) return '查看视频';
+    if (item.isLivePhoto) return '实况照片';
+    return '查看图片';
   }
 
   @override
   Widget build(BuildContext context) {
-    final dismissProgress = (_dismissOffsetY.abs() / 220).clamp(0.0, 1.0);
-    final bgAlpha = (0.94 * (1 - dismissProgress * 0.72)).clamp(0.2, 0.94);
-    final blurSigma = 14.0 * (1 - dismissProgress);
-    final dragScale = 1.0 - dismissProgress * 0.14;
+    final item = _images[_index];
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final playingLive = item.isLivePhoto && _livePlayingIndices.contains(_index);
 
-    return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-      child: Material(
-        color: Colors.black.withValues(alpha: bgAlpha),
-        child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Full-bleed floating image stage with swipe-down-to-dismiss
-          GestureDetector(
-            onVerticalDragStart: _zoomed
-                ? null
-                : (_) => setState(() => _dismissDragging = true),
-            onVerticalDragUpdate: _zoomed
-                ? null
-                : (details) => setState(() {
-                    _dismissOffsetY += details.delta.dy;
-                  }),
-            onVerticalDragEnd: _zoomed
-                ? null
-                : (details) {
-                    final velocity = details.primaryVelocity ?? 0;
-                    if (_dismissOffsetY.abs() > 105 || velocity.abs() > 750) {
-                      Navigator.of(context).pop();
-                    } else {
-                      setState(() {
-                        _dismissDragging = false;
-                        _dismissOffsetY = 0;
-                      });
-                    }
-                  },
-            onVerticalDragCancel: () => setState(() {
-              _dismissDragging = false;
-              _dismissOffsetY = 0;
-            }),
-            child: AnimatedContainer(
-              duration: _dismissDragging
-                  ? Duration.zero
-                  : const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              transform: Matrix4.identity()
-                ..translateByDouble(0.0, _dismissOffsetY, 0.0, 1.0)
-                ..scaleByDouble(dragScale, dragScale, 1.0, 1.0),
-              transformAlignment: Alignment.center,
-              child: PageView.builder(
-                controller: _pages,
-                physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
-                onPageChanged: _changeImage,
+    return PopScope(
+      canPop: _allowSystemPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _popWithHeroCheck();
+      },
+      child: ExtendedImageSlidePage(
+        slideAxis: SlideAxis.vertical,
+        slideType: SlideType.onlyImage,
+        slidePageBackgroundHandler: (Offset offset, Size pageSize) {
+          final progress = (offset.dy.abs() / (pageSize.height * 0.45)).clamp(
+            0.0,
+            1.0,
+          );
+          return Colors.black.withValues(alpha: (1 - progress * 0.85) * 0.96);
+        },
+        onSlidingPage: (state) {
+          final sliding = state.isSliding && state.offset != Offset.zero;
+          if (sliding && !_wasSliding) {
+            _wasSliding = true;
+            _chromeBeforeSlide = _showChrome;
+            final shouldDisableHero = !_isHeroVisibleAt(_index);
+            if (_showChrome || _disableHeroOnPop != shouldDisableHero) {
+              setState(() {
+                _showChrome = false;
+                _disableHeroOnPop = shouldDisableHero;
+              });
+            }
+          } else if (!sliding && _wasSliding) {
+            // 取消下拉并复位到 Offset.zero 时，恢复顶底栏与当前页的 Hero 在屏判定。
+            _wasSliding = false;
+            final shouldDisableHero = !_isHeroVisibleAt(_index);
+            if (_showChrome != _chromeBeforeSlide ||
+                _disableHeroOnPop != shouldDisableHero) {
+              setState(() {
+                _showChrome = _chromeBeforeSlide;
+                _disableHeroOnPop = shouldDisableHero;
+              });
+            }
+          }
+        },
+        child: Material(
+          color: Colors.transparent,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ExtendedImageGesturePageView.builder(
+                controller: _pageController,
                 itemCount: _images.length,
-                itemBuilder: _imagePage,
-              ),
-            ),
-          ),
+                onPageChanged: (i) {
+                  setState(() {
+                    _index = i;
+                    _showOriginal = false;
+                    // 切页后按新页面重新评估 Hero 是否在屏，避免被前页锁死。
+                    _disableHeroOnPop = !_isHeroVisibleAt(i);
+                  });
+                },
+                itemBuilder: (context, i) {
+                  final media = _images[i];
+                  final blurred =
+                      widget.respectBlur &&
+                      media.blurred &&
+                      !_revealedIndices.contains(i);
+                  final tag = _heroTagAt(i);
+                  final useHero = tag != null && !_disableHeroOnPop;
+                  final showAsVideo =
+                      media.isVideo ||
+                      (media.isLivePhoto && _livePlayingIndices.contains(i));
 
-          // Floating top controls (fade out while dragging down)
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              ignoring: _dismissDragging,
-              child: Opacity(
-                opacity: (1 - dismissProgress * 2.5).clamp(0.0, 1.0),
-                child: SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                  if (showAsVideo) {
+                    return JinhuanViewerVideoPage(
+                      media: media,
+                      active: i == _index,
+                      blurred: blurred,
+                      heroTag: useHero ? tag : null,
+                      isLivePhotoMode: media.isLivePhoto,
+                      onRevealBlur: () =>
+                          setState(() => _revealedIndices.add(i)),
+                      onTapChrome: () =>
+                          setState(() => _showChrome = !_showChrome),
+                      onExitLivePhoto: media.isLivePhoto
+                          ? () => setState(() => _livePlayingIndices.remove(i))
+                          : null,
+                    );
+                  }
+
+                  return JinhuanViewerPhotoPage(
+                    media: media,
+                    showOriginal: i == _index && _showOriginal,
+                    blurred: blurred,
+                    heroTag: useHero ? tag : null,
+                    thumbDecodeWidth: widget.thumbDecodeWidth,
+                    onRevealBlur: () =>
+                        setState(() => _revealedIndices.add(i)),
+                    onSingleTap: _popWithHeroCheck,
+                    onLongPress: _saveCurrentMedia,
+                    onPlayLivePhoto: media.isLivePhoto
+                        ? () => setState(() => _livePlayingIndices.add(i))
+                        : null,
+                  );
+                },
+              ),
+              // 顶部毛玻璃导航栏
+              Positioned(
+                top: topPad + 10,
+                left: 14,
+                right: 14,
+                child: IgnorePointer(
+                  ignoring: !_showChrome,
+                  child: AnimatedOpacity(
+                    opacity: _showChrome ? 1 : 0,
+                    duration: const Duration(milliseconds: 180),
                     child: Row(
                       children: [
-                        _ViewerPillButton(
-                          onTap: () => Navigator.of(context).pop(),
-                          child: const Icon(
-                            Icons.close_rounded,
-                            size: 20,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const Spacer(),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.48),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
-                          ),
+                        _GlassPill(
                           child: Text(
-                            _images.length > 1
-                                ? '${_index + 1} / ${_images.length}'
-                                : '查看图片',
+                            _viewerTitle(item),
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 13,
@@ -622,155 +360,168 @@ class _ImageViewerState extends ConsumerState<_ImageViewer> {
                           ),
                         ),
                         const Spacer(),
-                        if (_canShowOriginal(_index))
-                          _ViewerPillButton(
-                            onTap: () => setState(
-                              () => _showOriginal = !_showOriginal,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 7,
-                            ),
-                            child: Text(
-                              _showOriginal ? '看打码版' : '看原图',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          )
-                        else
-                          const SizedBox(width: 38),
+                        _GlassPill(
+                          onTap: _popWithHeroCheck,
+                          padding: const EdgeInsets.all(8),
+                          child: const Icon(
+                            CupertinoIcons.xmark,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-
-          // Floating bottom navigation / error pills
-          if (_error != null || _images.length > 1)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: IgnorePointer(
-                ignoring: _dismissDragging,
-                child: Opacity(
-                  opacity: (1 - dismissProgress * 2.5).clamp(0.0, 1.0),
-                  child: SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: _ViewerPillButton(
-                                onTap: () {
-                                  setState(() => _error = null);
-                                  _loadImages();
-                                },
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 7,
-                                ),
-                                child: Text(
-                                  '$_error，重试',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12.5,
-                                  ),
+              // 底部毛玻璃工具栏
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: bottomPad + 18,
+                child: IgnorePointer(
+                  ignoring: !_showChrome,
+                  child: AnimatedOpacity(
+                    opacity: _showChrome ? 1 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: Center(
+                      child: _GlassPill(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (item.isLivePhoto) ...[
+                              _ToolbarAction(
+                                icon: playingLive
+                                    ? CupertinoIcons.photo
+                                    : CupertinoIcons.play_circle,
+                                label: playingLive ? '看静态图' : '播放实况',
+                                onTap: () => setState(() {
+                                  if (playingLive) {
+                                    _livePlayingIndices.remove(_index);
+                                  } else {
+                                    _livePlayingIndices.add(_index);
+                                  }
+                                }),
+                              ),
+                              _toolbarDivider(),
+                            ],
+                            if (!item.isVideo &&
+                                !playingLive &&
+                                _canShowOriginal(_index)) ...[
+                              _ToolbarAction(
+                                icon: CupertinoIcons
+                                    .arrow_up_left_arrow_down_right,
+                                label: _showOriginal ? '已看原图' : '看原图',
+                                onTap: () => setState(
+                                  () => _showOriginal = !_showOriginal,
                                 ),
                               ),
+                              _toolbarDivider(),
+                            ],
+                            if (!kIsWeb) ...[
+                              _ToolbarAction(
+                                icon: CupertinoIcons.arrow_down_to_line,
+                                label: _saving ? '保存中…' : '保存',
+                                onTap: _saving ? null : _saveCurrentMedia,
+                              ),
+                              _toolbarDivider(),
+                            ],
+                            _ToolbarAction(
+                              icon: CupertinoIcons.compass,
+                              label: '浏览器打开',
+                              onTap: _openInBrowser,
                             ),
-                          if (_images.length > 1)
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                _ViewerPillButton(
-                                  onTap: _index > 0
-                                      ? () => _goToPage(_index - 1)
-                                      : null,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
-                                  ),
-                                  child: Text(
-                                    '上一张',
-                                    style: TextStyle(
-                                      color: _index > 0
-                                          ? Colors.white
-                                          : Colors.white38,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                _ViewerPillButton(
-                                  onTap: _index + 1 < _images.length
-                                      ? () => _goToPage(_index + 1)
-                                      : null,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
-                                  ),
-                                  child: Text(
-                                    '下一张',
-                                    style: TextStyle(
-                                      color: _index + 1 < _images.length
-                                          ? Colors.white
-                                          : Colors.white38,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
-      ),
+            ],
+          ),
+        ),
       ),
     );
   }
+
+  Widget _toolbarDivider() => Container(
+    width: 1,
+    height: 14,
+    margin: const EdgeInsets.symmetric(horizontal: 6),
+    color: Colors.white24,
+  );
 }
 
-class _ViewerPillButton extends StatelessWidget {
-  const _ViewerPillButton({
-    required this.onTap,
+class _GlassPill extends StatelessWidget {
+  const _GlassPill({
     required this.child,
-    this.padding = const EdgeInsets.all(8),
+    this.onTap,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
   });
 
-  final VoidCallback? onTap;
   final Widget child;
-  final EdgeInsets padding;
+  final VoidCallback? onTap;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final pill = ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.48),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+          ),
+          child: child,
+        ),
+      ),
+    );
+    return onTap == null ? pill : GestureDetector(onTap: onTap, child: pill);
+  }
+}
+
+class _ToolbarAction extends StatelessWidget {
+  const _ToolbarAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.48),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: Colors.white),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
         ),
-        child: child,
       ),
     );
   }

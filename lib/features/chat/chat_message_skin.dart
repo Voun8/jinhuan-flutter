@@ -11,6 +11,7 @@ import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../data/models/chat_model.dart';
+import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
 import 'abyss_badge.dart';
@@ -19,7 +20,8 @@ import 'chat_skin_css.dart';
 import 'chat_skin_surface.dart';
 import 'personal_chat_skin.dart';
 
-final _communitySkins = Provider(
+/// 社区装扮目录单一事实来源查表（O(1)）：直接消费 `sessionProvider.skinsCatalog`。
+final communitySkinsByIdProvider = Provider<Map<String, CommunitySkinItem>>(
   (ref) => {
     for (final skin in ref.watch(sessionProvider.select((s) => s.skinsCatalog)))
       skin.id: skin,
@@ -31,7 +33,14 @@ final communityCatalogProvider = FutureProvider.autoDispose(
   (ref) async {
     final timer = Timer(const Duration(minutes: 1), ref.invalidateSelf);
     ref.onDispose(timer.cancel);
-    final skins = await ref.watch(jinhuanApiClientProvider).getCommunitySkins();
+    final api = ref.watch(jinhuanApiClientProvider);
+    final source = ref.watch(sessionProvider.select((s) => s.skinsSourceHash));
+    if (source.isNotEmpty) {
+      await ref.read(sessionProvider.notifier).syncCommunitySkins();
+      if (!ref.mounted) return <String, CommunitySkinItem>{};
+      return ref.read(communitySkinsByIdProvider);
+    }
+    final skins = await api.getCommunitySkins();
     return {for (final skin in skins) skin.id: skin};
   },
 );
@@ -54,6 +63,7 @@ final _chatPresets = FutureProvider((ref) async {
       part: ChatSkinStyle(
         ChatSkinSheet.parse(css, part, _auroraPreset, selector: selector),
         api.serverOrigin,
+        sessionCookie: api.sessionCookie,
       ),
   };
 });
@@ -69,7 +79,11 @@ final _skinCss = FutureProvider.autoDispose.family<ChatSkinStyle, _CssKey>(
         await api.getCommunitySkinCss(key.id, key.part.name, key.hash);
     final sheet = ChatSkinSheet.parse(css, key.part, key.id);
     if (!sheet.hasRules) throw const JinhuanApiException(message: '未找到对应的装扮样式');
-    return ChatSkinStyle(sheet, api.serverOrigin);
+    return ChatSkinStyle(
+      sheet,
+      api.serverOrigin,
+      sessionCookie: api.sessionCookie,
+    );
   },
 );
 
@@ -120,8 +134,9 @@ final _communityPartProvider = FutureProvider.autoDispose
             ? null
             : _CommunityPart('极光流转', part, style, null, null);
       }
-      final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
-      final catalog = ref.watch(_communitySkins);
+      final api = ref.watch(jinhuanApiClientProvider);
+      final origin = api.serverOrigin;
+      final catalog = ref.watch(communitySkinsByIdProvider);
       final cached = catalog[id];
       final fresh = ref.watch(communityCatalogProvider);
       final skin = fresh.hasValue
@@ -160,9 +175,21 @@ final _communityPartProvider = FutureProvider.autoDispose
           if (component.imageUrl == null) rethrow;
         }
       }
-      final image =
-          component.imageUrl != null && hash != null && _hash.hasMatch(hash)
-          ? jinhuanCachedProvider('$origin/api/community-skins/image/$hash')
+      final resolvedImageUrl =
+          component.imageUrlFor(origin) != null &&
+              hash != null &&
+              _hash.hasMatch(hash)
+          ? '$origin/api/community-skins/image/$hash'
+          : null;
+      final image = resolvedImageUrl != null
+          ? jinhuanCachedProvider(
+              resolvedImageUrl,
+              headers: jinhuanMediaHeadersFor(
+                resolvedImageUrl,
+                serverOrigin: origin,
+                sessionCookie: api.sessionCookie,
+              ),
+            )
           : null;
       if (css == null && image == null) return null;
       final slice = component.slice;
@@ -281,24 +308,24 @@ class ChatMessageSkin {
     }
     if (parts.isEmpty && !needsPersonalNames) return null;
 
-    // Warm lightweight CSS/catalog metadata in the background without blocking
-    // message display or saturating sockets with offscreen image downloads!
-    unawaited(
-      Future.wait<void>([
-        for (final (key, _) in parts)
-          ref.read(_communityPartProvider(key).future).then((_) {}),
-        if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
-        if (personal.isNotEmpty)
-          ref.read(personalSkinArtProvider.future).then((_) {}),
-      ]).catchError((Object _) => const <void>[]),
-    );
-    return null;
+    // 仅等待轻量级装扮目录与 CSS 元数据（带短超时兜底），不阻塞离线大图下载，
+    // 兼顾首帧气泡样式零闪烁与不占满图片并发 Socket。
+    return Future.wait<void>([
+          for (final (key, _) in parts)
+            ref.read(_communityPartProvider(key).future).then((_) {}),
+          if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
+          if (personal.isNotEmpty)
+            ref.read(personalSkinArtProvider.future).then((_) {}),
+        ])
+        .timeout(const Duration(seconds: 2), onTimeout: () => const <void>[])
+        .catchError((Object _) => const <void>[]);
   }
 
   factory ChatMessageSkin.resolve(WidgetRef ref, JinhuanUser user) {
     final raw = user.deco;
     final deco = raw.appliesInChat ? raw : const UserDeco();
-    final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
+    final api = ref.watch(jinhuanApiClientProvider);
+    final origin = api.serverOrigin;
 
     final outfit = ChatOutfit.resolve(ref, deco);
     final personal = outfit?.series == null ? deco.personalTitle : null;
@@ -307,6 +334,7 @@ class ChatMessageSkin {
             id: personal,
             origin: origin,
             titleY: ref.watch(personalSkinArtProvider).value?[personal] ?? .5,
+            sessionCookie: api.sessionCookie,
           )
         : null;
     final personalName = personal == null
@@ -328,7 +356,7 @@ class ChatMessageSkin {
       deco.communityBubble,
       ChatSkinPart.bubble,
     );
-    final badgeScope = raw.attributes['bs'];
+    final badgeScope = raw.raw['bs'];
     final badgeId = raw.badgeMode == 'custom'
         ? raw.badgeId
         : outfit?.series ??

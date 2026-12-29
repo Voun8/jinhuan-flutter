@@ -89,7 +89,7 @@ class ChatOutfit {
   final Map<String, String> palette;
 
   static ChatOutfit? resolve(WidgetRef ref, UserDeco deco) {
-    final attrs = deco.attributes;
+    final attrs = deco.raw;
     final growth = attrs['gr'];
     final personal = deco.personalTitle;
     final raffle = attrs['ft'];

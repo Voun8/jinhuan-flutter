@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
-const _browserUserAgent =
-    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '
-    'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+import '../widgets/jinhuan_cached_image.dart';
 
+/// 创建支持连接复用与响应体排空的 IO 文件服务。
 FileService createJinhuanFileService({
   int maxConnections = 24,
   Duration minCacheLifetime = const Duration(days: 14),
@@ -14,6 +14,24 @@ FileService createJinhuanFileService({
   maxConnections: maxConnections,
   minCacheLifetime: minCacheLifetime,
 );
+
+/// 异步清理历史遗留的 `flutter_cache_manager` 磁盘缓存目录与索引文件。
+Future<void> deleteLegacyCacheDirectory(String cacheKey) async {
+  if (cacheKey.trim().isEmpty) return;
+  try {
+    final tempRoot = Directory.systemTemp;
+    final legacyDir = Directory('${tempRoot.path}${Platform.pathSeparator}$cacheKey');
+    if (await legacyDir.exists()) {
+      await legacyDir.delete(recursive: true);
+    }
+    final legacyDb = File('${tempRoot.path}${Platform.pathSeparator}$cacheKey.json');
+    if (await legacyDb.exists()) {
+      await legacyDb.delete();
+    }
+  } on FileSystemException catch (error) {
+    debugPrint('清理旧缓存目录 $cacheKey 失败: $error');
+  }
+}
 
 class _JinhuanIoFileService extends FileService {
   _JinhuanIoFileService({
@@ -23,7 +41,7 @@ class _JinhuanIoFileService extends FileService {
          ..maxConnectionsPerHost = maxConnections
          ..idleTimeout = const Duration(seconds: 30)
          ..connectionTimeout = const Duration(seconds: 12)
-         ..userAgent = _browserUserAgent {
+         ..userAgent = kJinhuanBrowserUserAgent {
     concurrentFetches = maxConnections;
   }
 
@@ -44,7 +62,7 @@ class _JinhuanIoFileService extends FileService {
           HttpHeaders.acceptHeader,
           'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
         );
-        req.headers.set(HttpHeaders.userAgentHeader, _browserUserAgent);
+        req.headers.set(HttpHeaders.userAgentHeader, kJinhuanBrowserUserAgent);
         if (headers != null) {
           headers.forEach((key, value) {
             req.headers.set(key, value);
@@ -53,13 +71,16 @@ class _JinhuanIoFileService extends FileService {
         final res = await req.close().timeout(const Duration(seconds: 20));
         final contentType =
             res.headers.contentType?.mimeType.toLowerCase() ?? '';
-        // Reject SPA HTML fallback (52dmeme returns HTTP 200 text/html for
-        // missing sticker extensions) so broken HTML is never cached as an image.
-        if (res.statusCode == 200 &&
-            (contentType.startsWith('text/html') ||
-                contentType.startsWith('application/json'))) {
-          unawaited(res.drain<void>().catchError((_) {}));
-          return _EmptyErrorResponse(404);
+        // 非 200 响应必须排空响应体，释放底层 keep-alive socket。
+        if (res.statusCode != HttpStatus.ok) {
+          await _drainResponse(res);
+          return _EmptyErrorResponse(res.statusCode);
+        }
+        // 拦截站点 SPA 200 HTML/JSON 回退页，防止错误响应被当作图片缓存。
+        if (contentType.startsWith('text/html') ||
+            contentType.startsWith('application/json')) {
+          await _drainResponse(res);
+          return _EmptyErrorResponse(HttpStatus.notFound);
         }
         return _IoFileServiceResponse(res, uri, minCacheLifetime);
       } on SocketException catch (e) {
@@ -76,6 +97,14 @@ class _JinhuanIoFileService extends FileService {
       }
     }
     throw lastError!;
+  }
+
+  Future<void> _drainResponse(HttpClientResponse res) async {
+    try {
+      await res.drain<void>();
+    } on Exception catch (error) {
+      debugPrint('排空媒体错误响应流失败: $error');
+    }
   }
 }
 

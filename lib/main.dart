@@ -1,19 +1,33 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/router/app_router.dart';
+import 'core/storage/app_preferences.dart';
 import 'core/theme/jinhuan_theme.dart';
 import 'core/theme/theme_provider.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (!kIsWeb) {
     PaintingBinding.instance.imageCache
-      ..maximumSize = 1500
-      ..maximumSizeBytes = 180 << 20;
+      ..maximumSize = 400
+      ..maximumSizeBytes = 80 << 20;
   }
-  runApp(const ProviderScope(child: JinhuanApp()));
+  SharedPreferences? preloadedPrefs;
+  try {
+    preloadedPrefs = await SharedPreferences.getInstance();
+  } catch (_) {}
+  runApp(
+    ProviderScope(
+      overrides: [
+        if (preloadedPrefs != null)
+          preloadedPrefsProvider.overrideWithValue(preloadedPrefs),
+      ],
+      child: const JinhuanApp(),
+    ),
+  );
 }
 
 class JinhuanApp extends ConsumerWidget {

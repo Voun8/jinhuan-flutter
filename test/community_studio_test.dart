@@ -127,6 +127,17 @@ void main() {
         DefaultTextStyle.of(tester.element(find.text('今天也要开心呀！'))).style.color,
         const Color(0xff123456),
       );
+      await tester.tap(find.widgetWithText(ChoiceChip, '气泡'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认使用'))
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.widgetWithText(ChoiceChip, '称号'));
+      await tester.pumpAndSettle();
+      expect(api.saved, isEmpty);
       api.reject = true;
       await tester.tap(find.text('确认使用'));
       await tester.pumpAndSettle();

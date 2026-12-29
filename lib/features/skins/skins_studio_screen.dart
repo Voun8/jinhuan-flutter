@@ -27,6 +27,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   String _selectedCategory = '全部';
   bool _titleInitialized = false;
   String? _previewId;
+  ChatSkinPart? _previewPart;
   bool _saving = false;
 
   static const _titlePresets = ['摸鱼圣体', '梗图收藏家', '画猜战神', '熬夜冠军', 'Linux.DO'];
@@ -51,7 +52,9 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
         ? user.copyWith(
             deco: user.deco.withCommunity({
               ...user.deco.community,
-              for (final key in selected.components.keys) key: selected.id,
+              for (final key in selected.components.keys)
+                if (_previewPart == null || key == _previewPart?.name)
+                  key: selected.id,
             }),
           )
         : user;
@@ -204,7 +207,8 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
             ),
             delegate: SliverChildBuilderDelegate((ctx, i) {
               final skin = filtered[i];
-              final isEquipped = skin.id == equipped;
+              final isEquipped =
+                  user.deco.communityBubble == null && skin.id == equipped;
               return _BuiltinSkinTile(
                 skin: skin,
                 isEquipped: isEquipped,
@@ -249,16 +253,19 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
         : ChatSkinPart.values
               .where((p) => selected.components.containsKey(p.name))
               .toList();
+    final chosen = parts
+        .where((p) => _previewPart == null || p == _previewPart)
+        .toList();
     final ready = [
       if (selected != null)
-        for (final p in parts) ChatMessageSkin.partReady(ref, selected.id, p),
+        for (final p in chosen) ChatMessageSkin.partReady(ref, selected.id, p),
     ];
     final failed = ready.any((r) => r.hasError || r.value == false);
-    final hasBubble = parts.contains(ChatSkinPart.bubble);
+    final hasBubble = chosen.contains(ChatSkinPart.bubble);
     final canUseBubble =
         rights?.value?.all == true ||
         rights?.value?.owned.contains(selected?.id) == true;
-    final wearable = parts
+    final wearable = chosen
         .where((p) => p != ChatSkinPart.bubble || canUseBubble)
         .toList();
     final current = session.currentUser.deco.community;
@@ -275,6 +282,24 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
             failed ||
             (hasBubble && rights?.hasError == true))
           TextButton(onPressed: reload, child: const Text('装扮或使用权限加载失败，点击重试')),
+        if (selected != null && parts.length > 1)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              spacing: 6,
+              children: [
+                for (final part in <ChatSkinPart?>[null, ...parts])
+                  ChoiceChip(
+                    label: Text(part == null ? '整套' : _partLabels([part])),
+                    selected: _previewPart == part,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _previewPart = part),
+                  ),
+              ],
+            ),
+          ),
         if (selected != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -287,8 +312,10 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                         : pending
                         ? '正在加载预览…'
                         : hasBubble && !canUseBubble
-                        ? '气泡仅供预览，可使用其余部件'
-                        : _partLabels(parts),
+                        ? wearable.isEmpty
+                              ? '气泡尚未解锁，仅供预览'
+                              : '气泡仅供预览，可使用其余部件'
+                        : _partLabels(chosen),
                   ),
                 ),
                 FilledButton(
@@ -361,9 +388,10 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                     ),
                     onTap: _saving
                         ? null
-                        : () => setState(
-                            () => _previewId = previewing ? null : item.id,
-                          ),
+                        : () => setState(() {
+                            _previewId = previewing ? null : item.id;
+                            _previewPart = null;
+                          }),
                   ),
                 );
               },

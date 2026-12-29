@@ -1,22 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
-import '../../core/widgets/bubble_skin_box.dart';
-import '../../core/widgets/fancy_name_text.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_emoji_picker.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
-import 'chat_formatters.dart';
-import 'chat_special_message.dart';
 import '../draw/draw_screen.dart';
+import 'chat_formatters.dart';
+import 'chat_link_preview.dart';
+import 'chat_message_skin.dart';
+import 'chat_reading_preferences.dart';
+import 'chat_special_message.dart';
 
-/// Clean 1-on-1 Direct Message room wired to [chatProvider].
+/// 一对一私信房间：复用群聊一致的 [ChatMessageSkin]、[JinhuanReplyText] 与 [JinhuanEmojiPickerBoard]。
 class DmRoomScreen extends ConsumerStatefulWidget {
   const DmRoomScreen({super.key, required this.threadId});
 
@@ -28,8 +33,9 @@ class DmRoomScreen extends ConsumerStatefulWidget {
 
 class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
   final _inputController = TextEditingController();
+  final _inputFocusNode = FocusNode();
   final _scrollController = ScrollController();
-  bool _showStickerDrawer = false;
+  bool _showEmojiBoard = false;
   int _lastKnownMsgCount = 0;
 
   @override
@@ -37,9 +43,11 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref
-          .read(chatProvider.notifier)
-          .loadDmMessages(widget.threadId, markRead: true);
+      unawaited(
+        ref
+            .read(chatProvider.notifier)
+            .loadDmMessages(widget.threadId, markRead: true),
+      );
       _scrollToBottom(jump: true);
     });
   }
@@ -47,6 +55,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
   @override
   void dispose() {
     _inputController.dispose();
+    _inputFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -67,21 +76,45 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     });
   }
 
-  void _send([String? overrideText]) {
+  void _insertEmojiToken(String token) {
+    final text = _inputController.text;
+    final selection = _inputController.selection;
+    final start = selection.isValid && selection.start >= 0
+        ? selection.start
+        : text.length;
+    final end = selection.isValid && selection.end >= 0
+        ? selection.end
+        : text.length;
+    final nextText = text.replaceRange(start, end, token);
+    _inputController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: start + token.length),
+    );
+    setState(() {});
+  }
+
+  Future<void> _send([String? overrideText]) async {
     final text = (overrideText ?? _inputController.text).trim();
     if (text.isEmpty) return;
     if (overrideText == null) {
       _inputController.clear();
     }
-    ref.read(chatProvider.notifier).sendDmMessage(widget.threadId, text);
-    HapticFeedback.lightImpact();
     setState(() {});
+    await ref.read(chatProvider.notifier).sendDmMessage(widget.threadId, text);
+    if (!mounted) return;
+    final notice = ref.read(chatProvider).lastNotice;
+    if (notice != null && notice.isNotEmpty) {
+      ref.read(chatProvider.notifier).clearNotice();
+      JinhuanToast.show(context, notice, type: JinhuanToastType.error);
+      return;
+    }
+    HapticFeedback.lightImpact();
     _scrollToBottom();
   }
 
   void _showPeerCard(JinhuanUser peer) {
     final p = context.jinhuan;
-    final skinMeta = BubbleSkinCatalog.resolve(peer.deco.bubbleSkin);
+    final skin = ChatMessageSkin.resolve(ref, peer);
     showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
@@ -101,17 +134,13 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                 badgeEmoji: peer.isBot ? '🤖' : null,
               ),
               const SizedBox(height: 12),
-              FancyNameText(
-                name: peer.displayName,
-                deco: peer.deco.toJson(),
-                isAdmin: peer.isAdmin,
-                style: Theme.of(sheetCtx).textTheme.titleMedium,
-              ),
+              skin.identity(sheetCtx, peer),
               const SizedBox(height: 4),
               Text(
-                '@${peer.username} · Lv${peer.trustLevel} · 气泡「${skinMeta.displayName}」',
-                style: Theme.of(sheetCtx).textTheme.bodySmall
-                    ?.copyWith(color: p.text3),
+                '@${peer.username} · Lv${peer.trustLevel}',
+                style: Theme.of(
+                  sheetCtx,
+                ).textTheme.bodySmall?.copyWith(color: p.text3),
               ),
               if (peer.bio.trim().isNotEmpty) ...[
                 const SizedBox(height: 10),
@@ -137,8 +166,8 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                   alignment: WrapAlignment.center,
                   children: peer.badges
                       .map(
-                        (b) => JinhuanTagChip(
-                          label: b,
+                        (badge) => JinhuanTagChip(
+                          label: badge,
                           compact: true,
                           selected: true,
                         ),
@@ -164,6 +193,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
     final peer =
         thread?.peer ??
         const JinhuanUser(id: 0, username: 'friend', name: '迷友');
+    final peerSkin = ChatMessageSkin.resolve(ref, peer);
     final messages = chatState.messagesForThread(widget.threadId);
 
     if (messages.length > _lastKnownMsgCount && _lastKnownMsgCount > 0) {
@@ -180,25 +210,13 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
           behavior: HitTestBehavior.opaque,
           child: Row(
             children: [
-              JinhuanAvatar(
-                name: peer.displayName,
-                imageUrl: peer.avatar,
-                size: 36,
-                tier: peer.deco.badgeTier,
-                isOnline: true,
-                badgeEmoji: peer.isBot ? '🤖' : null,
-              ),
+              peerSkin.avatar(peer, showBotBadge: peer.isBot),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FancyNameText(
-                      name: peer.displayName,
-                      deco: peer.deco.toJson(),
-                      isAdmin: peer.isAdmin,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
+                    peerSkin.identity(context, peer),
                     const SizedBox(height: 1),
                     Text(
                       peer.isBot
@@ -206,8 +224,9 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                           : (peer.bio.isNotEmpty ? peer.bio : '在线 · 私密对话'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(color: p.text3),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.labelSmall?.copyWith(color: p.text3),
                     ),
                   ],
                 ),
@@ -236,15 +255,15 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
             child: GestureDetector(
               onTap: () {
                 FocusScope.of(context).unfocus();
-                if (_showStickerDrawer) {
-                  setState(() => _showStickerDrawer = false);
+                if (_showEmojiBoard) {
+                  setState(() => _showEmojiBoard = false);
                 }
               },
               child: messages.isEmpty
                   ? JinhuanEmptyState(
                       icon: LucideIcons.mailOpen,
                       title: '和 ${peer.displayName} 打个招呼吧',
-                      subtitle: '私信消息自动沿用双方的气泡皮肤与个性装扮',
+                      subtitle: '私信已同步支持真实社区动态装扮与尽欢全套表情贴纸',
                     )
                   : ListView.builder(
                       controller: _scrollController,
@@ -255,7 +274,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                         final isMe = msg.mine;
                         final sender = isMe ? me : peer;
                         final maxBubbleWidth =
-                            MediaQuery.of(context).size.width * 0.72;
+                            MediaQuery.sizeOf(context).width * 0.72;
 
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 14),
@@ -275,17 +294,13 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                     ),
             ),
           ),
-          _buildComposer(context, peer, chatState.stickers),
+          _buildComposer(context, peer),
         ],
       ),
     );
   }
 
-  Widget _buildComposer(
-    BuildContext context,
-    JinhuanUser peer,
-    List<StickerItem> stickers,
-  ) {
+  Widget _buildComposer(BuildContext context, JinhuanUser peer) {
     final p = context.jinhuan;
     final hasText = _inputController.text.trim().isNotEmpty;
 
@@ -306,16 +321,20 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                   LiquidGlassIconButton(
                     size: 40,
                     iconSize: 19,
-                    tooltip: '贴纸表情',
-                    icon: _showStickerDrawer
+                    tooltip: _showEmojiBoard ? '收起表情' : '表情贴纸',
+                    icon: _showEmojiBoard
                         ? LucideIcons.keyboard
                         : LucideIcons.smile,
-                    iconColor: _showStickerDrawer ? p.primary : p.text2,
-                    tintColor: _showStickerDrawer ? p.primary : null,
+                    iconColor: _showEmojiBoard ? p.primary : p.text2,
+                    tintColor: _showEmojiBoard ? p.primary : null,
                     blurSigma: 0,
                     onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      setState(() => _showStickerDrawer = !_showStickerDrawer);
+                      if (!_showEmojiBoard) {
+                        FocusScope.of(context).unfocus();
+                      } else {
+                        _inputFocusNode.requestFocus();
+                      }
+                      setState(() => _showEmojiBoard = !_showEmojiBoard);
                     },
                   ),
                   const SizedBox(width: 8),
@@ -330,19 +349,20 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
                       tintOpacity: p.isDark ? 0.35 : 0.48,
                       child: TextField(
                         controller: _inputController,
+                        focusNode: _inputFocusNode,
                         minLines: 1,
                         maxLines: 4,
                         textInputAction: TextInputAction.send,
                         onTap: () {
-                          if (_showStickerDrawer) {
-                            setState(() => _showStickerDrawer = false);
+                          if (_showEmojiBoard) {
+                            setState(() => _showEmojiBoard = false);
                           }
                         },
                         onChanged: (_) => setState(() {}),
                         onSubmitted: (_) => _send(),
                         decoration: InputDecoration(
                           filled: false,
-                          hintText: '给 ${peer.displayName} 发私信...',
+                          hintText: '给 ${peer.displayName} 发私信…',
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: 15,
                             vertical: 10.5,
@@ -382,64 +402,13 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
             ),
             AnimatedCrossFade(
               duration: const Duration(milliseconds: 180),
-              crossFadeState: _showStickerDrawer
+              crossFadeState: _showEmojiBoard
                   ? CrossFadeState.showSecond
                   : CrossFadeState.showFirst,
               firstChild: const SizedBox.shrink(),
-              secondChild: Container(
-                height: 184,
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                decoration: BoxDecoration(
-                  color: p.bg,
-                  border: Border(top: BorderSide(color: p.line, width: 1)),
-                ),
-                child: GridView.builder(
-                  itemCount: stickers.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 1.25,
-                  ),
-                  itemBuilder: (context, idx) {
-                    final sticker = stickers[idx];
-                    return InkWell(
-                      onTap: () {
-                        _send('${sticker.emoji} [${sticker.label}]');
-                        setState(() => _showStickerDrawer = false);
-                      },
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: p.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: p.line, width: 1),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              sticker.emoji,
-                              style: const TextStyle(fontSize: 23),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              sticker.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: p.text2,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              secondChild: JinhuanEmojiPickerBoard(
+                height: 270,
+                onPick: _insertEmojiToken,
               ),
             ),
           ],
@@ -449,7 +418,7 @@ class _DmRoomScreenState extends ConsumerState<DmRoomScreen> {
   }
 }
 
-class _DmMessageTile extends StatelessWidget {
+class _DmMessageTile extends ConsumerWidget {
   const _DmMessageTile({
     required this.message,
     required this.sender,
@@ -463,9 +432,12 @@ class _DmMessageTile extends StatelessWidget {
   final VoidCallback onLongPress;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.jinhuan;
     final isMe = message.mine;
+    final reading =
+        ref.watch(chatReadingPreferencesProvider).value ??
+        const ChatReadingPreferences();
     final body = ChatFormatters.stripQuotes(message.body);
     final drawCard = ChatDrawShare.parse(body);
     final quote =
@@ -476,6 +448,9 @@ class _DmMessageTile extends StatelessWidget {
                   .allMatches(message.body)
                   .map((match) => ChatFormatters.messagePreview(match[2]!))
                   .join('\n'));
+    final standaloneStickers = drawCard == null && quote.trim().isEmpty
+        ? jinhuanStandaloneStickerKeys(message.body.trim())
+        : const <String>[];
 
     if (message.deleted) {
       return Center(
@@ -487,19 +462,29 @@ class _DmMessageTile extends StatelessWidget {
           ),
           child: Text(
             '该私信已撤回',
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: p.text3),
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: p.text3),
           ),
         ),
       );
     }
 
-    final avatar = JinhuanAvatar(
-      name: sender.displayName,
-      imageUrl: sender.avatar,
-      size: 36,
-      tier: sender.deco.badgeTier,
-      badgeEmoji: sender.isBot ? '🤖' : null,
+    void openLink(Uri uri) {
+      final server = Uri.parse(ref.read(jinhuanApiClientProvider).serverOrigin);
+      openChatLink(
+        context,
+        uri,
+        confirmExternal: reading.confirmExternalLinks,
+        siteHost: server.host,
+      );
+    }
+
+    final skin = ChatMessageSkin.resolve(ref, sender);
+    final avatar = skin.avatar(sender, showBotBadge: sender.isBot);
+    final clock = Text(
+      ChatFormatters.formatClock(message.createdAt),
+      style: JinhuanTheme.tabular(Theme.of(context).textTheme.labelSmall!),
     );
 
     return Row(
@@ -515,86 +500,85 @@ class _DmMessageTile extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  alignment: isMe ? WrapAlignment.end : WrapAlignment.start,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (isMe) ...[
-                      Text(
-                        ChatFormatters.formatClock(message.createdAt),
-                        style: JinhuanTheme.tabular(
-                          Theme.of(context).textTheme.labelSmall!,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: FancyNameText(
-                        name: sender.displayName,
-                        deco: sender.deco.toJson(),
-                        isAdmin: sender.isAdmin,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    if (!isMe) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        ChatFormatters.formatClock(message.createdAt),
-                        style: JinhuanTheme.tabular(
-                          Theme.of(context).textTheme.labelSmall!,
-                        ),
-                      ),
-                    ],
+                    if (isMe) clock,
+                    skin.identity(context, sender),
+                    if (!isMe) clock,
                   ],
                 ),
               ),
-              GestureDetector(
-                onLongPress: onLongPress,
-                child: BubbleSkinBox(
-                  skinId: sender.deco.bubbleSkin,
-                  isMe: isMe,
-                  constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+              if (standaloneStickers.isNotEmpty)
+                GestureDetector(
+                  onLongPress: onLongPress,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    alignment: isMe ? WrapAlignment.end : WrapAlignment.start,
                     children: [
-                      if (quote.trim().isNotEmpty) ...[
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.06),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            ChatFormatters.messagePreview(quote),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                      ],
-                      if (drawCard != null)
-                        ChatDrawCard(
-                          card: drawCard,
-                          onInspect: () =>
-                              DrawScreen.open(context, cardId: drawCard.id),
-                          onOpenDraw: () => DrawScreen.open(context),
-                        )
-                      else
-                        Text(
-                          message.body,
-                          style: const TextStyle(fontSize: 14.5, height: 1.48),
+                      for (final sticker in standaloneStickers)
+                        JinhuanEmojiGlyph(
+                          emojiKey: sticker,
+                          size: 64,
+                          thumb: false,
                         ),
                     ],
                   ),
+                )
+              else
+                GestureDetector(
+                  onLongPress: onLongPress,
+                  child: skin.messageBubble(
+                    mine: isMe,
+                    showSkin: reading.showBubbleSkins,
+                    width: maxBubbleWidth,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (quote.trim().isNotEmpty) ...[
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: JinhuanReplyText(
+                              text: ChatFormatters.messagePreview(quote),
+                              maxLines: 2,
+                              stickerSize: 15,
+                              stylePresets: false,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                        if (drawCard != null)
+                          ChatDrawCard(
+                            card: drawCard,
+                            onInspect: () =>
+                                DrawScreen.open(context, cardId: drawCard.id),
+                            onOpenDraw: () => DrawScreen.open(context),
+                          )
+                        else
+                          JinhuanReplyText(
+                            text: message.body,
+                            stylePresets: false,
+                            stickerSize: 24,
+                            onOpenLink: openLink,
+                            style: const TextStyle(fontSize: 14.5, height: 1.48),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

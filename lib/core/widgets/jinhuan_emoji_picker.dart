@@ -86,10 +86,11 @@ const Map<String, String> _kPackMerge = {
 String jinhuanStickerUrl(
   String pack,
   String name, {
-  String origin = AppPreferencesState.defaultMainServerUrl,
   String? extOverride,
   bool thumb = false,
+  String? serverOrigin,
 }) {
+  final origin = serverOrigin ?? AppPreferencesState.defaultMainServerUrl;
   if (thumb && (pack == 'heartgif' || pack == 'touhou')) {
     return '$origin/stickers/$pack/thumbs/$name.webp';
   }
@@ -133,7 +134,10 @@ final emojiCatalogProvider = StreamProvider.autoDispose<EmojiCatalogData>(
         : 'emojiPickerCatalog:$origin';
     final timer = Timer(const Duration(minutes: 10), ref.invalidateSelf);
     ref.onDispose(timer.cancel);
-    final preferences = await SharedPreferences.getInstance();
+    final preloadedPrefs = ref.watch(preloadedPrefsProvider);
+    StickerResolvedExtStore.instance.hydrateSync(preloadedPrefs);
+    scheduleLegacyStickerCacheCleanup(preloadedPrefs);
+    final preferences = preloadedPrefs ?? await SharedPreferences.getInstance();
     final saved = preferences.getString(cacheKey);
     Map<String, dynamic>? cached;
     if (saved != null) {
@@ -326,25 +330,29 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
     this.size = 28,
     this.extMap,
     this.thumb = true,
-    this.pickerPreview = false,
   });
 
   final String emojiKey;
   final double size;
   final Map<String, String>? extMap;
   final bool thumb;
-  final bool pickerPreview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final origin = ref.watch(
-      jinhuanApiClientProvider.select((api) => api.serverOrigin),
-    );
+    final preloadedPrefs = ref.watch(preloadedPrefsProvider);
+    final api = ref.watch(jinhuanApiClientProvider);
+    final origin = api.serverOrigin;
     final colonIdx = emojiKey.indexOf(':');
     if (colonIdx > 0) {
       final pack = emojiKey.substring(0, colonIdx);
       final name = emojiKey.substring(colonIdx + 1);
+      final rememberedExt = StickerResolvedExtStore.instance.lookup(
+        pack,
+        name,
+        preloadedPrefs: preloadedPrefs,
+      );
       final primaryExt =
+          rememberedExt ??
           extMap?[pack] ??
           ref.watch(
             emojiCatalogProvider.select((v) => v.value?.extMap[pack]),
@@ -352,14 +360,14 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
           kJinhuanStickerExt[pack] ??
           'png';
       return _FallbackStickerImage(
-        key: ValueKey((origin, pack, name, primaryExt, thumb, pickerPreview)),
-        origin: origin,
+        key: ValueKey((pack, name, primaryExt, thumb, origin)),
         pack: pack,
         name: name,
         primaryExt: primaryExt,
         size: size,
         thumb: thumb,
-        pickerPreview: pickerPreview,
+        api: api,
+        preloadedPrefs: preloadedPrefs,
       );
     }
 
@@ -370,7 +378,7 @@ class JinhuanEmojiGlyph extends ConsumerWidget {
           context,
           '$origin/emoji/$fluentName.png',
           size,
-          pickerPreview: pickerPreview,
+          api: api,
         ),
         width: size,
         height: size,
@@ -393,82 +401,119 @@ ImageProvider<Object> _emojiImage(
   BuildContext context,
   String url,
   double size, {
-  required bool pickerPreview,
+  required JinhuanApiClient api,
 }) {
+  final headers = kIsWeb
+      ? null
+      : jinhuanMediaHeadersFor(
+          url,
+          serverOrigin: api.serverOrigin,
+          sessionCookie: api.sessionCookie,
+        );
   return jinhuanCachedImage(
     context,
     url,
     size,
     cacheManager: kIsWeb ? null : stickerPreviewCache,
     cacheKey: kIsWeb ? null : stickerPreviewCacheKey(url),
+    headers: headers,
   );
 }
 
 class _FallbackStickerImage extends StatefulWidget {
   const _FallbackStickerImage({
     super.key,
-    required this.origin,
     required this.pack,
     required this.name,
     required this.primaryExt,
     required this.size,
     required this.thumb,
-    required this.pickerPreview,
+    required this.api,
+    this.preloadedPrefs,
   });
 
-  final String origin;
   final String pack;
   final String name;
   final String primaryExt;
   final double size;
   final bool thumb;
-  final bool pickerPreview;
+  final JinhuanApiClient api;
+  final SharedPreferences? preloadedPrefs;
 
   @override
   State<_FallbackStickerImage> createState() => _FallbackStickerImageState();
 }
 
 class _FallbackStickerImageState extends State<_FallbackStickerImage> {
-  static final _workingFallbacks = <(bool, String), String>{};
+  static final _workingFallbacks = <String, String>{};
 
-  late final _urls = _stickerUrls();
-  late final _fallbackKey = (widget.pickerPreview, _urls.first);
-  late final _preferred = _workingFallbacks[_fallbackKey];
-  late final _candidates = [
-    ?_preferred,
-    ..._urls.where((url) => url != _preferred),
-  ];
+  late final List<({String url, String ext, bool isThumb})> _entries =
+      _buildEntries();
+  late final String _fallbackKey =
+      '${widget.api.serverOrigin}|${widget.pack}:${widget.name}|${widget.thumb ? 't' : 'f'}';
+  late final List<({String url, String ext, bool isThumb})> _candidates =
+      _orderCandidates();
   int _attempt = 0;
 
-  List<String> _stickerUrls() {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      StickerResolvedExtStore.instance.ensureLoaded(widget.preloadedPrefs),
+    );
+  }
+
+  List<({String url, String ext, bool isThumb})> _buildEntries() {
+    final origin = widget.api.serverOrigin;
     final alts = [
       'png',
       'webp',
       'gif',
+      'jpg',
     ].where((e) => e != widget.primaryExt).toList();
     return [
       if (widget.thumb &&
           (widget.pack == 'heartgif' || widget.pack == 'touhou'))
-        jinhuanStickerUrl(
+        (
+          url: jinhuanStickerUrl(
+            widget.pack,
+            widget.name,
+            thumb: true,
+            serverOrigin: origin,
+          ),
+          ext: 'webp',
+          isThumb: true,
+        ),
+      (
+        url: jinhuanStickerUrl(
           widget.pack,
           widget.name,
-          origin: widget.origin,
-          thumb: true,
+          extOverride: widget.primaryExt,
+          serverOrigin: origin,
         ),
-      jinhuanStickerUrl(
-        widget.pack,
-        widget.name,
-        origin: widget.origin,
-        extOverride: widget.primaryExt,
+        ext: widget.primaryExt,
+        isThumb: false,
       ),
       for (final ext in alts)
-        jinhuanStickerUrl(
-          widget.pack,
-          widget.name,
-          origin: widget.origin,
-          extOverride: ext,
+        (
+          url: jinhuanStickerUrl(
+            widget.pack,
+            widget.name,
+            extOverride: ext,
+            serverOrigin: origin,
+          ),
+          ext: ext,
+          isThumb: false,
         ),
     ];
+  }
+
+  List<({String url, String ext, bool isThumb})> _orderCandidates() {
+    final preferredUrl = _workingFallbacks[_fallbackKey];
+    if (preferredUrl == null) return _entries;
+    final matched = _entries.where((e) => e.url == preferredUrl).firstOrNull;
+    if (matched == null) return _entries;
+    return [matched, ..._entries.where((e) => e.url != preferredUrl)];
   }
 
   @override
@@ -476,33 +521,39 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
     final attempt = _attempt;
     if (attempt >= _candidates.length) {
       return Text(
-        '[${widget.pack}:${widget.name}]',
+        widget.name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 10, color: context.jinhuan.text3),
       );
     }
-    final url = _candidates[attempt];
+    final candidate = _candidates[attempt];
+    final url = candidate.url;
     return Image(
-      image: _emojiImage(
-        context,
-        url,
-        widget.size,
-        pickerPreview: widget.pickerPreview,
-      ),
+      key: ValueKey(url),
+      image: _emojiImage(context, url, widget.size, api: widget.api),
       width: widget.size,
       height: widget.size,
       fit: BoxFit.contain,
       frameBuilder: (_, child, frame, _) {
         if (frame == 0 &&
-            url != _urls.first &&
+            url != _entries.first.url &&
             _workingFallbacks[_fallbackKey] != url) {
           if (_workingFallbacks.length >= 256) {
             _workingFallbacks.remove(_workingFallbacks.keys.first);
           }
           _workingFallbacks[_fallbackKey] = url;
-          if (widget.pickerPreview && !kIsWeb) {
-            unawaited(stickerPreviewCache.rememberFallback(_urls.first, url));
+          // 持久化实际可用扩展名到 SharedPreferences，冷启动直接按真实后缀请求，
+          // 杜绝把动图字节误写入 .png 缓存 key 引发静帧。
+          if (!candidate.isThumb) {
+            unawaited(
+              StickerResolvedExtStore.instance.remember(
+                widget.pack,
+                widget.name,
+                candidate.ext,
+                preloadedPrefs: widget.preloadedPrefs,
+              ),
+            );
           }
         }
         return child;
@@ -513,6 +564,39 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
         });
         return SizedBox(width: widget.size, height: widget.size);
       },
+    );
+  }
+}
+
+/// 渲染 Linux.DO `:shortcode:` 内联表情图片，加载失败自动回退为原始纯文本 `:code:`。
+class _LinuxDoShortcodeGlyph extends StatelessWidget {
+  const _LinuxDoShortcodeGlyph({
+    required this.code,
+    required this.size,
+    this.fallbackStyle,
+  });
+
+  final String code;
+  final double size;
+  final TextStyle? fallbackStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = 'https://cdn.ldstatic.com/images/emoji/twemoji/$code.png';
+    return Image(
+      key: ValueKey(url),
+      image: jinhuanCachedImage(
+        context,
+        url,
+        size,
+        cacheManager: kIsWeb ? null : stickerPreviewCache,
+        cacheKey: kIsWeb ? null : stickerPreviewCacheKey(url),
+        headers: kIsWeb ? null : jinhuanMediaHeadersFor(url),
+      ),
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => Text(':$code:', style: fallbackStyle),
     );
   }
 }
@@ -543,7 +627,7 @@ class JinhuanReplyText extends StatefulWidget {
   State<JinhuanReplyText> createState() => _JinhuanReplyTextState();
 }
 
-const _stickerToken = r'\[([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)\]';
+const _stickerToken = r'\[([a-zA-Z0-9_-]+):([a-zA-Z0-9_.-]+)\]';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
 final _stickerPattern = RegExp(_stickerToken);
 // Match web linkify: at most 16 characters, not URL fragments or escaped ##.
@@ -629,16 +713,10 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
         spans.add(
           WidgetSpan(
             alignment: PlaceholderAlignment.middle,
-            child: Image(
-              image: jinhuanCachedImage(
-                context,
-                'https://cdn.ldstatic.com/images/emoji/twemoji/$code.png',
-                widget.stickerSize,
-              ),
-              width: widget.stickerSize,
-              height: widget.stickerSize,
-              fit: BoxFit.contain,
-              errorBuilder: (_, _, _) => Text(':$code:', style: widget.style),
+            child: _LinuxDoShortcodeGlyph(
+              code: code,
+              size: widget.stickerSize,
+              fallbackStyle: widget.style,
             ),
           ),
         );
@@ -728,179 +806,179 @@ class JinhuanBoostArtText extends StatelessWidget {
     return switch (presetIndex) {
       // 0: 善 (Red seal stamp)
       0 => Transform.rotate(
-          angle: -0.08,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(
-              border: Border.all(color: const Color(0xFFE03131), width: 1.6),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(
-              text,
-              style: TextStyle(
-                fontSize: fontSize,
-                fontWeight: FontWeight.w800,
-                color: const Color(0xFFE03131),
-                height: 1.1,
-              ),
-            ),
-          ),
-        ),
-      // 1: 甚好 (Warm antique amber)
-      1 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            color: const Color(0xFFD97706),
-            fontFamilyFallback: const ['Songti SC', 'serif'],
-          ),
-        ),
-      // 2: 欢欢 (3D layered pink/white)
-      2 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w900,
-            color: const Color(0xFFFF66B2),
-            shadows: const [
-              Shadow(color: Colors.white, offset: Offset(-1.5, -1)),
-              Shadow(color: Color(0xFFFF2E93), offset: Offset(1.5, 1)),
-            ],
-          ),
-        ),
-      // 3: 妈妈 (Warm glowing coral-orange)
-      3 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            color: const Color(0xFFFF8A4C),
-            shadows: [
-              Shadow(
-                color: const Color(0xFFFF6B35).withValues(alpha: 0.55),
-                blurRadius: 6,
-              ),
-            ],
-          ),
-        ),
-      // 4: 666 (Gradient bold italic)
-      4 => ShaderMask(
-          shaderCallback: (bounds) => const LinearGradient(
-            colors: [Color(0xFFFF4D4F), Color(0xFFF59E0B), Color(0xFF22C55E)],
-          ).createShader(bounds),
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: fontSize + 1,
-              fontWeight: FontWeight.w900,
-              fontStyle: FontStyle.italic,
-              color: Colors.white,
-            ),
-          ),
-        ),
-      // 5: 太地狱了 (Soft coral pink)
-      5 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            color: const Color(0xFFF28B82),
-          ),
-        ),
-      // 6: 神！ (Golden italic glow)
-      6 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize + 0.5,
-            fontWeight: FontWeight.w900,
-            fontStyle: FontStyle.italic,
-            color: const Color(0xFFFACC15),
-            shadows: [
-              Shadow(
-                color: const Color(0xFFEAB308).withValues(alpha: 0.45),
-                blurRadius: 6,
-              ),
-            ],
-          ),
-        ),
-      // 7: 挂！ (Yellow-black caution badge)
-      7 => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+        angle: -0.08,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
           decoration: BoxDecoration(
-            color: const Color(0xFFFACC15),
-            borderRadius: BorderRadius.circular(5),
-            border: Border.all(color: Colors.black87, width: 1.2),
+            border: Border.all(color: const Color(0xFFE03131), width: 1.6),
+            borderRadius: BorderRadius.circular(4),
           ),
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: fontSize - 0.5,
-              fontWeight: FontWeight.w900,
-              color: Colors.black87,
-              height: 1.1,
-            ),
-          ),
-        ),
-      // 8: 我去~ (Sky blue italic)
-      8 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w800,
-            fontStyle: FontStyle.italic,
-            color: const Color(0xFF38BDF8),
-          ),
-        ),
-      // 9: 大大大 (Green double shadow)
-      9 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize + 1,
-            fontWeight: FontWeight.w900,
-            color: const Color(0xFF4ADE80),
-            shadows: const [
-              Shadow(color: Color(0xFF15803D), offset: Offset(2, 1.5)),
-            ],
-          ),
-        ),
-      // 10: 电！！ (Electric cyan italic)
-      10 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w800,
-            fontStyle: FontStyle.italic,
-            color: const Color(0xFF67E8F9),
-          ),
-        ),
-      // 11: 不讲不讲 (Purple wavy strikethrough)
-      11 => Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w600,
-            color: const Color(0xFF9CA3AF),
-            decoration: TextDecoration.lineThrough,
-            decorationColor: const Color(0xFFA855F7),
-            decorationStyle: TextDecorationStyle.wavy,
-            decorationThickness: 2.0,
-          ),
-        ),
-      // 12: 魔了 (Purple-blue gradient)
-      _ => ShaderMask(
-          shaderCallback: (bounds) => const LinearGradient(
-            colors: [Color(0xFFA855F7), Color(0xFF38BDF8)],
-          ).createShader(bounds),
           child: Text(
             text,
             style: TextStyle(
               fontSize: fontSize,
               fontWeight: FontWeight.w800,
-              color: Colors.white,
+              color: const Color(0xFFE03131),
+              height: 1.1,
             ),
           ),
         ),
+      ),
+      // 1: 甚好 (Warm antique amber)
+      1 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFD97706),
+          fontFamilyFallback: const ['Songti SC', 'serif'],
+        ),
+      ),
+      // 2: 欢欢 (3D layered pink/white)
+      2 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          color: const Color(0xFFFF66B2),
+          shadows: const [
+            Shadow(color: Colors.white, offset: Offset(-1.5, -1)),
+            Shadow(color: Color(0xFFFF2E93), offset: Offset(1.5, 1)),
+          ],
+        ),
+      ),
+      // 3: 妈妈 (Warm glowing coral-orange)
+      3 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFFF8A4C),
+          shadows: [
+            Shadow(
+              color: const Color(0xFFFF6B35).withValues(alpha: 0.55),
+              blurRadius: 6,
+            ),
+          ],
+        ),
+      ),
+      // 4: 666 (Gradient bold italic)
+      4 => ShaderMask(
+        shaderCallback: (bounds) => const LinearGradient(
+          colors: [Color(0xFFFF4D4F), Color(0xFFF59E0B), Color(0xFF22C55E)],
+        ).createShader(bounds),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize + 1,
+            fontWeight: FontWeight.w900,
+            fontStyle: FontStyle.italic,
+            color: Colors.white,
+          ),
+        ),
+      ),
+      // 5: 太地狱了 (Soft coral pink)
+      5 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFF28B82),
+        ),
+      ),
+      // 6: 神！ (Golden italic glow)
+      6 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize + 0.5,
+          fontWeight: FontWeight.w900,
+          fontStyle: FontStyle.italic,
+          color: const Color(0xFFFACC15),
+          shadows: [
+            Shadow(
+              color: const Color(0xFFEAB308).withValues(alpha: 0.45),
+              blurRadius: 6,
+            ),
+          ],
+        ),
+      ),
+      // 7: 挂！ (Yellow-black caution badge)
+      7 => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFACC15),
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: Colors.black87, width: 1.2),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize - 0.5,
+            fontWeight: FontWeight.w900,
+            color: Colors.black87,
+            height: 1.1,
+          ),
+        ),
+      ),
+      // 8: 我去~ (Sky blue italic)
+      8 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w800,
+          fontStyle: FontStyle.italic,
+          color: const Color(0xFF38BDF8),
+        ),
+      ),
+      // 9: 大大大 (Green double shadow)
+      9 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize + 1,
+          fontWeight: FontWeight.w900,
+          color: const Color(0xFF4ADE80),
+          shadows: const [
+            Shadow(color: Color(0xFF15803D), offset: Offset(2, 1.5)),
+          ],
+        ),
+      ),
+      // 10: 电！！ (Electric cyan italic)
+      10 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w800,
+          fontStyle: FontStyle.italic,
+          color: const Color(0xFF67E8F9),
+        ),
+      ),
+      // 11: 不讲不讲 (Purple wavy strikethrough)
+      11 => Text(
+        text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w600,
+          color: const Color(0xFF9CA3AF),
+          decoration: TextDecoration.lineThrough,
+          decorationColor: const Color(0xFFA855F7),
+          decorationStyle: TextDecorationStyle.wavy,
+          decorationThickness: 2.0,
+        ),
+      ),
+      // 12: 魔了 (Purple-blue gradient)
+      _ => ShaderMask(
+        shaderCallback: (bounds) =>
+            const LinearGradient(colors: [Color(0xFFA855F7), Color(0xFF38BDF8)])
+                .createShader(bounds),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+          ),
+        ),
+      ),
     };
   }
 }
@@ -1048,7 +1126,6 @@ class _JinhuanEmojiPickerBoardState
                           size: isBigGrid ? 36 : 26,
                           extMap: catalog.extMap,
                           thumb: true,
-                          pickerPreview: true,
                         ),
                       ),
                     );

@@ -44,7 +44,14 @@ class MainActivity : FlutterActivity() {
           "saveVideoFile" -> {
             val path = call.argument<String>("path")
             val filename = call.argument<String>("filename")
+              ?: call.argument<String>("name")
               ?: "jinhuan_${System.currentTimeMillis()}.mp4"
+            val mime = call.argument<String>("mime")
+              ?: if (filename.endsWith(".mov", ignoreCase = true)) {
+                "video/quicktime"
+              } else {
+                "video/mp4"
+              }
             if (path.isNullOrBlank()) {
               result.error("INVALID_ARGS", "视频文件路径为空", null)
               return@setMethodCallHandler
@@ -58,7 +65,7 @@ class MainActivity : FlutterActivity() {
                 }
                 val values = ContentValues().apply {
                   put(MediaStore.Video.Media.DISPLAY_NAME, filename)
-                  put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                  put(MediaStore.Video.Media.MIME_TYPE, mime)
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(
                       MediaStore.Video.Media.RELATIVE_PATH,
@@ -73,11 +80,16 @@ class MainActivity : FlutterActivity() {
                   values
                 ) ?: throw IllegalStateException("无法创建相册视频条目")
 
-                resolver.openOutputStream(uri)?.use { out ->
-                  srcFile.inputStream().use { input ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
-                  }
-                } ?: throw IllegalStateException("无法写入视频文件")
+                try {
+                  resolver.openOutputStream(uri)?.use { out ->
+                    srcFile.inputStream().use { input ->
+                      input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                  } ?: throw IllegalStateException("无法写入视频文件")
+                } catch (writeError: Exception) {
+                  resolver.delete(uri, null, null)
+                  throw writeError
+                }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                   values.clear()
@@ -96,40 +108,50 @@ class MainActivity : FlutterActivity() {
           "saveImage" -> {
             val bytes = call.argument<ByteArray>("bytes")
             val filename = call.argument<String>("filename")
+              ?: call.argument<String>("name")
               ?: "jinhuan_${System.currentTimeMillis()}.jpg"
             val mime = call.argument<String>("mime") ?: "image/jpeg"
             if (bytes == null || bytes.isEmpty()) {
               result.error("INVALID_ARGS", "图片数据为空", null)
               return@setMethodCallHandler
             }
-            try {
-              val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
+            Thread {
+              try {
+                val values = ContentValues().apply {
+                  put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                  put(MediaStore.Images.Media.MIME_TYPE, mime)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(
+                      MediaStore.Images.Media.RELATIVE_PATH,
+                      "${Environment.DIRECTORY_PICTURES}/Jinhuan"
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                  }
+                }
+                val resolver = applicationContext.contentResolver
+                val uri = resolver.insert(
+                  MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                  values
+                ) ?: throw IllegalStateException("无法创建相册条目")
+                try {
+                  resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: throw IllegalStateException("无法写入相册文件")
+                } catch (writeError: Exception) {
+                  resolver.delete(uri, null, null)
+                  throw writeError
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                  put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_PICTURES}/Jinhuan"
-                  )
-                  put(MediaStore.Images.Media.IS_PENDING, 1)
+                  values.clear()
+                  values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                  resolver.update(uri, values, null, null)
+                }
+                runOnUiThread { result.success(true) }
+              } catch (e: Exception) {
+                runOnUiThread {
+                  result.error("SAVE_FAILED", e.message ?: "保存失败", null)
                 }
               }
-              val resolver = applicationContext.contentResolver
-              val uri = resolver.insert(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                values
-              ) ?: throw IllegalStateException("无法创建相册条目")
-              resolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: throw IllegalStateException("无法写入相册文件")
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-              }
-              result.success(true)
-            } catch (e: Exception) {
-              result.error("SAVE_FAILED", e.message ?: "保存失败", null)
-            }
+            }.start()
           }
 
           else -> result.notImplemented()

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -708,15 +709,19 @@ class _DecoratedChatApi extends _ChatApi {
   }
 
   @override
-  Future<List<CommunitySkinItem>> getCommunitySkins() async => [
-    CommunitySkinItem.fromJson({
-      'id': 'first-frame',
-      'name': '测试套装',
-      'components': {
-        'bubble': {'type': 'text/css', 'sha256': 'a' * 64},
-      },
-    }),
-  ];
+  Future<({String source, List<CommunitySkinItem> skins})>
+  getCommunitySkinsCatalog() async => (
+    source: 'test-source',
+    skins: [
+      CommunitySkinItem.fromJson({
+        'id': 'first-frame',
+        'name': '测试套装',
+        'components': {
+          'bubble': {'type': 'text/css', 'sha256': 'a' * 64},
+        },
+      }),
+    ],
+  );
 
   @override
   Future<String> getCommunitySkinCss(String id, String kind, String hash) {
@@ -1154,13 +1159,13 @@ void main() {
     await tester.tap(first);
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(-300, 0));
+    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(-300, 0));
     await tester.pumpAndSettle();
     expect(find.text('2 / 2'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(300, 0));
+    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(300, 0));
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.tapAt(tester.getCenter(find.byType(PageView)));
+    await tester.tapAt(tester.getCenter(find.byType(ExtendedImageGesturePageView)));
     await tester.pumpAndSettle();
     expect(first.hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1993,7 +1998,7 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '登录'));
     await tester.pumpAndSettle();
-    expect(find.text('账号密码'), findsOneWidget);
+    expect(find.text('登录名密码'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
