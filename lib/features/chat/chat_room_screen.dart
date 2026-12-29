@@ -2849,50 +2849,74 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                           IconButton(
                             tooltip: '更多功能',
                             padding: EdgeInsets.zero,
+                            visualDensity: VisualDensity.standard,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 40,
+                              height: 40,
+                            ),
                             onPressed: _uploadingImage
                                 ? null
                                 : () => _togglePanel(_ComposerPanel.actions),
-                            icon: SizedBox.square(
-                              dimension: 40,
-                              child: Center(
-                                child: _uploadingImage
-                                    ? const SizedBox.square(
-                                        dimension: 17,
-                                        child:
-                                            CircularProgressIndicator.adaptive(
-                                              strokeWidth: 2,
+                            icon: _uploadingImage
+                                ? const SizedBox.square(
+                                    dimension: 17,
+                                    child: CircularProgressIndicator.adaptive(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Badge.count(
+                                    count: packetCount,
+                                    isLabelVisible: packetCount > 0,
+                                    child: AnimatedRotation(
+                                      turns: _panel == _ComposerPanel.actions
+                                          ? 0.125
+                                          : 0,
+                                      duration: const Duration(
+                                        milliseconds: 240,
+                                      ),
+                                      curve: Curves.easeOutCubic,
+                                      child: SizedBox.square(
+                                        dimension: 22,
+                                        child: AnimatedSwitcher(
+                                          duration: const Duration(
+                                            milliseconds: 170,
+                                          ),
+                                          switchInCurve: Curves.easeOut,
+                                          switchOutCurve: Curves.easeIn,
+                                          child: Icon(
+                                            key: ValueKey(
+                                              _panel == _ComposerPanel.actions,
                                             ),
-                                      )
-                                    : Badge.count(
-                                        count: packetCount,
-                                        isLabelVisible: packetCount > 0,
-                                        child: Icon(
-                                          _panel == _ComposerPanel.actions
-                                              ? LucideIcons.x
-                                              : LucideIcons.plus,
-                                          size: 22,
-                                          color: p.text2,
+                                            _panel == _ComposerPanel.actions
+                                                ? LucideIcons.x
+                                                : LucideIcons.plus,
+                                            size: 22,
+                                            color: p.text2,
+                                          ),
                                         ),
                                       ),
-                              ),
-                            ),
+                                    ),
+                                  ),
                           ),
-                          IconButton(
-                            tooltip: _showStickerDrawer ? '收起贴纸' : '表情贴纸',
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.all(8),
-                            constraints: const BoxConstraints(
-                              minWidth: 38,
-                              minHeight: 38,
-                            ),
-                            onPressed: () =>
-                                _togglePanel(_ComposerPanel.stickers),
-                            icon: Icon(
-                              _showStickerDrawer
-                                  ? LucideIcons.keyboard
-                                  : LucideIcons.smile,
-                              size: 20,
-                              color: _showStickerDrawer ? p.primary : p.text2,
+                          SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: IconButton(
+                              tooltip: _showStickerDrawer ? '收起贴纸' : '表情贴纸',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 40,
+                                height: 40,
+                              ),
+                              onPressed: () =>
+                                  _togglePanel(_ComposerPanel.stickers),
+                              icon: Icon(
+                                _showStickerDrawer
+                                    ? LucideIcons.keyboard
+                                    : LucideIcons.smile,
+                                size: 20,
+                                color: _showStickerDrawer ? p.primary : p.text2,
+                              ),
                             ),
                           ),
                         ],
@@ -2926,18 +2950,60 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
               ),
             ),
 
-            AnimatedSize(
-              duration: const Duration(milliseconds: 190),
-              child: switch (_panel) {
-                _ComposerPanel.actions => _composerActions(group, packetCount),
-                _ComposerPanel.stickers => JinhuanEmojiPickerBoard(
-                  height: 270,
-                  onPick: _insertText,
-                ),
-                null => const SizedBox.shrink(),
-              },
-            ),
+            _buildComposerPanel(group, packetCount),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildComposerPanel(ChatGroup group, int packetCount) {
+    final p = context.jinhuan;
+    final panel = switch (_panel) {
+      _ComposerPanel.actions => _composerActions(group, packetCount),
+      _ComposerPanel.stickers => JinhuanEmojiPickerBoard(
+        height: 270,
+        onPick: _insertText,
+      ),
+      null => const SizedBox.shrink(),
+    };
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      clipBehavior: Clip.hardEdge,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.surface2.withValues(alpha: _panel == null ? 0 : 0.18),
+          border: Border(
+            top: BorderSide(
+              color: p.line.withValues(alpha: _panel == null ? 0 : 0.8),
+              width: 0.7,
+            ),
+          ),
+        ),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: SizeTransition(
+                sizeFactor: curved,
+                axis: Axis.vertical,
+                alignment: Alignment.topCenter,
+                child: child,
+              ),
+            );
+          },
+          child: KeyedSubtree(key: ValueKey(_panel), child: panel),
         ),
       ),
     );

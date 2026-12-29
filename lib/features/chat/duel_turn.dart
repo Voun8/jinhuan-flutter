@@ -103,6 +103,196 @@ String duelCardLabel(dynamic card) {
   return '$suit$rank $name'.trim();
 }
 
+String duelCardName(dynamic card) {
+  if (card is! Map) return card.toString();
+  return (_names[card['name']] ?? card['name'] ?? card['info'] ?? '暗牌')
+      .toString();
+}
+
+String duelCardDescription(dynamic card) {
+  if (card is! Map) return '这张牌暂时没有可用的规则说明。';
+  return switch (card['name']?.toString()) {
+    'sha' => '出牌阶段，对一名其他角色使用。目标需要使用闪响应，否则受到 1 点伤害。',
+    'leisha' => '雷属性杀。出牌阶段，对一名其他角色使用，造成 1 点雷属性伤害。',
+    'huosha' => '火属性杀。出牌阶段，对一名其他角色使用，造成 1 点火属性伤害。',
+    'shan' => '当你成为杀的目标时使用，抵消这张杀。',
+    'tao' => '出牌阶段使用，令一名角色回复 1 点体力。濒死时也可以使用。',
+    'jiu' => '出牌阶段使用，本回合下一张杀造成的伤害加 1。濒死时使用可以回复 1 点体力。',
+    'juedou' => '出牌阶段，对一名其他角色使用。双方轮流打出杀，无法打出者受到 1 点伤害。',
+    'shunshou' => '出牌阶段，对距离 1 以内的一名其他角色使用，获得其一张牌。',
+    'guohe' => '出牌阶段，对一名其他角色使用，弃置其区域内的一张牌。',
+    'huogong' => '出牌阶段，对一名有手牌的角色使用。展示其一张手牌并造成 1 点火属性伤害。',
+    'jiedao' => '出牌阶段，对装备武器的一名角色使用，令其对指定目标使用杀，否则你获得其武器。',
+    'tiesuo' => '重铸此牌，摸一张牌。也可以对至多两名角色使用，横置或重置其武将牌。',
+    'lebu' => '延时锦囊。判定不为红桃时，跳过其出牌阶段。',
+    'bingliang' => '延时锦囊。判定不为梅花时，跳过其摸牌阶段。',
+    'wuxie' => '在锦囊牌生效前使用，抵消该锦囊牌对一名角色产生的效果。',
+    'wugu' => '所有角色各选择并获得一张亮出的牌。',
+    'taoyuan' => '所有角色各回复 1 点体力。',
+    'nanman' => '所有其他角色依次打出一张杀，否则受到 1 点伤害。',
+    'wanjian' => '所有其他角色依次打出一张闪，否则受到 1 点伤害。',
+    'wuzhong' => '摸两张牌。',
+    'bagua' => '防具。需要使用闪时，可以进行判定，红色视为打出闪。',
+    'tengjia' => '防具。普通杀和南蛮入侵对你无效。受到火焰伤害时，伤害加 1。',
+    'baiyin' => '防具。你受到的伤害大于 1 时，将其减至 1。失去后回复 1 点体力。',
+    'renwang' => '防具。黑色杀对你无效。',
+    'muniu' => '宝物。可以将牌置于木牛流马下，并将其移动给其他角色。',
+    'zhuge' => '武器。出牌阶段，你可以使用任意张杀。',
+    'qinggang' => '武器。你使用杀指定目标后，无视其防具。',
+    'cixiong' => '武器。你使用杀指定异性目标后，可以弃置一张牌，令其选择弃牌或失去 1 点体力。',
+    'qinglong' => '武器。杀被闪避后，可以对同一目标继续使用杀。',
+    'zhangba' => '武器。可以将两张手牌当杀使用。',
+    'guanshi' => '武器。杀被闪避后，可以弃置两张牌令该杀继续生效。',
+    'fangtian' => '武器。使用最后一张手牌作为杀时，可以指定至多三名目标。',
+    'qilin' => '武器。杀命中后，可以弃置目标装备区的一张牌。',
+    'hanbing' => '武器。杀命中后，可以改为弃置目标两张牌，防止伤害。',
+    'guding' => '武器。杀对没有手牌的目标造成的伤害加 1。',
+    'zhuque' => '武器。可以将普通杀当火杀使用。',
+    _ => '这张牌可以在当前阶段按照牌面规则使用。点击“用作”可以查看可转换的用法。',
+  };
+}
+
+String duelCardType(dynamic card) {
+  if (card is! Map) return '卡牌';
+  final name = card['name']?.toString();
+  if ({'sha', 'leisha', 'huosha', 'shan', 'tao', 'jiu'}.contains(name)) {
+    return '基本牌';
+  }
+  if ({
+    'juedou',
+    'shunshou',
+    'guohe',
+    'huogong',
+    'jiedao',
+    'tiesuo',
+    'wuxie',
+    'wugu',
+    'taoyuan',
+    'nanman',
+    'wanjian',
+    'wuzhong',
+  }.contains(name)) {
+    return '锦囊牌';
+  }
+  if ({'lebu', 'bingliang', 'shandian'}.contains(name)) return '延时锦囊';
+  return '装备牌';
+}
+
+class DuelCardInfoPanel extends StatelessWidget {
+  const DuelCardInfoPanel({
+    super.key,
+    required this.card,
+    this.compact = false,
+  });
+
+  final Map card;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final red = card['suit'] == 'heart' || card['suit'] == 'diamond';
+    final label = duelCardLabel(card);
+    final p = Theme.of(context).colorScheme;
+    final rank = card['suit'] == null ? '' : label.split(' ').first;
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(12, compact ? 8 : 10, 12, compact ? 8 : 10),
+      decoration: BoxDecoration(
+        color: const Color(0x6620373a),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0x66f2d397)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: compact ? 46 : 52,
+            height: compact ? 64 : 72,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: const Color(0xfff7efd9),
+              borderRadius: BorderRadius.circular(6),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black45,
+                  blurRadius: 8,
+                  offset: Offset(0, 3),
+                ),
+              ],
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '$rank\n${duelCardName(card)}',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: red
+                      ? const Color(0xffae3428)
+                      : const Color(0xff232825),
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                  height: 1.08,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        duelCardName(card),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: p.primary.withValues(alpha: .22),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          duelCardType(card),
+                          style: TextStyle(
+                            color: p.primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  duelCardDescription(card),
+                  style: const TextStyle(
+                    color: Color(0xffd8e7dd),
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class DuelCardFace extends StatelessWidget {
   const DuelCardFace({
     super.key,
@@ -225,6 +415,7 @@ class _DuelTurnState extends State<DuelTurn> {
   int? get _target => widget.target;
   int? _top;
   Map? _card;
+  Map? _choiceInfo;
   String? _use;
 
   void _move(Map<String, dynamic> move) {
@@ -347,14 +538,20 @@ class _DuelTurnState extends State<DuelTurn> {
               onSelected: (on) => setState(() {
                 if (!on) {
                   _selected.remove(index);
+                  if (_choiceInfo == card) _choiceInfo = null;
                 } else {
                   if (max == 1) _selected.clear();
                   if (_selected.length < max) _selected.add(index);
+                  _choiceInfo = card;
                 }
               }),
             ),
         ],
       ),
+      if (_choiceInfo != null) ...[
+        const SizedBox(height: 8),
+        DuelCardInfoPanel(card: _choiceInfo!, compact: true),
+      ],
       if (sort && prompt['keep'] == null)
         DropdownButton<int>(
           value: top,
@@ -448,6 +645,18 @@ class _DuelTurnState extends State<DuelTurn> {
             ],
           ),
         ),
+      if (card != null) ...[
+        const SizedBox(height: 8),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          switchInCurve: Curves.easeOutCubic,
+          child: DuelCardInfoPanel(
+            key: ValueKey(card['no'] ?? duelCardLabel(card)),
+            card: card,
+            compact: true,
+          ),
+        ),
+      ],
       if (playing && card != null) ...[
         Wrap(
           spacing: 6,

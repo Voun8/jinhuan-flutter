@@ -440,42 +440,137 @@ class _DuelBoardState extends State<DuelBoard> {
 
   Widget _table() {
     final table = game['table'] as List? ?? const [];
-    if (table.isEmpty) return const SizedBox.expand();
+    final cards = table.where((play) => play['card'] is Map).toList();
     return Center(
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        reverse: true,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            for (final play in table)
-              if (play['card'] is Map)
-                FittedBox(
-                  fit: BoxFit.scaleDown,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.center,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          switchInCurve: Curves.easeOutCubic,
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: ScaleTransition(scale: animation, child: child),
+          ),
+          child: cards.isEmpty
+              ? const SizedBox(key: ValueKey('empty-table'), height: 1)
+              : Container(
+                  key: ValueKey(
+                    cards.map((play) => play['card']['no']).join(','),
+                  ),
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0x32102024),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0x55f2d397)),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x55000000),
+                        blurRadius: 18,
+                        offset: Offset(0, 8),
+                      ),
+                    ],
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      DuelCardFace(card: play['card']),
-                      if (play['by'] is int)
-                        SizedBox(
-                          width: 76,
-                          child: Text(
-                            players[play['by']]['name'],
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                      const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.sparkles, color: _gold, size: 13),
+                          SizedBox(width: 5),
+                          Text(
+                            '出牌区',
+                            style: TextStyle(
+                              color: _gold,
                               fontSize: 11,
-                              color: Colors.white,
-                              backgroundColor: Colors.black54,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 6,
+                          children: [
+                            for (final play in cards)
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    DuelCardFace(
+                                      card: play['card'],
+                                      onTap: () => _showCardDetails(
+                                        play['card'],
+                                        owner:
+                                            play['by'] is int &&
+                                                play['by'] < players.length
+                                            ? players[play['by']]['name']
+                                                  ?.toString()
+                                            : null,
+                                      ),
+                                    ),
+                                    if (play['by'] is int)
+                                      SizedBox(
+                                        width: 76,
+                                        child: Text(
+                                          players[play['by']]['name'],
+                                          textAlign: TextAlign.center,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.white,
+                                            backgroundColor: Colors.black54,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
                 ),
-          ],
+        ),
+      ),
+    );
+  }
+
+  void _showCardDetails(Map card, {String? owner}) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xff102124),
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (owner != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '$owner 打出的牌',
+                    style: const TextStyle(
+                      color: Color(0xffd8e7dd),
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              DuelCardInfoPanel(card: card),
+            ],
+          ),
         ),
       ),
     );
