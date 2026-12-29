@@ -96,8 +96,25 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
   int? _lastSyncedIndex;
   bool? _lastSyncedDark;
   String? _lastSyncedBadges;
+  double? _nativeHeight;
+
+  void _updateHeight(MethodChannel channel, Object? height) {
+    if (!mounted ||
+        channel != _channel ||
+        height is! num ||
+        !height.isFinite ||
+        height <= 0 ||
+        height == _nativeHeight) {
+      return;
+    }
+    setState(() => _nativeHeight = height.toDouble());
+  }
 
   void _onOverlayDepthChanged() {
+    if (jinhuanRootRouteObserver.hasOverlay) {
+      _channel?.setMethodCallHandler(null);
+      _channel = null;
+    }
     if (mounted) setState(() {});
   }
 
@@ -154,7 +171,9 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
   void didUpdateWidget(covariant NativeIosLiquidTabBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (isNativeIosGlassSupported) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeIfChanged());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _syncNativeIfChanged(),
+      );
     }
   }
 
@@ -162,7 +181,9 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (isNativeIosGlassSupported) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeIfChanged());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _syncNativeIfChanged(),
+      );
     }
   }
 
@@ -177,28 +198,36 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final nativeHeight = _nativeHeight ?? 62 + bottomInset;
     if (isNativeIosGlassSupported && !jinhuanRootRouteObserver.hasOverlay) {
-      final bottomPad = MediaQuery.paddingOf(context).bottom;
       return SizedBox(
-        height: bottomPad > 0 ? 80 : 62,
+        height: nativeHeight,
         width: double.infinity,
         child: UiKitView(
           viewType: 'jinhuan/native_tab_bar',
           creationParams: _buildParams(context),
           creationParamsCodec: const StandardMessageCodec(),
-          onPlatformViewCreated: (int viewId) {
+          onPlatformViewCreated: (int viewId) async {
+            if (!mounted || jinhuanRootRouteObserver.hasOverlay) return;
             final channel = MethodChannel('jinhuan/native_tab_bar_$viewId');
             _channel = channel;
             _lastSyncedIndex = widget.selectedIndex;
             _lastSyncedDark = context.jinhuan.isDark;
             _lastSyncedBadges = _badgesSignature(widget.items);
             channel.setMethodCallHandler((call) async {
-              if (call.method == 'onTabSelected' && call.arguments is int) {
+              if (call.method == 'heightChanged') {
+                _updateHeight(channel, call.arguments);
+              } else if (call.method == 'onTabSelected' &&
+                  call.arguments is int) {
                 final idx = call.arguments as int;
                 _lastSyncedIndex = idx;
                 widget.onSelected(idx);
               }
             });
+            // The first UIKit layout may precede registration of our handler.
+            final height = await channel.invokeMethod<double>('getHeight');
+            _updateHeight(channel, height);
           },
         ),
       );
@@ -206,56 +235,119 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
 
     // Minimalist Apple-inspired floating glass fallback for Android / Web / macOS
     // (and iOS while a root overlay route is presented).
-    final p = context.jinhuan;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
     final bottomMargin = isNativeIosGlassSupported
-        ? (bottomInset > 0 ? 21.0 : 10.0)
+        ? (nativeHeight - 62).clamp(0.0, nativeHeight)
         : bottomInset + 10.0;
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 0, 20, bottomMargin),
-      child: LiquidGlassCapsule(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-        blurSigma: 28,
-        elevation: 1.0,
-        child: SizedBox(
-          height: 52,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final count = widget.items.length;
-              final tabWidth = constraints.maxWidth / count;
-              return Stack(
+      child: SizedBox(
+        height: isNativeIosGlassSupported ? nativeHeight - bottomMargin : 62,
+        child: _FallbackLiquidTabBar(
+          items: widget.items,
+          selectedIndex: widget.selectedIndex,
+          onSelected: widget.onSelected,
+        ),
+      ),
+    );
+  }
+}
+
+class _FallbackLiquidTabBar extends StatelessWidget {
+  const _FallbackLiquidTabBar({
+    required this.items,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final List<NativeLiquidTabItem> items;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = context.jinhuan.isDark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final radius = BorderRadius.circular(999);
+    final tint = dark ? const Color(0xff191a1d) : Colors.white;
+    final sheen = Colors.white.withValues(alpha: dark ? .24 : .86);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: dark ? .24 : .11),
+            blurRadius: 18,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              color: tint.withValues(
+                alpha: highContrast ? .95 : (dark ? .69 : .62),
+              ),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white.withValues(alpha: dark ? .1 : .24),
+                  Colors.transparent,
+                ],
+              ),
+              border: Border.all(color: sheen, width: .8),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(5),
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 280),
+                  AnimatedAlign(
+                    duration: reduceMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 280),
                     curve: Curves.easeOutCubic,
-                    left: widget.selectedIndex * tabWidth,
-                    top: 0,
-                    bottom: 0,
-                    width: tabWidth,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: p.isDark
-                            ? Colors.white.withValues(alpha: 0.14)
-                            : Colors.black.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(999),
+                    alignment: AlignmentDirectional(
+                      items.length == 1
+                          ? 0
+                          : 2 * selectedIndex / (items.length - 1) - 1,
+                      0,
+                    ),
+                    child: FractionallySizedBox(
+                      widthFactor: 1 / items.length,
+                      heightFactor: 1,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: radius,
+                          color: dark
+                              ? const Color(0x27FFFFFF)
+                              : const Color(0x12000000),
+                          border: Border.all(color: sheen, width: .5),
+                        ),
                       ),
                     ),
                   ),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (var i = 0; i < count; i++)
+                      for (var i = 0; i < items.length; i++)
                         Expanded(
                           child: _FallbackTabItem(
-                            item: widget.items[i],
-                            selected: i == widget.selectedIndex,
-                            onTap: () => widget.onSelected(i),
+                            item: items[i],
+                            selected: i == selectedIndex,
+                            onTap: () => onSelected(i),
                           ),
                         ),
                     ],
                   ),
                 ],
-              );
-            },
+              ),
+            ),
           ),
         ),
       ),
@@ -277,56 +369,65 @@ class _FallbackTabItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final color = selected ? p.primary : p.text2;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Icon(item.fallbackIcon, size: 21, color: color),
-              if (item.badgeCount > 0)
-                Positioned(
-                  right: -10,
-                  top: -5,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4.5,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFF3B30),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      item.badgeCount > 99 ? '99+' : '${item.badgeCount}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        height: 1.1,
+    final color = selected ? p.primary : p.text;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(item.fallbackIcon, size: 23, color: color),
+                if (item.badgeCount > 0)
+                  Positioned(
+                    right: -10,
+                    top: -5,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4.5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF3B30),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        item.badgeCount > 99 ? '99+' : '${item.badgeCount}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.1,
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            item.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: color,
-              height: 1.1,
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 2),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: color,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

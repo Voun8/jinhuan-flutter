@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 const _names = {
   'sha': '杀',
@@ -102,45 +103,96 @@ String duelCardLabel(dynamic card) {
   return '$suit$rank $name'.trim();
 }
 
-class DuelPlayerTile extends StatelessWidget {
-  const DuelPlayerTile({
+class DuelCardFace extends StatelessWidget {
+  const DuelCardFace({
     super.key,
-    required this.player,
-    required this.mine,
-    required this.active,
+    required this.card,
+    this.selected = false,
+    this.onTap,
   });
-  final Map<String, dynamic> player;
-  final bool mine;
-  final bool active;
+  final Map card;
+  final bool selected;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final hand = player['hand'];
-    final count = hand is List ? hand.length : hand ?? 0;
-    final details = [
-      if (player['role'] != null) player['role'],
-      if (player['identity'] != null) player['identity'],
-      if (player['dead'] == true)
-        '阵亡'
-      else if (player['maxHp'] != null)
-        '体力 ${player['hp'] ?? 0}/${player['maxHp']}',
-      '手牌 $count',
-      if (player['auto'] == true) '托管',
-      if (player['linked'] == true) '连环',
-      if (player['facedown'] == true) '翻面',
-      for (final slot in _slots)
-        if (player[slot] != null) duelCardLabel(player[slot]),
-      for (final card in player['judge'] ?? const [])
-        '判定 ${duelCardLabel(card)}',
-    ];
-    return ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      selected: active,
-      title: Text(
-        '${player['name']}${mine ? '（我）' : ''}${active ? ' · 行动中' : ''}',
+    final red = card['suit'] == 'heart' || card['suit'] == 'diamond';
+    final label = duelCardLabel(card);
+    final name = (_names[card['name']] ?? card['name'] ?? card['info'] ?? '暗牌')
+        .toString();
+    final mark = label.endsWith(name)
+        ? label.substring(0, label.length - name.length).trim()
+        : '';
+    final ink = red ? const Color(0xffae3428) : const Color(0xff232825);
+    return Semantics(
+      label: label,
+      button: onTap != null,
+      selected: selected,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          transform: Matrix4.translationValues(0, selected ? -16 : 0, 0),
+          width: 60,
+          height: 86,
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: const Color(0xfff7efd9),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: selected
+                  ? const Color(0xffffce54)
+                  : const Color(0xffae9363),
+              width: selected ? 2.5 : 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: selected ? const Color(0x99ffba2a) : Colors.black45,
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                mark,
+                style: TextStyle(
+                  color: ink,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                  height: 1,
+                ),
+              ),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    name.characters.join('\n'),
+                    style: TextStyle(
+                      fontSize: 22,
+                      color: ink,
+                      fontWeight: FontWeight.w900,
+                      height: 1.05,
+                    ),
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Icon(
+                  red ? Icons.local_fire_department : Icons.shield_outlined,
+                  size: 13,
+                  color: ink,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-      subtitle: Text(details.join(' · ')),
     );
   }
 }
@@ -152,6 +204,8 @@ class DuelTurn extends StatefulWidget {
     required this.players,
     required this.pending,
     required this.onMove,
+    required this.onTargeting,
+    required this.target,
     required this.remaining,
   });
   final Map<String, dynamic> player;
@@ -159,6 +213,8 @@ class DuelTurn extends StatefulWidget {
   final Map<String, dynamic>? pending;
   final int? remaining;
   final ValueChanged<Map<String, dynamic>> onMove;
+  final void Function(bool, int?) onTargeting;
+  final int? target;
 
   @override
   State<DuelTurn> createState() => _DuelTurnState();
@@ -166,7 +222,7 @@ class DuelTurn extends StatefulWidget {
 
 class _DuelTurnState extends State<DuelTurn> {
   final _selected = <int>[];
-  int? _target;
+  int? get _target => widget.target;
   int? _top;
   Map? _card;
   String? _use;
@@ -236,7 +292,7 @@ class _DuelTurnState extends State<DuelTurn> {
             ),
         ],
         if (kind != 'hero' && kind != 'cards') ..._hand(kind == 'play'),
-        if (prompt?['skip'] is String)
+        if (kind != 'play' && prompt?['skip'] is String)
           OutlinedButton(
             onPressed: () => _move({'skip': true}),
             child: Text(prompt!['skip']),
@@ -341,6 +397,78 @@ class _DuelTurnState extends State<DuelTurn> {
     final card = _card;
     final needTarget = _targeted.contains(_use);
     return [
+      if (playing)
+        Row(
+          children: [
+            if (card != null)
+              Expanded(
+                child: FilledButton(
+                  onPressed: needTarget && _target == null
+                      ? null
+                      : () => _move({
+                          'card': card['no'],
+                          'name': _use,
+                          if (needTarget) 'target': _target,
+                        }),
+                  child: Text(needTarget && _target == null ? '点选上方目标' : '出牌'),
+                ),
+              ),
+            if (widget.pending?['skip'] is String)
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _move({'skip': true}),
+                  child: Text(widget.pending!['skip']),
+                ),
+              ),
+          ],
+        ),
+      if (cards.isNotEmpty)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(top: 18, bottom: 4),
+          child: Row(
+            spacing: 6,
+            children: [
+              for (final item in cards)
+                DuelCardFace(
+                  card: item,
+                  selected: card != null && card['no'] == item['no'],
+                  onTap: !playing
+                      ? null
+                      : () {
+                          final on = card == null || card['no'] != item['no'];
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _card = on ? item : null;
+                            _use = on ? item['name'] : null;
+                          });
+                          widget.onTargeting(_targeted.contains(_use), null);
+                        },
+                ),
+            ],
+          ),
+        ),
+      if (playing && card != null) ...[
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final way in _forms(skills, card))
+              ChoiceChip(
+                label: Text('用作${_names[way] ?? way}'),
+                selected: _use == way,
+                onSelected: (_) {
+                  setState(() => _use = way);
+                  widget.onTargeting(_targeted.contains(way), null);
+                },
+              ),
+            if (_use == 'tiesuo')
+              TextButton(
+                onPressed: () => _move({'card': card['no'], 'recast': true}),
+                child: const Text('重铸'),
+              ),
+          ],
+        ),
+      ],
       if (skills.isNotEmpty) Text(skills.join(' · ')),
       if (playing)
         Wrap(
@@ -354,64 +482,6 @@ class _DuelTurnState extends State<DuelTurn> {
                 ),
           ],
         ),
-      Wrap(
-        spacing: 6,
-        children: [
-          for (final item in cards)
-            ChoiceChip(
-              label: Text(duelCardLabel(item)),
-              selected: card != null && card['no'] == item['no'],
-              onSelected: !playing
-                  ? null
-                  : (on) => setState(() {
-                      _card = on ? item : null;
-                      _use = on ? item['name'] : null;
-                      _target = null;
-                    }),
-            ),
-        ],
-      ),
-      if (playing && card != null) ...[
-        Wrap(
-          spacing: 6,
-          children: [
-            for (final way in _forms(skills, card))
-              ChoiceChip(
-                label: Text('用作${_names[way] ?? way}'),
-                selected: _use == way,
-                onSelected: (_) => setState(() => _use = way),
-              ),
-            if (_use == 'tiesuo')
-              TextButton(
-                onPressed: () => _move({'card': card['no'], 'recast': true}),
-                child: const Text('重铸'),
-              ),
-          ],
-        ),
-        if (needTarget)
-          Wrap(
-            spacing: 6,
-            children: [
-              for (final (index, target) in widget.players.indexed)
-                if (target['dead'] != true)
-                  ChoiceChip(
-                    label: Text(target['name']),
-                    selected: _target == index,
-                    onSelected: (_) => setState(() => _target = index),
-                  ),
-            ],
-          ),
-        FilledButton(
-          onPressed: needTarget && _target == null
-              ? null
-              : () => _move({
-                  'card': card['no'],
-                  'name': _use,
-                  if (needTarget) 'target': _target,
-                }),
-          child: Text(needTarget && _target == null ? '选择目标' : '出牌'),
-        ),
-      ],
     ];
   }
 

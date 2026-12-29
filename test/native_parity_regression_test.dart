@@ -88,6 +88,23 @@ void main() {
       ]);
     });
 
+    test('视频候选地址保留相对路径、无扩展名接口与备用地址的顺序', () {
+      final api = JinhuanApiClient(
+        baseUrl: 'https://52dmeme.com',
+        sessionCookie: 'demo',
+      );
+      final candidates = buildJinhuanVideoCandidates([
+        '/api/chat/media/first',
+        '/img/c/2026/12/first.mp4',
+        '/api/chat/media/first',
+      ], api);
+
+      expect(candidates, [
+        'https://52dmeme.com/api/chat/media/first',
+        'https://52dmeme.com/img/c/2026/12/first.mp4',
+      ]);
+    });
+
     test('仅已知动图跳过下采样，普通静态 .webp 正常参与 ResizeImage 宽度对齐', () {
       expect(isKnownAnimatedImageUrl('https://52dmeme.com/a.gif'), isTrue);
       expect(isKnownAnimatedImageUrl('https://52dmeme.com/a.apng'), isTrue);

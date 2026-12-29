@@ -388,21 +388,22 @@ private final class NativeLiquidGlassTabBarFactory: NSObject, FlutterPlatformVie
 }
 
 private final class JinhuanNativeTabBar: UITabBar {
-  override var safeAreaInsets: UIEdgeInsets {
-    var insets = super.safeAreaInsets
-    if #available(iOS 26.0, *), insets.bottom > 0 {
-      // Standalone UITabBar (outside UITabBarController) adds its own ~11pt floating
-      // capsule margin on top of safeAreaInsets.bottom (34pt -> 45pt). Capping to 10pt
-      // places the Liquid Glass capsule at 21pt from screen bottom, matching native iOS 26.
-      insets.bottom = min(insets.bottom, 10)
-    }
-    return insets
+  var onHeightChanged: ((CGFloat) -> Void)?
+  private var lastHeight: CGFloat = 0
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard window != nil, bounds.width > 0 else { return }
+    let height = ceil(sizeThatFits(bounds.size).height)
+    guard height > 0, height != lastHeight else { return }
+    lastHeight = height
+    onHeightChanged?(height)
   }
 }
 
 private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, UITabBarDelegate {
   private let container: UIView
-  private let tabBar: UITabBar
+  private let tabBar: JinhuanNativeTabBar
   private let channel: FlutterMethodChannel
 
   init(
@@ -423,12 +424,16 @@ private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, 
     super.init()
 
     self.tabBar.delegate = self
+    self.tabBar.onHeightChanged = { [weak self] height in
+      self?.channel.invokeMethod("heightChanged", arguments: Double(height))
+    }
     self.tabBar.translatesAutoresizingMaskIntoConstraints = false
     self.container.addSubview(self.tabBar)
 
     NSLayoutConstraint.activate([
       self.tabBar.leadingAnchor.constraint(equalTo: self.container.leadingAnchor),
       self.tabBar.trailingAnchor.constraint(equalTo: self.container.trailingAnchor),
+      self.tabBar.topAnchor.constraint(equalTo: self.container.topAnchor),
       self.tabBar.bottomAnchor.constraint(equalTo: self.container.bottomAnchor),
     ])
 
@@ -439,7 +444,10 @@ private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, 
         result(nil)
         return
       }
-      if call.method == "update", let updateArgs = call.arguments as? [String: Any] {
+      if call.method == "getHeight" {
+        self.container.layoutIfNeeded()
+        result(Double(ceil(self.tabBar.sizeThatFits(self.container.bounds.size).height)))
+      } else if call.method == "update", let updateArgs = call.arguments as? [String: Any] {
         self.applyConfig(updateArgs)
         result(nil)
       } else {

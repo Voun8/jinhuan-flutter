@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 
@@ -26,17 +27,23 @@ class ChatDailyRankCard extends StatelessWidget {
       child: Material(
         color: p.surface,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: p.line),
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: p.gold.withValues(alpha: .32)),
         ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
           children: [
             Positioned.fill(
-              right: null,
-              child: ColoredBox(
-                color: p.primary,
-                child: const SizedBox(width: 3),
+              bottom: null,
+              child: Container(
+                height: 88,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [p.goldSoft, p.surface],
+                  ),
+                ),
               ),
             ),
             Padding(
@@ -46,12 +53,20 @@ class ChatDailyRankCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      lines.first,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    Row(
+                      children: [
+                        Icon(LucideIcons.trophy, size: 20, color: p.gold),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            lines.first,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     Padding(
                       padding: const EdgeInsets.only(top: 2, bottom: 10),
@@ -108,7 +123,47 @@ class _RankRows extends StatelessWidget {
                       ),
                     ),
                   ),
-                  Expanded(child: Text(row.substring(separator + 1).trim())),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final entry
+                            in row
+                                .substring(separator + 1)
+                                .trim()
+                                .split(RegExp(r' · (?=[①②③])')))
+                          Text.rich(
+                            TextSpan(
+                              children: [
+                                if (entry.isNotEmpty &&
+                                    '①②③'.contains(entry[0])) ...[
+                                  TextSpan(
+                                    text: entry[0],
+                                    style: TextStyle(
+                                      color: switch (entry[0]) {
+                                        '①' => p.gold,
+                                        '②' => p.info,
+                                        _ => p.warn,
+                                      },
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  TextSpan(
+                                    text: entry.substring(1),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ] else
+                                  TextSpan(text: entry),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             )

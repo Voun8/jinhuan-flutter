@@ -218,7 +218,55 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
               : item.url ?? item.thumbnail);
     final resolved = resolveJinhuanMediaUrl(raw, baseUrl: api.serverOrigin);
     if (resolved == null) return;
-    await launchUrl(Uri.parse(resolved), mode: LaunchMode.externalApplication);
+    try {
+      if (await launchUrl(
+        Uri.parse(resolved),
+        mode: LaunchMode.externalApplication,
+      )) {
+        return;
+      }
+    } on Exception catch (error) {
+      debugPrint('浏览器打开失败：$error');
+    }
+    if (mounted) JinhuanToast.show(context, '无法打开浏览器');
+  }
+
+  Future<void> _showMediaActions([VoidCallback? changeSpeed]) async {
+    final index = _index;
+    final action = await showModalBottomSheet<VoidCallback>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (changeSpeed != null)
+                ListTile(
+                  leading: const Icon(Icons.speed),
+                  title: const Text('播放倍速'),
+                  onTap: () => Navigator.pop(sheet, changeSpeed),
+                ),
+              if (!kIsWeb)
+                ListTile(
+                  leading: const Icon(CupertinoIcons.arrow_down_to_line),
+                  title: Text(_saving ? '保存中…' : '保存'),
+                  enabled: !_saving,
+                  onTap: () =>
+                      Navigator.pop<VoidCallback>(sheet, _saveCurrentMedia),
+                ),
+              ListTile(
+                leading: const Icon(CupertinoIcons.compass),
+                title: const Text('在浏览器打开'),
+                onTap: () => Navigator.pop<VoidCallback>(sheet, _openInBrowser),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted && index == _index) action?.call();
   }
 
   String _viewerTitle(MemeMediaItem item) {
@@ -233,7 +281,10 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
     final item = _images[_index];
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final playingLive = item.isLivePhoto && _livePlayingIndices.contains(_index);
+    final playingLive =
+        item.isLivePhoto && _livePlayingIndices.contains(_index);
+    final showOriginalAction =
+        !item.isVideo && !playingLive && _canShowOriginal(_index);
 
     return PopScope(
       canPop: _allowSystemPop,
@@ -311,6 +362,7 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
                       blurred: blurred,
                       heroTag: useHero ? tag : null,
                       isLivePhotoMode: media.isLivePhoto,
+                      onLongPress: _showMediaActions,
                       onRevealBlur: () =>
                           setState(() => _revealedIndices.add(i)),
                       onTapChrome: () =>
@@ -327,10 +379,9 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
                     blurred: blurred,
                     heroTag: useHero ? tag : null,
                     thumbDecodeWidth: widget.thumbDecodeWidth,
-                    onRevealBlur: () =>
-                        setState(() => _revealedIndices.add(i)),
+                    onRevealBlur: () => setState(() => _revealedIndices.add(i)),
                     onSingleTap: _popWithHeroCheck,
-                    onLongPress: _saveCurrentMedia,
+                    onLongPress: _showMediaActions,
                     onPlayLivePhoto: media.isLivePhoto
                         ? () => setState(() => _livePlayingIndices.add(i))
                         : null,
@@ -375,73 +426,58 @@ class _JinhuanMediaViewerState extends ConsumerState<_JinhuanMediaViewer> {
                 ),
               ),
               // 底部毛玻璃工具栏
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: bottomPad + 18,
-                child: IgnorePointer(
-                  ignoring: !_showChrome,
-                  child: AnimatedOpacity(
-                    opacity: _showChrome ? 1 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: Center(
-                      child: _GlassPill(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (item.isLivePhoto) ...[
-                              _ToolbarAction(
-                                icon: playingLive
-                                    ? CupertinoIcons.photo
-                                    : CupertinoIcons.play_circle,
-                                label: playingLive ? '看静态图' : '播放实况',
-                                onTap: () => setState(() {
-                                  if (playingLive) {
-                                    _livePlayingIndices.remove(_index);
-                                  } else {
-                                    _livePlayingIndices.add(_index);
-                                  }
-                                }),
-                              ),
-                              _toolbarDivider(),
-                            ],
-                            if (!item.isVideo &&
-                                !playingLive &&
-                                _canShowOriginal(_index)) ...[
-                              _ToolbarAction(
-                                icon: CupertinoIcons
-                                    .arrow_up_left_arrow_down_right,
-                                label: _showOriginal ? '已看原图' : '看原图',
-                                onTap: () => setState(
-                                  () => _showOriginal = !_showOriginal,
+              if (item.isLivePhoto || showOriginalAction)
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: bottomPad + 18,
+                  child: IgnorePointer(
+                    ignoring: !_showChrome,
+                    child: AnimatedOpacity(
+                      opacity: _showChrome ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Center(
+                        child: _GlassPill(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (item.isLivePhoto) ...[
+                                _ToolbarAction(
+                                  icon: playingLive
+                                      ? CupertinoIcons.photo
+                                      : CupertinoIcons.play_circle,
+                                  label: playingLive ? '看静态图' : '播放实况',
+                                  onTap: () => setState(() {
+                                    if (playingLive) {
+                                      _livePlayingIndices.remove(_index);
+                                    } else {
+                                      _livePlayingIndices.add(_index);
+                                    }
+                                  }),
                                 ),
-                              ),
-                              _toolbarDivider(),
+                                if (showOriginalAction) _toolbarDivider(),
+                              ],
+                              if (showOriginalAction) ...[
+                                _ToolbarAction(
+                                  icon: CupertinoIcons
+                                      .arrow_up_left_arrow_down_right,
+                                  label: _showOriginal ? '已看原图' : '看原图',
+                                  onTap: () => setState(
+                                    () => _showOriginal = !_showOriginal,
+                                  ),
+                                ),
+                              ],
                             ],
-                            if (!kIsWeb) ...[
-                              _ToolbarAction(
-                                icon: CupertinoIcons.arrow_down_to_line,
-                                label: _saving ? '保存中…' : '保存',
-                                onTap: _saving ? null : _saveCurrentMedia,
-                              ),
-                              _toolbarDivider(),
-                            ],
-                            _ToolbarAction(
-                              icon: CupertinoIcons.compass,
-                              label: '浏览器打开',
-                              onTap: _openInBrowser,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ),

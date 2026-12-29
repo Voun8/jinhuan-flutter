@@ -70,6 +70,22 @@ List<String> buildJinhuanImageCandidates(
   return urls.toList();
 }
 
+/// 解析视频候选地址并保持服务端返回的优先顺序。
+///
+/// 视频地址可能是相对路径，也可能是没有文件扩展名的媒体接口地址，
+/// 因此这里不能像图片候选那样按扩展名过滤。
+List<String> buildJinhuanVideoCandidates(
+  List<String?> sources,
+  JinhuanApiClient api,
+) {
+  final urls = <String>{};
+  for (final source in sources) {
+    final url = resolveJinhuanMediaUrl(source, baseUrl: api.serverOrigin);
+    if (url != null) urls.add(url);
+  }
+  return urls.toList();
+}
+
 /// 统一计算气泡内联图与查看器占位缩略图的下采样宽度，确保命中同一份 `ImageCache` key。
 int? computeJinhuanDecodeWidth(double? logicalWidth, double devicePixelRatio) {
   if (kIsWeb || logicalWidth == null || logicalWidth <= 0) return null;

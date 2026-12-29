@@ -755,7 +755,7 @@ class _JinhuanViewerPhotoPageState extends ConsumerState<JinhuanViewerPhotoPage>
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: _handleTapUp,
-      onLongPress: widget.onLongPress,
+      onLongPress: widget.blurred ? null : widget.onLongPress,
       child: img,
     );
   }
@@ -776,6 +776,7 @@ class JinhuanViewerVideoPage extends ConsumerStatefulWidget {
     required this.blurred,
     required this.onRevealBlur,
     required this.onTapChrome,
+    this.onLongPress,
     this.heroTag,
     this.isLivePhotoMode = false,
     this.onExitLivePhoto,
@@ -788,6 +789,7 @@ class JinhuanViewerVideoPage extends ConsumerStatefulWidget {
   final bool isLivePhotoMode;
   final VoidCallback onRevealBlur;
   final VoidCallback onTapChrome;
+  final void Function(VoidCallback? changeSpeed)? onLongPress;
   final VoidCallback? onExitLivePhoto;
 
   @override
@@ -800,122 +802,104 @@ class _JinhuanViewerVideoPageState
   VideoPlayerController? _controller;
   String? _error;
   bool _muted = false;
-  bool _initializing = false;
+  VideoPlayerController? _pending;
   int _initGeneration = 0;
+
+  bool get _visible => widget.active && !widget.blurred;
 
   @override
   void initState() {
     super.initState();
     _muted = widget.isLivePhotoMode;
-    if (!widget.blurred) {
-      unawaited(_initController());
-    }
+    if (_visible) unawaited(_initController());
   }
 
   @override
   void didUpdateWidget(covariant JinhuanViewerVideoPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final urlChanged = oldWidget.media.videoUrl != widget.media.videoUrl;
-    final revealedJustNow = oldWidget.blurred && !widget.blurred;
-    if (urlChanged) {
-      unawaited(_disposeController());
-      if (!widget.blurred) {
+    final changed =
+        oldWidget.media.videoUrl != widget.media.videoUrl ||
+        oldWidget.media.original != widget.media.original ||
+        oldWidget.media.url != widget.media.url ||
+        oldWidget.isLivePhotoMode != widget.isLivePhotoMode;
+    if (changed || widget.blurred) {
+      _cancelInitialization();
+      _controller?.dispose();
+      _controller = null;
+      _muted = widget.isLivePhotoMode;
+      _error = null;
+    }
+    if (!_visible) {
+      _cancelInitialization();
+      if (_controller?.value.isPlaying ?? false) _controller?.pause();
+    } else if (changed || !oldWidget.active || oldWidget.blurred) {
+      if (_controller == null) {
+        _error = null;
         unawaited(_initController());
+      } else {
+        _controller!.play();
       }
-      return;
-    }
-    if (revealedJustNow) {
-      unawaited(_initController());
-      return;
-    }
-    if (!widget.active && (_controller?.value.isPlaying ?? false)) {
-      _controller?.pause();
-    } else if (widget.active &&
-        !widget.blurred &&
-        _controller != null &&
-        _controller!.value.isInitialized &&
-        !_controller!.value.isPlaying &&
-        !oldWidget.active) {
-      _controller?.play();
     }
   }
 
-  Future<void> _disposeController() async {
+  void _cancelInitialization() {
     _initGeneration++;
-    _initializing = false;
-    final old = _controller;
-    _controller = null;
-    if (old != null) {
-      await old.dispose();
-    }
+    _pending?.dispose();
+    _pending = null;
   }
 
   Future<void> _initController() async {
-    if (_initializing || widget.blurred) return;
-    _initializing = true;
     final gen = ++_initGeneration;
-
-    final previous = _controller;
-    _controller = null;
-    if (previous != null) {
-      await previous.dispose();
-    }
-
+    bool current() => mounted && gen == _initGeneration && _visible;
     final api = ref.read(jinhuanApiClientProvider);
-    final resolved = resolveJinhuanMediaUrl(
+    final candidates = buildJinhuanVideoCandidates([
       widget.media.videoUrl,
-      baseUrl: api.serverOrigin,
-    );
-    if (resolved == null) {
-      _initializing = false;
-      if (mounted && gen == _initGeneration) {
-        setState(() => _error = '无效的视频地址');
+      if (isJinhuanVideoUrl(widget.media.url)) widget.media.url,
+      if (isJinhuanVideoUrl(widget.media.original)) widget.media.original,
+    ], api);
+    for (final resolved in candidates) {
+      final uri = Uri.parse(resolved);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (!current()) return;
+        final ctrl = VideoPlayerController.networkUrl(
+          uri,
+          httpHeaders:
+              buildJinhuanMediaHeaders(uri, api, isVideo: true) ?? const {},
+        );
+        _pending = ctrl;
+        try {
+          await ctrl.initialize().timeout(const Duration(seconds: 12));
+          if (!current()) return;
+          await ctrl.setLooping(true);
+          if (!current()) return;
+          await ctrl.setVolume(_muted ? 0 : 1);
+          if (!current()) return;
+          await ctrl.play();
+          if (!current()) return;
+          _pending = null;
+          setState(() => _controller = ctrl);
+          return;
+        } on Exception catch (error) {
+          if (!current()) return;
+          debugPrint('视频初始化失败 ($error)');
+          _pending = null;
+          // Native creation can fail before the plugin completes its disposal gate.
+          unawaited(ctrl.dispose());
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 240));
+          }
+        }
       }
-      return;
     }
-
-    final uri = Uri.parse(resolved);
-    final headers =
-        buildJinhuanMediaHeaders(uri, api, isVideo: true) ??
-        const <String, String>{};
-    final ctrl = VideoPlayerController.networkUrl(uri, httpHeaders: headers);
-    try {
-      await ctrl.initialize();
-      if (!mounted || gen != _initGeneration) {
-        await ctrl.dispose();
-        return;
-      }
-      await ctrl.setLooping(true);
-      await ctrl.setVolume(_muted ? 0 : 1);
-      if (widget.active && !widget.blurred) {
-        await ctrl.play();
-      }
-      if (!mounted || gen != _initGeneration) {
-        await ctrl.dispose();
-        return;
-      }
-      setState(() {
-        _error = null;
-        _controller = ctrl;
-      });
-    } on Exception catch (error) {
-      debugPrint('视频初始化失败 ($resolved): $error');
-      await ctrl.dispose();
-      if (mounted && gen == _initGeneration) {
-        setState(() => _error = '视频加载失败');
-      }
-    } finally {
-      if (gen == _initGeneration) {
-        _initializing = false;
-      }
+    if (current()) {
+      setState(() => _error = candidates.isEmpty ? '无效的视频地址' : '视频加载失败');
     }
   }
 
   @override
   void dispose() {
-    _initGeneration++;
+    _cancelInitialization();
     _controller?.dispose();
-    _controller = null;
     super.dispose();
   }
 
@@ -936,6 +920,51 @@ class _JinhuanViewerVideoPageState
       gaplessPlayback: true,
       errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black),
     );
+  }
+
+  String _speedLabel(double speed) =>
+      '${speed.toString().replaceFirst(RegExp(r'\.0$'), '')}×';
+
+  Future<void> _selectSpeed() async {
+    final ctrl = _controller;
+    if (!_visible || ctrl == null || widget.isLivePhotoMode) return;
+    final speed = await showModalBottomSheet<double>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final rate in const <double>[.5, .75, 1, 1.25, 1.5, 2])
+                ListTile(
+                  title: Text(_speedLabel(rate)),
+                  selected: ctrl.value.playbackSpeed == rate,
+                  trailing: ctrl.value.playbackSpeed == rate
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () => Navigator.pop(sheet, rate),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || !_visible || ctrl != _controller || speed == null) return;
+    final previous = ctrl.value.playbackSpeed;
+    try {
+      await ctrl.setPlaybackSpeed(speed);
+    } on Exception {
+      if (!mounted || ctrl != _controller) return;
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('当前视频不支持此倍速')));
+      try {
+        await ctrl.setPlaybackSpeed(previous);
+      } on Exception catch (error) {
+        debugPrint('恢复播放速度失败：$error');
+      }
+    }
   }
 
   void _seekByFraction(VideoPlayerController ctrl, double dx, double width) {
@@ -985,12 +1014,11 @@ class _JinhuanViewerVideoPageState
                   Text(_error!, style: const TextStyle(color: Colors.white70)),
                   const SizedBox(height: 8),
                   TextButton(
-                    onPressed: _initializing
-                        ? null
-                        : () {
-                            setState(() => _error = null);
-                            unawaited(_initController());
-                          },
+                    onPressed: () {
+                      if (!_visible || _error == null) return;
+                      setState(() => _error = null);
+                      unawaited(_initController());
+                    },
                     child: const Text(
                       '重试',
                       style: TextStyle(color: Colors.white),
@@ -1152,6 +1180,19 @@ class _JinhuanViewerVideoPageState
                           ctrl.setVolume(_muted ? 0 : 1);
                         },
                       ),
+                      if (!widget.isLivePhotoMode)
+                        TextButton(
+                          onPressed: _selectSpeed,
+                          onLongPress: _selectSpeed,
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                          ),
+                          child: Text(
+                            value.playbackSpeed == 1
+                                ? '倍速'
+                                : _speedLabel(value.playbackSpeed),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -1166,7 +1207,15 @@ class _JinhuanViewerVideoPageState
       heroBuilderForSlidingPage: widget.heroTag == null
           ? null
           : (Widget result) => Hero(tag: widget.heroTag!, child: result),
-      child: content,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: widget.blurred || widget.onLongPress == null
+            ? null
+            : () => widget.onLongPress!(
+                widget.isLivePhotoMode || ctrl == null ? null : _selectSpeed,
+              ),
+        child: content,
+      ),
     );
   }
 }

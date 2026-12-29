@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -279,6 +280,92 @@ class _ChatMediaApi extends _ChatApi {
     ],
     lastRead: 102,
   );
+}
+
+class _DuelApi extends _ChatMediaApi {
+  bool spectator = false;
+  static const id = '0123456789abcdef0123456789abcdef';
+  final commands = <Map<String, dynamic>>[];
+
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async => ChatMessagesPage(
+    items: [
+      _message(101).copyWith(
+        systemKind: 'duel_open',
+        systemRef: '$id:1234',
+        body: '群友邀请你来玩三人斗D主',
+      ),
+    ],
+    lastRead: 101,
+  );
+
+  @override
+  Future<void> sendDuelCommand(
+    int groupId,
+    String tableId,
+    Map<String, dynamic> body,
+  ) async {
+    expect(tableId, id);
+    commands.add(body);
+    if (spectator) {
+      throw const JinhuanApiException(message: '已经开打了', statusCode: 409);
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> watchDuel(
+    int groupId, {
+    String? tableId,
+    required int revision,
+    required CancelToken cancelToken,
+    String? epoch,
+    int? after,
+  }) async {
+    if (revision > 0) return Completer<Map<String, dynamic>>().future;
+    final players = [
+      for (final name in ['我', '小鱼', '山风'])
+        {
+          'name': name,
+          'role': '武将',
+          'hp': 3,
+          'maxHp': 4,
+          'identity': name == '我' ? '地主' : '农民',
+          'hand': name == '我'
+              ? [
+                  {'name': 'sha', 'suit': 'heart', 'rank': 2, 'no': 7},
+                ]
+              : 3,
+        },
+    ];
+    return {
+      'rev': 1,
+      'state': 'playing',
+      'seat': spectator ? -1 : 0,
+      'seats': players,
+      'game': {
+        'players': players,
+        'turn': 1,
+        'round': 1,
+        'phase': 'play',
+        'pending': spectator
+            ? null
+            : {'kind': 'play', 'id': 43, 'label': '轮到你了', 'skip': '结束回合'},
+        'table': [
+          {
+            'by': 1,
+            'card': {'name': 'shan', 'rank': 9, 'suit': 'club'},
+          },
+        ],
+      },
+    };
+  }
 }
 
 class _GroupSettingsApi extends _ChatMediaApi {
@@ -1128,10 +1215,75 @@ void main() {
     },
   );
 
+  testWidgets(
+    'duel invitation seats the player and submits the selected card and target',
+    (tester) async {
+      final api = _DuelApi();
+      final container = await _pumpRoom(tester, api);
+      await tester.tap(find.text('加入牌局'));
+      await tester.pumpAndSettle();
+      expect(api.commands.single, {'do': 'sit'});
+      expect(find.text('轮到你了'), findsOneWidget);
+      expect(find.text('闪'), findsOneWidget);
+      await tester.tap(find.text('杀'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('小鱼').first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('出牌'));
+      await tester.tap(find.text('出牌'));
+      await tester.pumpAndSettle();
+      expect(api.commands.last, {
+        'do': 'act',
+        'move': {'id': 43, 'card': 7, 'name': 'sha', 'target': 1},
+      });
+      await tester.binding.setSurfaceSize(const Size(830, 710));
+      await tester.pumpAndSettle();
+      expect(find.text('聊天和记录'), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(740, 340));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets('an in-progress invitation falls back to spectating', (
+    tester,
+  ) async {
+    final api = _DuelApi()..spectator = true;
+    final container = await _pumpRoom(tester, api);
+    await tester.tap(find.text('加入牌局'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 1 轮 · 旁观'), findsOneWidget);
+    expect(find.text('小鱼 的回合'), findsOneWidget);
+    expect(find.text('杀'), findsNothing);
+    expect(find.text('结束回合'), findsNothing);
+    await tester.tap(find.text('聊天'));
+    await tester.pumpAndSettle();
+    expect(find.text('聊天和记录'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+  });
+
   testWidgets('shows photos outside bubbles and swipes across messages', (
     tester,
   ) async {
     final container = await _pumpRoom(tester, _ChatMediaApi());
+    for (final name in ['first', 'second']) {
+      final key = ExtendedImage.network(
+        'https://52dmeme.com/img/$name.png',
+        cache: false,
+      ).image;
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(Colors.blue, ui.BlendMode.src);
+      final image = recorder.endRecording().toImageSync(120, 90);
+      imageCache.putIfAbsent(
+        key,
+        () =>
+            OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image))),
+      );
+      addTearDown(() => imageCache.evict(key));
+    }
     final first = find.byKey(
       const ValueKey<(int, int, String?, String?)>((
         101,
@@ -1156,18 +1308,59 @@ void main() {
       findsNothing,
     );
 
+    final composer = find.byType(TextField);
+    await tester.enterText(composer, '保留的草稿');
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    expect(find.byType(ExtendedImageGesture), findsWidgets);
+    expect(find.text('保存'), findsNothing);
+    expect(find.text('在浏览器打开'), findsNothing);
+    expect(find.text('倍速'), findsNothing);
+    await tester.longPress(find.byType(ExtendedImageGesturePageView));
+    await tester.pumpAndSettle();
+    expect(find.text('保存'), findsOneWidget);
+    expect(find.text('在浏览器打开'), findsOneWidget);
+    expect(find.text('播放倍速'), findsNothing);
+    await tester.tapAt(const Offset(10, 100));
+    await tester.pumpAndSettle();
+    await tester.timedDrag(
+      find.byType(ExtendedImageGesturePageView),
+      const Offset(0, 350),
+      const Duration(milliseconds: 350),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ExtendedImageGesturePageView), findsNothing);
+    expect(tester.widget<TextField>(composer).focusNode!.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.text('保留的草稿'), findsOneWidget);
+    await tester.tap(composer);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
     await tester.tap(first);
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(-300, 0));
+    await tester.drag(
+      find.byType(ExtendedImageGesturePageView),
+      const Offset(-300, 0),
+    );
     await tester.pumpAndSettle();
     expect(find.text('2 / 2'), findsOneWidget);
-    await tester.drag(find.byType(ExtendedImageGesturePageView), const Offset(300, 0));
+    await tester.drag(
+      find.byType(ExtendedImageGesturePageView),
+      const Offset(300, 0),
+    );
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.tapAt(tester.getCenter(find.byType(ExtendedImageGesturePageView)));
+    await tester.tapAt(
+      tester.getCenter(find.byType(ExtendedImageGesturePageView)),
+    );
+    // Loaded photos defer a single tap until the double-tap window closes.
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pumpAndSettle();
     expect(first.hitTestable(), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
     container.dispose();
   });
@@ -1263,8 +1456,19 @@ void main() {
         expect(find.text(label), findsOneWidget);
       }
       expect(find.text('消息收藏'), findsNothing);
-      await tester.tapAt(const Offset(10, 10));
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('发送图片')).dy,
+        greaterThan(tester.getBottomLeft(find.byTooltip('更多功能')).dy),
+      );
+      await tester.tap(find.byTooltip('更多功能'));
       await tester.pumpAndSettle();
+      expect(find.text('发送图片'), findsNothing);
+      await tester.tap(find.byTooltip('更多功能'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('发红包'), findsNothing);
       expect(find.byTooltip('表情贴纸'), findsOneWidget);
       await tester.tap(find.byTooltip('群设置'));
       await tester.pumpAndSettle();

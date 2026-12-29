@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import 'duel_turn.dart';
+import 'duel_board.dart';
 
 class DuelScreen extends ConsumerStatefulWidget {
   const DuelScreen({super.key, required this.groupId, this.tableId});
@@ -40,12 +41,16 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
       },
       onResume: () {
         _paused = false;
-        _refresh();
+        if (!_sending) _refresh();
       },
     );
     final id = widget.tableId;
     _table = id != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ? id : null;
-    _refresh();
+    if (_table != null) {
+      unawaited(_send({'do': 'sit'}));
+    } else {
+      _refresh();
+    }
   }
 
   @override
@@ -134,14 +139,26 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
     setState(() => _sending = true);
     _poll?.cancel();
     try {
-      if (body['do'] == 'create') {
+      if (body['do'] == 'create' || body['do'] == 'practice') {
         final id = await _api.openChatDuelTable(widget.groupId);
+        if (!mounted) return;
+        if (body['do'] == 'practice') {
+          _table = id;
+          _frame = null;
+          await _api.sendDuelCommand(widget.groupId, id, {
+            'do': 'bot',
+            'seat': 'all',
+          });
+          if (!mounted) return;
+          await _api.sendDuelCommand(widget.groupId, id, {'do': 'start'});
+        }
         if (mounted) _open(id);
         return;
       }
       final id = join ?? _table!;
       await _api.sendDuelCommand(widget.groupId, id, body);
       if (!mounted) return;
+      if (body['do'] == 'call') JinhuanToast.show(context, '已发送群邀请');
       if (body['do'] == 'leave') {
         _open(null);
         return;
@@ -152,6 +169,11 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
       }
     } on JinhuanApiException catch (error) {
       if (!mounted) return;
+      if (body['do'] == 'sit' && error.statusCode == 404) {
+        _open(null);
+        JinhuanToast.show(context, '牌桌已解散');
+        return;
+      }
       JinhuanToast.show(context, error.message, type: JinhuanToastType.error);
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -166,22 +188,26 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
       Navigator.of(context).pop();
     });
     final frame = _frame;
+    final playing = frame?['game'] != null && frame?['broken'] == null;
     return PopScope(
       canPop: _table == null,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && !_sending) _open(null);
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(_table == null ? '斗D主 · 群牌桌' : '斗D主'),
-          actions: [
-            if (_table != null && (frame?['seat'] ?? -1) >= 0)
-              TextButton(
-                onPressed: _sending ? null : () => _send({'do': 'leave'}),
-                child: Text(frame?['state'] == 'playing' ? '托管离桌' : '离桌'),
+        backgroundColor: playing ? const Color(0xff101c1e) : null,
+        appBar: playing
+            ? null
+            : AppBar(
+                title: Text(_table == null ? '斗D主 · 群牌桌' : '斗D主'),
+                actions: [
+                  if (_table != null && (frame?['seat'] ?? -1) >= 0)
+                    TextButton(
+                      onPressed: _sending ? null : () => _send({'do': 'leave'}),
+                      child: Text(frame?['state'] == 'playing' ? '托管离桌' : '离桌'),
+                    ),
+                ],
               ),
-          ],
-        ),
         body: SafeArea(
           child: Column(
             children: [
@@ -196,11 +222,21 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
                 Expanded(
                   child: AbsorbPointer(
                     absorbing: _sending || _error != null,
-                    child: ListView(
-                      key: ValueKey((_table, frame['state'])),
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                      children: _table == null ? _lobby(frame) : _room(frame),
-                    ),
+                    child: playing
+                        ? DuelBoard(
+                            groupId: widget.groupId,
+                            frame: frame,
+                            log: _log,
+                            onCommand: (command) => _send(command),
+                            onBack: () => _open(null),
+                          )
+                        : ListView(
+                            key: ValueKey((_table, frame['state'])),
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                            children: _table == null
+                                ? _lobby(frame)
+                                : _room(frame),
+                          ),
                   ),
                 ),
             ],
@@ -214,7 +250,9 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
     final tables = (frame['tables'] as List)
         .where((t) => t['options']?['mode'] == 'landlord')
         .toList();
-    final seated = tables.any((t) => t['seat'] >= 0 && t['left'] != true);
+    final seated = (frame['tables'] as List).any(
+      (t) => t['seat'] >= 0 && t['left'] != true,
+    );
     return [
       Text('三人斗D主', style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 6),
@@ -223,6 +261,11 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
       FilledButton(
         onPressed: seated ? null : () => _send({'do': 'create'}),
         child: const Text('创建三人牌桌'),
+      ),
+      OutlinedButton.icon(
+        onPressed: seated ? null : () => _send({'do': 'practice'}),
+        icon: const Icon(Icons.smart_toy_outlined),
+        label: const Text('和电脑开局'),
       ),
       const SizedBox(height: 16),
       if (tables.isEmpty) const Center(child: Text('群里还没有斗D主牌桌')),
@@ -268,70 +311,6 @@ class _DuelScreenState extends ConsumerState<DuelScreen> {
     final mine = seat >= 0 ? seats[seat] : null;
     final host = seat >= 0 && frame['host'] == seat;
     if (frame['broken'] != null) return [Text(frame['broken'])];
-    if (frame['game'] != null) {
-      final game = frame['game'];
-      final players = game['players'] as List;
-      final player = seat >= 0 ? players[seat] : null;
-      final auto = player?['auto'] == true;
-      final ended = frame['state'] == 'ended';
-      final round = game['round'];
-      final heading = ended
-          ? (game['result']?['text'] ?? '已结束').toString()
-          : game['phase'] == 'hero'
-          ? '选择武将'
-          : '第 $round 回合';
-      return [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                heading,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-            ),
-            if (player != null && !ended)
-              TextButton(
-                onPressed: () => _send({'do': 'auto', 'on': !auto}),
-                child: Text(auto ? '取消托管' : '托管'),
-              ),
-            if (player != null && ended)
-              FilledButton(
-                onPressed: () => _send({'do': 'again'}),
-                child: const Text('再来一局'),
-              ),
-          ],
-        ),
-        for (final (i, p) in players.indexed)
-          DuelPlayerTile(
-            player: p,
-            mine: i == seat,
-            active: !ended && game['turn'] == i,
-          ),
-        if (_log.isNotEmpty)
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: Text(
-              _log.last,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            children: [
-              for (final line in _log.reversed)
-                Align(alignment: Alignment.centerLeft, child: Text(line)),
-            ],
-          ),
-        if (player != null && !ended)
-          DuelTurn(
-            key: ValueKey((frame['epoch'], game['pending']?['id'])),
-            player: player,
-            players: players,
-            pending: game['pending'],
-            remaining: frame['left'],
-            onMove: (move) => _send({'do': 'act', 'move': move}),
-          ),
-        if (player == null) const Text('正在旁观'),
-      ];
-    }
     return [
       for (final (i, s) in seats.indexed)
         ListTile(

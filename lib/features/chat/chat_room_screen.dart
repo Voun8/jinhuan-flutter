@@ -26,6 +26,7 @@ import '../../data/repositories/session_repository.dart';
 import '../gallery/meme_detail_screen.dart';
 import 'chat_away_digest.dart';
 import 'chat_daily_rank_card.dart';
+import 'chat_group_notice.dart';
 import 'chat_formatters.dart';
 import 'duel_screen.dart';
 import 'chat_group_settings_sheet.dart';
@@ -82,6 +83,8 @@ class ChatRoomScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatRoomScreen> createState() => _ChatRoomScreenState();
 }
 
+enum _ComposerPanel { stickers, actions }
+
 class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     with SingleTickerProviderStateMixin {
   final _inputController = TextEditingController();
@@ -99,7 +102,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
   final Set<int> _quickRepeatingIds = {};
 
   ChatMessage? _replyTarget;
-  bool _showStickerDrawer = false;
+  _ComposerPanel? _panel;
+  bool get _showStickerDrawer => _panel == _ComposerPanel.stickers;
   bool _uploadingImage = false;
   bool _groupExited = false;
   bool _noticeDismissed = false;
@@ -1043,7 +1047,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     final reply = _replyTarget;
     setState(() {
       _uploadingImage = true;
-      _showStickerDrawer = false;
+      _panel = null;
     });
     try {
       final bytes = await picked.readAsBytes();
@@ -1345,7 +1349,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                   Navigator.of(sheetCtx).pop();
                   setState(() {
                     _replyTarget = msg;
-                    _showStickerDrawer = false;
+                    _panel = null;
                   });
                   _inputFocusNode.requestFocus();
                 },
@@ -1526,6 +1530,79 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       case 'duel':
         _openDuel();
     }
+  }
+
+  void _togglePanel(_ComposerPanel panel) {
+    final closing = _panel == panel;
+    if (!closing) _inputFocusNode.unfocus();
+    setState(() => _panel = closing ? null : panel);
+    if (closing && panel == _ComposerPanel.stickers) {
+      _inputFocusNode.requestFocus();
+    }
+  }
+
+  Widget _composerActions(ChatGroup group, int packetCount) {
+    final p = context.jinhuan;
+    final actions = [
+      ('image', '发送图片', LucideIcons.image),
+      if (group.abyss == null) ...[
+        ('packet', '发红包', LucideIcons.gift),
+        ('bag', '群红包袋', LucideIcons.wallet),
+        ('duel', '斗D主', LucideIcons.gamepad2),
+      ],
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 22),
+      child: Row(
+        children: [
+          for (final (action, label, icon) in actions)
+            Expanded(
+              child: CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  setState(() => _panel = null);
+                  _composerAction(action, group);
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Badge.count(
+                      count: packetCount,
+                      isLabelVisible: action == 'bag' && packetCount > 0,
+                      child: Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: p.surface,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(
+                          icon,
+                          size: 26,
+                          color: action == 'packet'
+                              ? CupertinoColors.systemRed.resolveFrom(context)
+                              : p.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: p.text),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (actions.length < 4) Spacer(flex: 4 - actions.length),
+        ],
+      ),
+    );
   }
 
   Future<void> _updateInteraction(
@@ -2013,8 +2090,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                     child: GestureDetector(
                       onTap: () {
                         FocusScope.of(context).unfocus();
-                        if (_showStickerDrawer) {
-                          setState(() => _showStickerDrawer = false);
+                        if (_panel != null) {
+                          setState(() => _panel = null);
                         }
                       },
                       child: _transitionTimeline(
@@ -2160,7 +2237,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       ),
     );
     return PopScope<void>(
+      canPop: _panel == null,
       onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _panel != null) setState(() => _panel = null);
         if (didPop) _reportVisibleRead(leaving: true);
       },
       child: page,
@@ -2514,7 +2593,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                 if (history) _closeHistoryOverlay();
                 setState(() {
                   _replyTarget = message;
-                  _showStickerDrawer = false;
+                  _panel = null;
                 });
                 _inputFocusNode.requestFocus();
               },
@@ -2549,6 +2628,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
       }
     }
     final useFallback = selected == null;
+    // Clear the route's focus history before the viewer can restore the keyboard.
+    _inputFocusNode.unfocus();
     showJinhuanImageViewer(
       context,
       images: useFallback ? message.viewableImages : images,
@@ -2741,8 +2822,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               maxLines: 4,
                               textInputAction: TextInputAction.send,
                               onTap: () {
-                                if (_showStickerDrawer) {
-                                  setState(() => _showStickerDrawer = false);
+                                if (_panel != null) {
+                                  setState(() => _panel = null);
                                 }
                               },
                               onChanged: (_) => setState(() {}),
@@ -2765,37 +2846,13 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               ),
                             ),
                           ),
-                          PopupMenuButton<String>(
+                          IconButton(
                             tooltip: '更多功能',
-                            enabled: !_uploadingImage,
                             padding: EdgeInsets.zero,
-                            onSelected: (action) =>
-                                _composerAction(action, group),
-                            itemBuilder: (_) => [
-                              const PopupMenuItem(
-                                value: 'image',
-                                child: Text('发送图片'),
-                              ),
-                              if (group.abyss == null) ...[
-                                const PopupMenuItem(
-                                  value: 'packet',
-                                  child: Text('发红包'),
-                                ),
-                                PopupMenuItem(
-                                  value: 'bag',
-                                  child: Text(
-                                    packetCount > 0
-                                        ? '群红包袋（$packetCount）'
-                                        : '群红包袋',
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'duel',
-                                  child: Text('斗D主'),
-                                ),
-                              ],
-                            ],
-                            child: SizedBox.square(
+                            onPressed: _uploadingImage
+                                ? null
+                                : () => _togglePanel(_ComposerPanel.actions),
+                            icon: SizedBox.square(
                               dimension: 40,
                               child: Center(
                                 child: _uploadingImage
@@ -2810,7 +2867,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                                         count: packetCount,
                                         isLabelVisible: packetCount > 0,
                                         child: Icon(
-                                          LucideIcons.plus,
+                                          _panel == _ComposerPanel.actions
+                                              ? LucideIcons.x
+                                              : LucideIcons.plus,
                                           size: 22,
                                           color: p.text2,
                                         ),
@@ -2826,16 +2885,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               minWidth: 38,
                               minHeight: 38,
                             ),
-                            onPressed: () {
-                              if (!_showStickerDrawer) {
-                                FocusScope.of(context).unfocus();
-                              } else {
-                                _inputFocusNode.requestFocus();
-                              }
-                              setState(
-                                () => _showStickerDrawer = !_showStickerDrawer,
-                              );
-                            },
+                            onPressed: () =>
+                                _togglePanel(_ComposerPanel.stickers),
                             icon: Icon(
                               _showStickerDrawer
                                   ? LucideIcons.keyboard
@@ -2877,9 +2928,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
 
             AnimatedSize(
               duration: const Duration(milliseconds: 190),
-              child: _showStickerDrawer
-                  ? JinhuanEmojiPickerBoard(height: 270, onPick: _insertText)
-                  : const SizedBox.shrink(),
+              child: switch (_panel) {
+                _ComposerPanel.actions => _composerActions(group, packetCount),
+                _ComposerPanel.stickers => JinhuanEmojiPickerBoard(
+                  height: 270,
+                  onPick: _insertText,
+                ),
+                null => const SizedBox.shrink(),
+              },
             ),
           ],
         ),
@@ -3337,45 +3393,15 @@ class _GroupMessageTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.jinhuan;
 
-    if (onDuel != null) {
-      return Column(
-        children: [
-          Text(message.body, textAlign: TextAlign.center),
-          TextButton(
-            onPressed: onDuel,
-            child: Text(message.systemKind == 'duel_open' ? '查看牌桌' : '斗D主大厅'),
-          ),
-        ],
-      );
-    }
     if (message.isDailyRank) return ChatDailyRankCard(body: message.body);
     if (message.systemKind == 'release_notice') {
       return ChatReleaseNotice(body: message.body, deleted: message.deleted);
     }
-
     if (message.isSystem || message.deleted) {
-      final joined = message.systemKind == 'join';
-      final sender = message.sender;
-      final alias = sender.anon?['name']?.toString().trim() ?? '';
-      final who = alias.isNotEmpty ? alias : sender.displayName;
-      final notice = joined
-          ? (message.deleted ? '入群提醒已撤回' : '$who 加入了群聊')
-          : message.deleted
-          ? '${sender.displayName} 撤回了一条消息'
-          : message.body;
-      return Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: p.surface2,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            notice,
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: p.text3),
-          ),
-        ),
+      return ChatGroupNotice(
+        message: message,
+        anonymous: isAnonymousGroup,
+        onDuel: onDuel,
       );
     }
 
