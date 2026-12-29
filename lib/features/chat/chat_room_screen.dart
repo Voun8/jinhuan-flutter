@@ -11,7 +11,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
-import '../../core/theme/jinhuan_colors.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
@@ -28,7 +27,6 @@ import '../gallery/meme_detail_screen.dart';
 import 'chat_away_digest.dart';
 import 'chat_daily_rank_card.dart';
 import 'chat_formatters.dart';
-import 'chat_favorites_sheet.dart';
 import 'duel_screen.dart';
 import 'chat_group_settings_sheet.dart';
 import 'chat_link_preview.dart';
@@ -1320,7 +1318,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                           .read(jinhuanApiClientProvider)
                           .favoriteChatMessage(msg.id);
                       if (mounted) {
-                        JinhuanToast.show(context, '已收藏，可从群工具查看');
+                        JinhuanToast.show(context, '已收藏，可在「我的 → 消息收藏」查看');
                       }
                     } on JinhuanApiException catch (error) {
                       if (mounted) {
@@ -1407,7 +1405,28 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     );
   }
 
-  void _openChatFavorites() => showChatFavoritesSheet(context);
+  void _composerAction(String action, ChatGroup group) {
+    void sendPacket() => SendRedPacketSheet.show(
+      context,
+      groupId: group.id,
+      groupName: group.name,
+    );
+    switch (action) {
+      case 'image':
+        _pickAndSendImage();
+      case 'packet':
+        sendPacket();
+      case 'bag':
+        RedPacketBagSheet.show(
+          context,
+          groupId: group.id,
+          groupName: group.name,
+          onSendRedPacket: sendPacket,
+        );
+      case 'duel':
+        _openDuel();
+    }
+  }
 
   Future<void> _updateInteraction(
     Future<ChatMessage?> Function() request,
@@ -1763,7 +1782,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                       border: Border.all(color: p.err.withValues(alpha: 0.35)),
                     ),
                     child: Text(
-                      '地狱修罗',
+                      group.abyss!.identity == null
+                          ? '修罗'
+                          : '${group.abyss!.identity} Lv.${group.abyss!.visits}',
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
@@ -1803,18 +1824,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         ),
         actions: [
           if (group.abyss == null)
-            PopupMenuButton<String>(
-              tooltip: '群工具',
-              onSelected: (value) {
-                if (value == 'duel') _openDuel();
-                if (value == 'favorites') _openChatFavorites();
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'duel', child: Text('斗D主')),
-                PopupMenuItem(value: 'favorites', child: Text('消息收藏')),
-              ],
-            ),
-          if (group.abyss == null)
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: Center(
@@ -1827,54 +1836,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                 ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Center(
-              child: LiquidGlassIconButton(
-                icon: LucideIcons.banknote,
-                size: 36,
-                iconSize: 17,
-                tooltip: '发红包',
-                tintColor: JinhuanColors.redPacketCoral.withValues(alpha: 0.18),
-                iconColor: p.isDark
-                    ? JinhuanColors.redPacketGold
-                    : JinhuanColors.redPacketCoralDeep,
-                onPressed: () => SendRedPacketSheet.show(
-                  context,
-                  groupId: group.id,
-                  groupName: group.name,
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Center(
-              child: LiquidGlassIconButton(
-                icon: LucideIcons.gift,
-                size: 36,
-                iconSize: 17,
-                tooltip: '群红包袋',
-                badgeCount: packetReminder ? openablePacketCount : 0,
-                tintColor: packetReminder ? JinhuanColors.redPacketCoral : null,
-                iconColor: packetReminder
-                    ? (p.isDark
-                          ? JinhuanColors.redPacketGold
-                          : JinhuanColors.redPacketInk)
-                    : p.text,
-                onPressed: () => RedPacketBagSheet.show(
-                  context,
-                  groupId: group.id,
-                  groupName: group.name,
-                  onSendRedPacket: () => SendRedPacketSheet.show(
-                    context,
-                    groupId: group.id,
-                    groupName: group.name,
-                  ),
-                ),
-              ),
-            ),
-          ),
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: Center(
@@ -2081,7 +2042,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           // Rich bottom composer + @mention suggestions + optional sticker drawer
           IgnorePointer(
             ignoring: !_initialPositioned,
-            child: _buildComposer(context, group, messages: messages, me: me),
+            child: _buildComposer(
+              context,
+              group,
+              messages: messages,
+              me: me,
+              packetCount: packetReminder && group.abyss == null
+                  ? openablePacketCount
+                  : 0,
+            ),
           ),
         ],
       ),
@@ -2469,6 +2438,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
     BuildContext context,
     ChatGroup group, {
     required List<ChatMessage> messages,
+    required int packetCount,
     required JinhuanUser me,
   }) {
     final p = context.jinhuan;
@@ -2655,8 +2625,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               decoration: InputDecoration(
                                 filled: false,
                                 hintText: group.isAnonymous
-                                    ? '匿名发言中，畅所欲言...'
-                                    : '在 ${group.name} 聊点什么...（输入 @ 提醒成员）',
+                                    ? '匿名聊点什么…'
+                                    : '聊点什么…',
+                                hintMaxLines: 1,
                                 contentPadding: const EdgeInsets.fromLTRB(
                                   15,
                                   10.5,
@@ -2669,33 +2640,58 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               ),
                             ),
                           ),
-                          IconButton(
-                            tooltip: '发送图片',
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.all(7),
-                            constraints: const BoxConstraints(
-                              minWidth: 36,
-                              minHeight: 38,
-                            ),
-                            onPressed: _uploadingImage
-                                ? null
-                                : _pickAndSendImage,
-                            icon: _uploadingImage
-                                ? SizedBox(
-                                    width: 17,
-                                    height: 17,
-                                    child: CircularProgressIndicator.adaptive(
-                                      strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        p.primary,
-                                      ),
-                                    ),
-                                  )
-                                : Icon(
-                                    LucideIcons.image,
-                                    size: 19,
-                                    color: p.text2,
+                          PopupMenuButton<String>(
+                            tooltip: '更多功能',
+                            enabled: !_uploadingImage,
+                            padding: EdgeInsets.zero,
+                            onSelected: (action) =>
+                                _composerAction(action, group),
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'image',
+                                child: Text('发送图片'),
+                              ),
+                              if (group.abyss == null) ...[
+                                const PopupMenuItem(
+                                  value: 'packet',
+                                  child: Text('发红包'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'bag',
+                                  child: Text(
+                                    packetCount > 0
+                                        ? '群红包袋（$packetCount）'
+                                        : '群红包袋',
                                   ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'duel',
+                                  child: Text('斗D主'),
+                                ),
+                              ],
+                            ],
+                            child: SizedBox.square(
+                              dimension: 40,
+                              child: Center(
+                                child: _uploadingImage
+                                    ? const SizedBox.square(
+                                        dimension: 17,
+                                        child:
+                                            CircularProgressIndicator.adaptive(
+                                              strokeWidth: 2,
+                                            ),
+                                      )
+                                    : Badge.count(
+                                        count: packetCount,
+                                        isLabelVisible: packetCount > 0,
+                                        child: Icon(
+                                          LucideIcons.plus,
+                                          size: 22,
+                                          color: p.text2,
+                                        ),
+                                      ),
+                              ),
+                            ),
                           ),
                           IconButton(
                             tooltip: _showStickerDrawer ? '收起贴纸' : '表情贴纸',
@@ -2754,16 +2750,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
               ),
             ),
 
-            AnimatedCrossFade(
+            AnimatedSize(
               duration: const Duration(milliseconds: 190),
-              crossFadeState: _showStickerDrawer
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              firstChild: const SizedBox.shrink(),
-              secondChild: JinhuanEmojiPickerBoard(
-                height: 270,
-                onPick: _insertText,
-              ),
+              child: _showStickerDrawer
+                  ? JinhuanEmojiPickerBoard(height: 270, onPick: _insertText)
+                  : const SizedBox.shrink(),
             ),
           ],
         ),
@@ -3232,6 +3223,15 @@ class _GroupMessageTile extends ConsumerWidget {
     }
 
     if (message.isSystem || message.deleted) {
+      final joined = message.systemKind == 'join';
+      final sender = message.sender;
+      final alias = sender.anon?['name']?.toString().trim() ?? '';
+      final who = alias.isNotEmpty ? alias : sender.displayName;
+      final notice = joined
+          ? (message.deleted ? '入群提醒已撤回' : '$who 加入了群聊')
+          : message.deleted
+          ? '${sender.displayName} 撤回了一条消息'
+          : message.body;
       return Center(
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -3240,9 +3240,7 @@ class _GroupMessageTile extends ConsumerWidget {
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
-            message.deleted
-                ? '${message.sender.displayName} 撤回了一条消息'
-                : message.body,
+            notice,
             style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: p.text3),
           ),
@@ -3277,7 +3275,14 @@ class _GroupMessageTile extends ConsumerWidget {
     final stickers = parsed.stickers;
     final showTextBubble = parsed.showTextBubble;
 
-    final skin = ChatMessageSkin.resolve(ref, message.sender);
+    final account =
+        message.mine && !isAnonymousGroup && message.sender.anon == null
+        ? ref.watch(sessionProvider.select((state) => state.currentUser))
+        : null;
+    final sender = account != null && account.id == message.sender.id
+        ? message.sender.copyWith(deco: account.deco)
+        : message.sender;
+    final skin = ChatMessageSkin.resolve(ref, sender);
     final avatar = SizedBox(
       width: ChatMessageSkin.avatarSize,
       child: continuation
@@ -3292,9 +3297,8 @@ class _GroupMessageTile extends ConsumerWidget {
             ),
     );
 
-    final clock = ChatFormatters.formatClock(message.createdAt);
     final timestamp = Text(
-      alignRight ? '$clock · #${message.floor}' : '#${message.floor} · $clock',
+      ChatFormatters.formatClock(message.createdAt),
       style: JinhuanTheme.tabular(Theme.of(context).textTheme.labelSmall!),
     );
     final header = Wrap(
@@ -3304,7 +3308,7 @@ class _GroupMessageTile extends ConsumerWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (alignRight) timestamp,
-        skin.identity(context, message.sender),
+        skin.identity(context, sender),
         if (!alignRight) timestamp,
       ],
     );
@@ -3690,7 +3694,11 @@ class _ChatImageState extends State<_ChatImage> {
                   enabled: blurred,
                   imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: JinhuanMediaImage(
-                    sources: [image.thumbnail, image.url],
+                    sources: [
+                      image.thumbnail,
+                      image.url,
+                      if (!image.viewOnly) image.original,
+                    ],
                     decodeWidth: widget.width,
                     allowHtml: !blurred,
                   ),

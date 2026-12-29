@@ -15,7 +15,6 @@ import 'chat_formatters.dart';
 import 'abyss_join_sheet.dart';
 import 'chat_room_screen.dart';
 import 'dm_room_screen.dart';
-import 'red_packet_widgets.dart';
 
 class ChatHubScreen extends ConsumerStatefulWidget {
   const ChatHubScreen({super.key});
@@ -79,18 +78,6 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
             },
             child: Text(group.muted ? '恢复消息提醒' : '免打扰'),
           ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.of(sheetCtx).pop();
-              showModalBottomSheet<void>(
-                context: context,
-                useRootNavigator: true,
-                isScrollControlled: true,
-                builder: (_) => RedPacketBagSheet(groupId: group.id),
-              );
-            },
-            child: const Text('查看群红包袋'),
-          ),
         ],
         cancelButton: CupertinoActionSheetAction(
           isDefaultAction: true,
@@ -108,6 +95,7 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
     final chat = ref.watch(chatProvider);
     final groups = chat.sortedGroups;
     final dms = chat.dmThreads;
+    final pending = chat.abyssEntry;
     final bottomPad = MediaQuery.paddingOf(context).bottom + 96;
 
     return Scaffold(
@@ -138,8 +126,6 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
                 ),
               ),
               actions: [
-                if (session.isLoggedIn)
-                  TextButton(onPressed: _openAbyss, child: const Text('地狱修罗')),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: TextButton(
@@ -212,9 +198,13 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
                               for (var i = 0; i < groups.length; i++) ...[
                                 _GroupRow(
                                   group: groups[i],
-                                  onTap: () => _openGroup(groups[i]),
-                                  onLongPress: () =>
-                                      _showGroupActionMenu(groups[i]),
+                                  pending: groups[i] == pending,
+                                  onTap: groups[i] == pending
+                                      ? _openAbyss
+                                      : () => _openGroup(groups[i]),
+                                  onLongPress: groups[i] == pending
+                                      ? null
+                                      : () => _showGroupActionMenu(groups[i]),
                                 ),
                                 if (i < groups.length - 1)
                                   Divider(
@@ -281,16 +271,20 @@ class _GroupRow extends StatelessWidget {
     required this.group,
     required this.onTap,
     required this.onLongPress,
+    required this.pending,
   });
 
   final ChatGroup group;
   final VoidCallback onTap;
-  final VoidCallback onLongPress;
+  final VoidCallback? onLongPress;
+  final bool pending;
 
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final preview = ChatFormatters.groupPreview(group);
+    final preview = pending
+        ? '基础 3 级 · 每日重开'
+        : ChatFormatters.groupPreview(group);
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,

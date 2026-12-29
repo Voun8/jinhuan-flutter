@@ -1421,6 +1421,47 @@ class JinhuanApiClient {
     return _postJson('/api/pet/world/welcome', {'operation': operation});
   }
 
+  Future<({bool all, Set<String> owned})> getCommunityBubbleRights() async {
+    final data = await _getJson('/api/community-bubbles/owned');
+    return (
+      all: data['all'] == true,
+      owned: (data['owned'] as List? ?? const []).whereType<String>().toSet(),
+    );
+  }
+
+  Future<Object?> getStickerManifest(String file) async {
+    try {
+      final res = await _dio.get<String>(
+        '/stickers/$file.json',
+        options: Options(responseType: ResponseType.plain),
+      );
+      if (res.statusCode != 200) throw _errorFromResponse(res);
+      return jsonDecode(res.data ?? '');
+    } on DioException catch (error) {
+      throw _errorFromDio(error);
+    }
+  }
+
+  Future<Map<String, dynamic>> getChatAppearanceCatalog() async {
+    final data = await _getJson('/api/me');
+    return {
+      for (final key in const [
+        'emoji_groups',
+        'official_titles',
+        'guess_rewards',
+        'luck_rewards',
+        'rank_rewards',
+        'activity_rewards',
+        'farm_badges',
+      ])
+        if (data[key] is List) key: data[key],
+    };
+  }
+
+  Future<String> getOutfitStyles(String file) => _getSkinText('/$file.css');
+
+  Future<String> getTitleCollection() => _getSkinText('/title-collection.js');
+
   Future<List<CommunitySkinItem>> getCommunitySkins() async {
     final data = await _getJson('/api/community-skins');
     Iterable<CommunitySkinItem> read(String key) sync* {
@@ -1478,10 +1519,15 @@ class JinhuanApiClient {
   }
 
   Future<String> _getSkinText(String path) async {
-    final response = await _dio.get<String>(
-      path,
-      options: Options(responseType: ResponseType.plain),
-    );
+    final Response<String> response;
+    try {
+      response = await _dio.get<String>(
+        path,
+        options: Options(responseType: ResponseType.plain),
+      );
+    } on DioException catch (error) {
+      throw _errorFromDio(error);
+    }
     if (response.statusCode != 200 || response.data == null) {
       throw const JinhuanApiException(message: '装扮素材加载失败');
     }
@@ -1695,6 +1741,10 @@ class JinhuanApiClient {
 }
 
 enum _ChatCommand { send, mutation }
+
+final chatAppearanceCatalogProvider = FutureProvider(
+  (ref) => ref.watch(jinhuanApiClientProvider).getChatAppearanceCatalog(),
+);
 
 final jinhuanApiClientProvider = Provider<JinhuanApiClient>((ref) {
   final config = ref.watch(

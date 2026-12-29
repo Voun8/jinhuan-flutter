@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -13,6 +13,8 @@ import '../../core/widgets/jinhuan_cached_image.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
+import 'abyss_badge.dart';
+import 'chat_outfit.dart';
 import 'chat_skin_css.dart';
 import 'chat_skin_surface.dart';
 import 'personal_chat_skin.dart';
@@ -24,10 +26,15 @@ final _communitySkins = Provider(
   },
 );
 
-final _publicCommunitySkins = FutureProvider((ref) async {
-  final skins = await ref.watch(jinhuanApiClientProvider).getCommunitySkins();
-  return {for (final skin in skins) skin.id: skin};
-});
+final communityCatalogProvider = FutureProvider.autoDispose(
+  retry: (_, _) => null,
+  (ref) async {
+    final timer = Timer(const Duration(minutes: 1), ref.invalidateSelf);
+    ref.onDispose(timer.cancel);
+    final skins = await ref.watch(jinhuanApiClientProvider).getCommunitySkins();
+    return {for (final skin in skins) skin.id: skin};
+  },
+);
 
 final _personalNames = FutureProvider(
   (ref) => ref.watch(jinhuanApiClientProvider).getPersonalSkinNames(),
@@ -53,19 +60,18 @@ final _chatPresets = FutureProvider((ref) async {
 
 typedef _CssKey = ({String id, ChatSkinPart part, String hash, String? inline});
 
-final _skinCss = FutureProvider.family<ChatSkinStyle, _CssKey>((
-  ref,
-  key,
-) async {
-  final api = ref.watch(jinhuanApiClientProvider);
-  final css =
-      key.inline ??
-      await api.getCommunitySkinCss(key.id, key.part.name, key.hash);
-  return ChatSkinStyle(
-    ChatSkinSheet.parse(css, key.part, key.id),
-    api.serverOrigin,
-  );
-});
+final _skinCss = FutureProvider.autoDispose.family<ChatSkinStyle, _CssKey>(
+  retry: (_, _) => null,
+  (ref, key) async {
+    final api = ref.watch(jinhuanApiClientProvider);
+    final css =
+        key.inline ??
+        await api.getCommunitySkinCss(key.id, key.part.name, key.hash);
+    final sheet = ChatSkinSheet.parse(css, key.part, key.id);
+    if (!sheet.hasRules) throw const JinhuanApiException(message: '未找到对应的装扮样式');
+    return ChatSkinStyle(sheet, api.serverOrigin);
+  },
+);
 
 final _hash = RegExp(r'^[a-f0-9]{64}$');
 final _skinId = RegExp(r'^[a-z0-9][a-z0-9-]{2,47}$');
@@ -105,60 +111,75 @@ class _CommunityPart {
 
 typedef _PartKey = ({String id, ChatSkinPart part});
 
-final _communityPartProvider = FutureProvider.family<_CommunityPart?, _PartKey>(
-  (ref, key) async {
-    final (:id, :part) = key;
-    if (id == _auroraPreset && part != ChatSkinPart.frame) {
-      final style = (await ref.watch(_chatPresets.future))[part];
-      return style == null
-          ? null
-          : _CommunityPart('极光流转', part, style, null, null);
-    }
-    final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
-    final catalog = ref.watch(_communitySkins);
-    final loadedCatalog = catalog.isEmpty
-        ? await ref.watch(_publicCommunitySkins.future)
-        : catalog;
-    if (!ref.mounted) return null;
-    final skin = loadedCatalog[id];
-    final component = skin?.components[part.name];
-    if (skin == null || component == null) return null;
-    final hash = component.sha256;
-    final inline = component.styleCss;
-    final cssHash = component.mimeType == 'text/css'
-        ? hash
-        : component.styleSha256;
-    ChatSkinStyle? css;
-    if (inline != null || (cssHash != null && _hash.hasMatch(cssHash))) {
-      try {
-        css = await ref.watch(
-          _skinCss((id: id, part: part, hash: cssHash ?? '', inline: inline))
-              .future,
-        );
-      } on JinhuanApiException {
-        // An image component can still be used when its stylesheet is unavailable.
+final _communityPartProvider = FutureProvider.autoDispose
+    .family<_CommunityPart?, _PartKey>(retry: (_, _) => null, (ref, key) async {
+      final (:id, :part) = key;
+      if (id == _auroraPreset && part != ChatSkinPart.frame) {
+        final style = (await ref.watch(_chatPresets.future))[part];
+        return style == null
+            ? null
+            : _CommunityPart('极光流转', part, style, null, null);
       }
-    }
-    final image =
-        component.imageUrl != null && hash != null && _hash.hasMatch(hash)
-        ? jinhuanCachedProvider('$origin/api/community-skins/image/$hash')
-        : null;
-    final slice = component.slice;
-    final limit = math.min(component.width ?? 13, component.height ?? 13);
-    final fallback = math.max(0, math.min(6, (limit - 1) ~/ 2));
-    final valid =
-        slice != null &&
-        slice.length == 4 &&
-        slice.every((value) => value >= 0 && value <= 64);
-    return _CommunityPart(
-      skin.name,
-      part,
-      css,
-      image,
-      valid ? slice : [fallback],
-    );
-  },
-);
+      final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
+      final catalog = ref.watch(_communitySkins);
+      final cached = catalog[id];
+      final fresh = ref.watch(communityCatalogProvider);
+      final skin = fresh.hasValue
+          ? (fresh.value?[id])
+          : cached?.components[part.name] != null
+          ? cached
+          : (await ref.watch(communityCatalogProvider.future))[id];
+      if (!ref.mounted) return null;
+      final component = skin?.components[part.name];
+      if (skin == null || component == null) return null;
+      final hash = component.sha256;
+      final inline = component.styleCss;
+      final cssHash = component.mimeType == 'text/css'
+          ? hash
+          : component.styleSha256;
+      ChatSkinStyle? css;
+      if (inline != null || (cssHash != null && _hash.hasMatch(cssHash))) {
+        try {
+          css = await ref.watch(
+            _skinCss((id: id, part: part, hash: cssHash ?? '', inline: inline))
+                .future,
+          );
+        } on JinhuanApiException {
+          if (!ref.mounted) return null;
+          final retry = Timer(const Duration(seconds: 15), () {
+            ref.invalidate(
+              _skinCss((
+                id: id,
+                part: part,
+                hash: cssHash ?? '',
+                inline: inline,
+              )),
+            );
+          });
+          ref.onDispose(retry.cancel);
+          if (component.imageUrl == null) rethrow;
+        }
+      }
+      final image =
+          component.imageUrl != null && hash != null && _hash.hasMatch(hash)
+          ? jinhuanCachedProvider('$origin/api/community-skins/image/$hash')
+          : null;
+      if (css == null && image == null) return null;
+      final slice = component.slice;
+      final limit = math.min(component.width ?? 13, component.height ?? 13);
+      final fallback = math.max(0, math.min(6, (limit - 1) ~/ 2));
+      final valid =
+          slice != null &&
+          slice.length == 4 &&
+          slice.every((value) => value >= 0 && value <= 64);
+      return _CommunityPart(
+        skin.name.trim(),
+        part,
+        css,
+        image,
+        valid ? slice : [fallback],
+      );
+    });
 
 _CommunityPart? _communityPart(WidgetRef ref, String? id, ChatSkinPart part) {
   return id != null && _skinId.hasMatch(id)
@@ -171,6 +192,8 @@ class ChatMessageSkin {
     this._official, {
     required this.deco,
     this.titleText,
+    this.outfit,
+    this.rewardBadge,
     this._communityBubble,
     this._communityTitle,
     this._badge,
@@ -181,6 +204,8 @@ class ChatMessageSkin {
   final UserDeco deco;
   final _SkinPart? _official;
   final String? titleText;
+  final ChatOutfit? outfit;
+  final Widget? rewardBadge;
   final _CommunityPart? _communityBubble;
   final _CommunityPart? _communityTitle;
   final _CommunityPart? _badge;
@@ -188,6 +213,18 @@ class ChatMessageSkin {
   final PersonalChatSkin? _personal;
 
   static const avatarSize = 36.0;
+
+  static AsyncValue<bool> partReady(
+    WidgetRef ref,
+    String id,
+    ChatSkinPart part,
+  ) => ref
+      .watch(_communityPartProvider((id: id, part: part)))
+      .whenData((value) => value != null);
+
+  static void retryStyles(WidgetRef ref) {
+    ref.invalidate(_skinCss);
+  }
 
   static Future<void>? prepare(
     WidgetRef ref,
@@ -263,7 +300,8 @@ class ChatMessageSkin {
     final deco = raw.appliesInChat ? raw : const UserDeco();
     final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
 
-    final personal = deco.personalTitle;
+    final outfit = ChatOutfit.resolve(ref, deco);
+    final personal = outfit?.series == null ? deco.personalTitle : null;
     final personalSkin = personal != null && PersonalChatSkin.supports(personal)
         ? PersonalChatSkin(
             id: personal,
@@ -290,11 +328,35 @@ class ChatMessageSkin {
       deco.communityBubble,
       ChatSkinPart.bubble,
     );
+    final badgeScope = raw.attributes['bs'];
+    final badgeId = raw.badgeMode == 'custom'
+        ? raw.badgeId
+        : outfit?.series ??
+              (personal == null && outfit?.badgePath == null
+                  ? raw.badgeId
+                  : null);
     return ChatMessageSkin._(
       official,
+      outfit: outfit,
+      rewardBadge:
+          raw.badgeMode != 'none' &&
+              badgeId != null &&
+              (outfit?.series == badgeId ||
+                  badgeScope == null ||
+                  badgeScope == 'chat' ||
+                  badgeScope == 'all')
+          ? RewardBadge(
+              id: badgeId,
+              origin: origin,
+              level: raw.badgeMode != 'custom' && outfit?.series != null
+                  ? outfit!.level ?? 1
+                  : raw.badgeTier,
+            )
+          : null,
       deco: deco,
       titleText:
           equippedTitle?.name ??
+          outfit?.name ??
           personalName ??
           (official != null ? '正人君子' : null),
       communityBubble:
@@ -339,7 +401,7 @@ class ChatMessageSkin {
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
         if (user.abyssIdentity case final String identity)
-          Text(identity, style: TextStyle(color: p.text2, fontSize: 12)),
+          AbyssBadge(identity: identity, visits: user.abyssVisits),
         if ((label, _communityTitle) case (
           final String label,
           final _CommunityPart titlePart,
@@ -349,6 +411,16 @@ class ChatMessageSkin {
           )
         else if (label != null && personal != null)
           personal.title(context, label)
+        else if (label != null && outfit != null)
+          outfit!.decorate(
+            context,
+            Text(
+              outfit!.level == null ? label : '$label Lv.${outfit!.level}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            title: true,
+          )
         else if (label != null)
           _SkinSurface(
             part: _official,
@@ -367,6 +439,12 @@ class ChatMessageSkin {
           ),
         if (_badge case final _CommunityPart badge)
           badge.paint(const SizedBox.shrink())
+        else if (rewardBadge != null)
+          rewardBadge!
+        else if (outfit?.badgePath != null &&
+            deco.badgeMode != 'none' &&
+            deco.badgeMode != 'custom')
+          outfitArt('${outfit!.origin}${outfit!.badgePath}')
         else if (personal != null &&
             deco.badgeMode != 'none' &&
             deco.badgeMode != 'custom')
@@ -400,6 +478,12 @@ class ChatMessageSkin {
     if (deco.bubbleSkin != 'aurora') {
       if (_personal case final PersonalChatSkin personal) {
         return personal.bubble(width, child);
+      }
+      if (outfit case final ChatOutfit active) {
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: width),
+          child: Builder(builder: (context) => active.decorate(context, child)),
+        );
       }
     }
     child = DefaultTextStyle.merge(

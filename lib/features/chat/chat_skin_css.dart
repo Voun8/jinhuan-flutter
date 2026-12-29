@@ -184,6 +184,7 @@ class ChatSkinSheet {
   ChatSkinSheet._(this._rules, this._defaults, this._animations);
 
   final List<_Rule> _rules;
+  bool get hasRules => _rules.isNotEmpty;
   final Map<String, String> _defaults;
   final Map<String, List<_Frame>> _animations;
   final _cascades = <ChatSkinEnvironment, ChatSkinCascade>{};
@@ -195,7 +196,10 @@ class ChatSkinSheet {
     String? selector,
   }) {
     final target = RegExp(
-      RegExp.escape(selector ?? '.cskin-${part.name}-$id') + r'(?![\w-])',
+      (selector == null
+              ? '(?:\\.cskin-${part.name}-${RegExp.escape(id)}|:scope|\\.${part.name})'
+              : RegExp.escape(selector)) +
+          r'(?![\w-])',
     );
     final rules = <_Rule>[];
     final defaults = <String, String>{};
@@ -244,9 +248,9 @@ class ChatSkinSheet {
                 (_webOnlyState.hasMatch(s) || _nestedElement.hasMatch(tail))) {
               continue;
             }
-            final layer = tail.endsWith('::before')
+            final layer = tail.endsWith(':before')
                 ? ChatSkinLayer.before
-                : tail.endsWith('::after')
+                : tail.endsWith(':after')
                 ? ChatSkinLayer.after
                 : tail.contains('.cskin-title-name')
                 ? ChatSkinLayer.label

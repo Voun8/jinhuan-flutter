@@ -28,6 +28,32 @@ const _sampleSvg =
     'r=%223%22 fill=%22cyan%22/%3E%3C/svg%3E';
 
 void _testNewMessageStyles() {
+  test(
+    'raw community component selectors use the requested part and theme',
+    () {
+      final sheet = ChatSkinSheet.parse(
+        '''
+      .bubble { color: #733e23; }
+      .bubble::after { content: 'mark'; }
+      [data-theme="dark"] .bubble { color: #ffeddb; }
+      .bubble-extra, .title { color: red; }
+    ''',
+        ChatSkinPart.bubble,
+        'new-suite',
+      );
+      for (final dark in [false, true]) {
+        final layers = sheet
+            .cascade((dark: dark, mine: false, reduced: true, width: 360.0))
+            .sample(0);
+        expect(
+          layers[ChatSkinLayer.box]?['color'],
+          dark ? '#ffeddb' : '#733e23',
+        );
+        expect(layers[ChatSkinLayer.after]?['content'], "'mark'");
+      }
+    },
+  );
+
   testWidgets('paused random skins change only after leaving the viewport', (
     tester,
   ) async {

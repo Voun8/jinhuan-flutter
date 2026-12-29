@@ -194,7 +194,9 @@ class ChatSkinSurface extends StatelessWidget {
     final perspective = units.read(box['perspective']);
     final layers = [
       for (final css in [before, after])
-        if (skinContent(css['content']) != null && css['display'] != 'none')
+        if ((skinContent(css['content']) != null ||
+                (css['content']?.startsWith('url(') ?? false)) &&
+            css['display'] != 'none')
           _SkinPseudo(css, units, type, art, perspective, box['border-radius']),
     ];
     final flow = [
@@ -454,9 +456,8 @@ class _SkinTickerState extends State<_SkinTicker>
   }
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: widget.builder(_seconds, widget.child),
-  );
+  Widget build(BuildContext context) =>
+      RepaintBoundary(child: widget.builder(_seconds, widget.child));
 }
 
 double? _length(
@@ -507,7 +508,13 @@ TextStyle _textStyle(
       css['font-weight'] ??
       font.where((word) => int.tryParse(word) != null).firstOrNull;
   final sizeAndHeight = font
-      .where((word) => word.contains('px') || word.contains('rem'))
+      .where(
+        (word) =>
+            word == '0' ||
+            word.startsWith('0/') ||
+            word.contains('px') ||
+            word.contains('rem'),
+      )
       .firstOrNull
       ?.split('/');
   final size = math.max(
@@ -674,9 +681,15 @@ class _SkinPseudo {
       type.color!,
       art,
     );
-    final content = skinContent(css['content']) ?? '';
+    final contentSource = css['content'];
+    final artwork = contentSource != null && contentSource.startsWith('url(')
+        ? art(contentSource)
+        : null;
+    final content = skinContent(contentSource) ?? '';
     final padding = _padding(css, units, size.width) + paint.border;
-    final label = content.isEmpty || type.fontSize == 0
+    final label = artwork != null
+        ? artwork.paint(BoxFit.contain)
+        : content.isEmpty || type.fontSize == 0
         ? const SizedBox.shrink()
         : Align(
             alignment: css['text-align'] == 'center'

@@ -15,7 +15,7 @@ final personalSkinArtProvider = FutureProvider((ref) async {
   };
 });
 
-final _artRule = RegExp(r'\.pt-(pv2-p\d{3}-(?:doodle|ssr))\s*\{([^}]+)\}');
+final _artRule = RegExp(r'\.pt-(pv2-[a-z0-9_-]+)\s*\{([^}]+)\}');
 final _titleY = RegExp(r'--pv-title-y\s*:\s*(\d+(?:\.\d+)?)%');
 
 class PersonalChatSkin {
@@ -30,7 +30,7 @@ class PersonalChatSkin {
   final double titleY;
 
   static const _ink = Color(0xff304052);
-  static final _id = RegExp(r'^pv2-p\d{3}-(?:doodle|ssr)$');
+  static final _id = RegExp(r'^pv2-[a-z0-9_-]+$');
 
   static bool supports(String? id) => id != null && _id.hasMatch(id);
 

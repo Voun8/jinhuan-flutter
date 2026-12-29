@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../data/models/gallery_model.dart';
 import '../network/jinhuan_api_client.dart';
@@ -134,6 +135,17 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
                 ? const {'Referer': 'https://www.bilibili.com/'}
                 : null)
           : null;
+      if (parsed != null &&
+          parsed.origin == api.serverOrigin &&
+          parsed.path.toLowerCase().endsWith('.svg')) {
+        return SvgPicture.network(
+          url,
+          headers: headers,
+          fit: widget.fit,
+          placeholderBuilder: widget.placeholderBuilder,
+          errorBuilder: (_, _, _) => load(index + 1),
+        );
+      }
       if (!kIsWeb) {
         final ImageProvider baseProvider = CachedNetworkImageProvider(
           url,
@@ -482,6 +494,7 @@ class _ImageViewerState extends ConsumerState<_ImageViewer> {
                       image.original,
                     image.url,
                     image.thumbnail,
+                    if (_canShowOriginal(index)) image.original,
                   ],
                   allowHtml: !blurred,
                   allowRetry: false,

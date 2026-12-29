@@ -39,7 +39,10 @@ class ChatSkinArt {
   static ChatSkinArt? fromCss(String css, String origin) {
     final match = _url.firstMatch(css);
     if (match == null) return null;
-    final url = match[1] ?? match[2] ?? match[3]!;
+    final raw = match[1] ?? match[2] ?? match[3]!;
+    final url = raw.startsWith('$origin/api/community-skins/image/')
+        ? raw.substring(origin.length)
+        : raw;
     if (!_source.hasMatch(url)) return null;
     if (url.startsWith('/')) {
       return ChatSkinArt.image(jinhuanCachedProvider('$origin$url'));

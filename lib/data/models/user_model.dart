@@ -1,5 +1,6 @@
 class UserDeco {
   const UserDeco({
+    this.attributes = const {},
     this.bubbleSkin = 'default',
     this.title = '',
     this.titleFont = 'hei',
@@ -22,6 +23,8 @@ class UserDeco {
     this.fancyColors = const [],
   });
 
+  // Preserve server-managed title levels, colors and badge options across outfit edits.
+  final Map<String, dynamic> attributes;
   final String bubbleSkin;
   final String title;
   final String titleFont;
@@ -46,6 +49,23 @@ class UserDeco {
   bool get appliesInChat =>
       scope == null || scope == '' || scope == 'all' || scope == 'chat';
 
+  Map<String, String> get community => {
+    'bubble': ?communityBubble,
+    'frame': ?communityFrame,
+    'title': ?communityTitle,
+    'badge': ?communityBadge,
+    'reply': ?communityReply,
+  };
+
+  UserDeco withCommunity(Map<String, String> parts) => UserDeco.fromJson({
+    ...toJson(),
+    'community': parts,
+    if (parts.containsKey('bubble')) 'bb': 'default',
+    if (parts.containsKey('badge') && badgeMode == 'none') 'badge_mode': 'set',
+    if (parts.keys.any((kind) => kind != 'frame') && !appliesInChat)
+      'sc': 'all',
+  });
+
   UserDeco copyWith({
     String? bubbleSkin,
     String? title,
@@ -61,6 +81,7 @@ class UserDeco {
     String? communityFrame,
   }) {
     return UserDeco(
+      attributes: attributes,
       bubbleSkin: bubbleSkin ?? this.bubbleSkin,
       title: title ?? this.title,
       titleFont: titleFont ?? this.titleFont,
@@ -109,6 +130,31 @@ class UserDeco {
               : 1);
 
     return UserDeco(
+      attributes: {
+        for (final key in const [
+          'gr',
+          'ft',
+          'fn',
+          'fl',
+          'fp',
+          'fxp',
+          'rt',
+          'cg_size',
+          'cg_motion',
+          'cg_random',
+          'cg_fire',
+          'showcase',
+          'c2',
+          'bc',
+          'fx',
+          'bs',
+          'bl',
+          'bn',
+          'cssb',
+          'csst',
+        ])
+          if (json[key] != null) key: json[key],
+      },
       bubbleSkin: (json['bb'] ?? json['bubbleSkin'] ?? 'default').toString(),
       title: (json['t'] ?? json['title'] ?? '').toString(),
       titleFont: (json['f'] ?? json['titleFont'] ?? 'hei').toString(),
@@ -117,7 +163,10 @@ class UserDeco {
       titleColor: (json['c'] ?? json['titleColor'])?.toString(),
       fancyName:
           (json['fancyName'] as bool?) ?? (json['fancy'] as bool?) ?? fancy,
-      badgeTier: (json['badgeTier'] as num?)?.toInt() ?? tierFromBn ?? 1,
+      badgeTier:
+          ((json['bl'] ?? json['badgeTier']) as num?)?.toInt() ??
+          tierFromBn ??
+          1,
       badgeId: (json['bd'] ?? json['badgeId'])?.toString(),
       accessories: accessories,
       communityBubble: community['bubble']?.toString(),
@@ -136,6 +185,7 @@ class UserDeco {
 
   Map<String, dynamic> toJson() {
     return {
+      ...attributes,
       'bb': bubbleSkin,
       if (title.isNotEmpty) 't': title,
       'f': titleFont,
@@ -151,18 +201,7 @@ class UserDeco {
       'badgeTier': badgeTier,
       if (badgeId != null) 'bd': badgeId,
       if (accessories.isNotEmpty) 'accessories': accessories,
-      if (communityBubble != null ||
-          communityFrame != null ||
-          communityTitle != null ||
-          communityBadge != null ||
-          communityReply != null)
-        'community': {
-          if (communityBubble != null) 'bubble': communityBubble,
-          if (communityFrame != null) 'frame': communityFrame,
-          if (communityTitle != null) 'title': communityTitle,
-          if (communityBadge != null) 'badge': communityBadge,
-          if (communityReply != null) 'reply': communityReply,
-        },
+      if (community.isNotEmpty) 'community': community,
     };
   }
 }
@@ -188,6 +227,7 @@ class JinhuanUser {
     this.isBot = false,
     this.anon,
     this.abyssIdentity,
+    this.abyssVisits = 0,
   });
 
   final int id;
@@ -209,6 +249,7 @@ class JinhuanUser {
   final bool isBot;
   final Map<String, dynamic>? anon;
   final String? abyssIdentity;
+  final int abyssVisits;
 
   String get displayName => name.isNotEmpty ? name : username;
 
@@ -251,6 +292,7 @@ class JinhuanUser {
       isBot: isBot ?? this.isBot,
       anon: anon,
       abyssIdentity: abyssIdentity,
+      abyssVisits: abyssVisits,
     );
   }
 
@@ -285,6 +327,7 @@ class JinhuanUser {
           : const [],
       isBot: json['is_bot'] == true || json['ai'] == true,
       abyssIdentity: json['abyss_identity']?.toString(),
+      abyssVisits: (json['abyss_visits'] as num?)?.toInt() ?? 0,
       anon: json['anon'] is Map<String, dynamic>
           ? json['anon'] as Map<String, dynamic>
           : null,
@@ -315,6 +358,7 @@ class JinhuanUser {
       'is_bot': isBot,
       'anon': ?anon,
       'abyss_identity': ?abyssIdentity,
+      if (abyssVisits > 0) 'abyss_visits': abyssVisits,
     };
   }
 

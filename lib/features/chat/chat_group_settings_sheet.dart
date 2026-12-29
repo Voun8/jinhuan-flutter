@@ -9,6 +9,7 @@ import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
 import '../gallery/meme_detail_screen.dart';
+import 'abyss_badge.dart';
 import 'chat_group_image.dart';
 import 'chat_group_settings_forms.dart';
 import 'chat_rank_sheet.dart';
@@ -455,7 +456,18 @@ class _ChatGroupSettingsSheetState
         imageUrl: avatar.isEmpty ? null : avatar,
         size: 36,
       ),
-      title: Text(name),
+      title: Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(name),
+          if (row['abyss_identity'] case final String identity)
+            AbyssBadge(
+              identity: identity,
+              visits: (row['abyss_visits'] as num?)?.toInt() ?? 0,
+            ),
+        ],
+      ),
       subtitle: label.isEmpty ? null : Text(label),
       trailing: trailing,
     );

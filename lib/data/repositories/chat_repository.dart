@@ -14,6 +14,7 @@ typedef PrepareChatMessages = Future<void>? Function(Iterable<ChatMessage>);
 class ChatState {
   const ChatState({
     this.groups = const [],
+    this.abyssEntry,
     this.canManageGroups,
     this.groupMessages = const {},
     this.groupHasMoreOlder = const {},
@@ -38,6 +39,7 @@ class ChatState {
   });
 
   final List<ChatGroup> groups;
+  final ChatGroup? abyssEntry;
   final bool? canManageGroups;
   final Map<int, List<ChatMessage>> groupMessages;
   final Map<int, bool> groupHasMoreOlder;
@@ -67,6 +69,11 @@ class ChatState {
       final bTime = b.latestAt?.millisecondsSinceEpoch ?? 0;
       return bTime.compareTo(aTime);
     });
+    if (abyssEntry case final entry?) {
+      if (!groups.any((g) => g.abyss != null || g.id == entry.id)) {
+        list.add(entry);
+      }
+    }
     return list;
   }
 
@@ -94,6 +101,7 @@ class ChatState {
 
   ChatState copyWith({
     List<ChatGroup>? groups,
+    ChatGroup? abyssEntry,
     bool? canManageGroups,
     Map<int, List<ChatMessage>>? groupMessages,
     Map<int, bool>? groupHasMoreOlder,
@@ -110,6 +118,7 @@ class ChatState {
   }) {
     return ChatState(
       groups: groups ?? this.groups,
+      abyssEntry: abyssEntry ?? this.abyssEntry,
       canManageGroups: canManageGroups ?? this.canManageGroups,
       groupMessages: groupMessages ?? this.groupMessages,
       groupHasMoreOlder: groupHasMoreOlder ?? this.groupHasMoreOlder,
@@ -289,14 +298,15 @@ class ChatNotifier extends Notifier<ChatState> {
     _abyssReset?.cancel();
     final abyss = listing.groups.where((g) => g.abyss != null).firstOrNull;
     final previous = state.groups.where((g) => g.abyss != null).firstOrNull;
+    final reset = abyss?.abyss?.resetsAt;
+    final expired = reset != null && !reset.isAfter(DateTime.now());
     if (previous != null &&
-        (previous.id != abyss?.id ||
+        (expired ||
+            previous.id != abyss?.id ||
             previous.abyss?.day != abyss?.abyss?.day ||
             previous.abyss?.resetsAt != abyss?.abyss?.resetsAt)) {
       _forgetGroup(previous.id);
     }
-    final reset = abyss?.abyss?.resetsAt;
-    final expired = reset != null && !reset.isAfter(DateTime.now());
     if (abyss != null && reset != null && !expired) {
       _abyssReset = Timer(reset.difference(DateTime.now()), () {
         if (!ref.mounted) return;
@@ -308,6 +318,16 @@ class ChatNotifier extends Notifier<ChatState> {
     state = state.copyWith(
       canManageGroups: canManage,
       dmUnread: listing.dmUnread,
+      abyssEntry:
+          listing.abyssEntry ??
+          (abyss == null
+              ? null
+              : ChatGroup(
+                  id: abyss.id,
+                  name: abyss.name,
+                  avatar: abyss.avatar,
+                  abyss: const ChatAbyssInfo(visits: 0),
+                )),
       groups: [
         for (final group in listing.groups)
           if (!expired || group.abyss == null)
@@ -894,6 +914,7 @@ class ChatNotifier extends Notifier<ChatState> {
       await api.leaveChatGroup(groupId, me.id);
     }
     if (!ref.mounted || version != _sessionVersion) return;
+    if (group.abyss != null) _abyssReset?.cancel();
     _forgetGroup(groupId);
   }
 

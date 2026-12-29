@@ -11,6 +11,7 @@ import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/session_repository.dart';
 import '../bili/bili_downloader_screen.dart';
+import '../chat/chat_favorites_sheet.dart';
 import '../draw/draw_screen.dart';
 import '../skins/skins_studio_screen.dart';
 import 'auth_sheet.dart';
@@ -250,6 +251,13 @@ class ProfileScreen extends ConsumerWidget {
                   // 2. Grouped Settings: Tools, Skins & Account
                   _SettingsGroup(
                     children: [
+                      if (session.isLoggedIn)
+                        _SettingsRow(
+                          icon: CupertinoIcons.bookmark_fill,
+                          iconBg: p.primary,
+                          title: '消息收藏',
+                          onTap: () => showChatFavoritesSheet(context),
+                        ),
                       _SettingsRow(
                         icon: CupertinoIcons.play_rectangle_fill,
                         iconBg: const Color(0xFFFB7299),
@@ -289,7 +297,7 @@ class ProfileScreen extends ConsumerWidget {
                         iconBg: const Color(0xFF34C759),
                         title: '检查更新',
                         trailingText:
-                            runtimeInfo?.displayLabel ?? 'v0.2.18 (20)',
+                            runtimeInfo?.displayLabel ?? 'v0.2.21 (23)',
                         onTap: () => runManualUpdateCheck(context, ref),
                       ),
                     ],

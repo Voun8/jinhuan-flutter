@@ -439,6 +439,33 @@ class SessionNotifier extends Notifier<SessionState> {
     }
   }
 
+  Future<void> saveCommunityOutfit(UserDeco next) async {
+    if (!state.isLoggedIn) throw const JinhuanApiException(message: '请先登录');
+    final api = ref.read(jinhuanApiClientProvider);
+    final id = state.currentUser.id;
+    final response = await api.updateProfile(deco: next);
+    if (!ref.mounted ||
+        state.currentUser.id != id ||
+        ref.read(jinhuanApiClientProvider) != api) {
+      throw const JinhuanApiException(message: '登录状态已变化，请重新打开工坊');
+    }
+    if (!response.containsKey('deco')) {
+      throw const JinhuanApiException(message: '服务器未确认装扮，请刷新后重试');
+    }
+    final saved = UserDeco.fromJson(
+      response['deco'] as Map<String, dynamic>?,
+      fancy: state.currentUser.deco.fancyName,
+    );
+    if (saved.community.length != next.community.length ||
+        next.community.entries.any((e) => saved.community[e.key] != e.value)) {
+      throw const JinhuanApiException(message: '装扮已变化，请刷新后重试');
+    }
+    state = state.copyWith(
+      currentUser: state.currentUser.copyWith(deco: saved),
+      clearError: true,
+    );
+  }
+
   Future<void> equipSkin(String skinId) => equipBubbleSkin(skinId);
 
   Future<void> updateCustomTitle(String title) => updateDeco(title: title);

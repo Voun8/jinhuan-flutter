@@ -4,9 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/bubble_skin_box.dart';
-import '../../core/widgets/fancy_name_text.dart';
-import '../../core/widgets/jinhuan_avatar.dart';
-import '../../core/widgets/jinhuan_cached_image.dart';
+import '../../core/network/jinhuan_api_client.dart';
+import '../../data/models/skin_model.dart';
+import '../chat/chat_message_skin.dart';
+import '../chat/chat_skin_css.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
@@ -25,14 +26,10 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   int _activeTab = 0;
   String _selectedCategory = '全部';
   bool _titleInitialized = false;
+  String? _previewId;
+  bool _saving = false;
 
-  static const _titlePresets = [
-    '摸鱼圣体',
-    '梗图收藏家',
-    '画猜战神',
-    '熬夜冠军',
-    'Linux.DO',
-  ];
+  static const _titlePresets = ['摸鱼圣体', '梗图收藏家', '画猜战神', '熬夜冠军', 'Linux.DO'];
 
   @override
   void dispose() {
@@ -45,6 +42,19 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
     final p = context.jinhuan;
     final session = ref.watch(sessionProvider);
     final user = session.currentUser;
+    final catalog = _activeTab == 1
+        ? ref.watch(communityCatalogProvider)
+        : null;
+    final items = catalog?.value?.values.toList() ?? session.skinsCatalog;
+    final selected = items.where((item) => item.id == _previewId).firstOrNull;
+    final preview = _activeTab == 1 && selected != null
+        ? user.copyWith(
+            deco: user.deco.withCommunity({
+              ...user.deco.community,
+              for (final key in selected.components.keys) key: selected.id,
+            }),
+          )
+        : user;
 
     if (!_titleInitialized) {
       _titleController.text = user.deco.title;
@@ -90,7 +100,8 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
             child: _LiveChatPreviewCard(
-              user: user,
+              user: preview,
+              previewName: _activeTab == 1 ? selected?.name : null,
               previewDark: _previewDark,
             ),
           ),
@@ -113,7 +124,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
           Expanded(
             child: switch (_activeTab) {
               0 => _buildBuiltinSkinsTab(context, user),
-              1 => _buildCommunityPacksTab(context, session, user),
+              1 => _communityTab(items, selected, catalog!, session),
               _ => _buildTitleTab(context, user),
             },
           ),
@@ -132,8 +143,8 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
     final filtered = _selectedCategory == '全部'
         ? BubbleSkinCatalog.all
         : BubbleSkinCatalog.all
-            .where((s) => s.category == _selectedCategory)
-            .toList();
+              .where((s) => s.category == _selectedCategory)
+              .toList();
 
     final equipped = BubbleSkinCatalog.resolve(user.deco.bubbleSkin).id;
 
@@ -191,20 +202,171 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
               mainAxisSpacing: 10,
               childAspectRatio: 1.05,
             ),
-            delegate: SliverChildBuilderDelegate(
-              (ctx, i) {
-                final skin = filtered[i];
-                final isEquipped = skin.id == equipped;
-                return _BuiltinSkinTile(
-                  skin: skin,
-                  isEquipped: isEquipped,
-                  onTap: () {
-                    ref.read(sessionProvider.notifier).equipSkin(skin.id);
-                    JinhuanToast.show(context, '已装备「${skin.displayName}」');
-                  },
+            delegate: SliverChildBuilderDelegate((ctx, i) {
+              final skin = filtered[i];
+              final isEquipped = skin.id == equipped;
+              return _BuiltinSkinTile(
+                skin: skin,
+                isEquipped: isEquipped,
+                onTap: () {
+                  ref.read(sessionProvider.notifier).equipSkin(skin.id);
+                  JinhuanToast.show(context, '已装备「${skin.displayName}」');
+                },
+              );
+            }, childCount: filtered.length),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _communityTab(
+    List<CommunitySkinItem> items,
+    CommunitySkinItem? selected,
+    AsyncValue<Map<String, CommunitySkinItem>> catalog,
+    SessionState session,
+  ) {
+    final rights = session.isLoggedIn ? ref.watch(_bubbleRights) : null;
+    void reload() {
+      ref.invalidate(communityCatalogProvider);
+      ref.invalidate(_bubbleRights);
+      ChatMessageSkin.retryStyles(ref);
+    }
+
+    if (items.isEmpty) {
+      if (catalog.isLoading) {
+        return const Center(child: CircularProgressIndicator.adaptive());
+      }
+      return Center(
+        child: TextButton(
+          onPressed: reload,
+          child: Text(catalog.hasError ? '目录加载失败，点此重试' : '暂无投稿，点此刷新'),
+        ),
+      );
+    }
+    final parts = selected == null
+        ? <ChatSkinPart>[]
+        : ChatSkinPart.values
+              .where((p) => selected.components.containsKey(p.name))
+              .toList();
+    final ready = [
+      if (selected != null)
+        for (final p in parts) ChatMessageSkin.partReady(ref, selected.id, p),
+    ];
+    final failed = ready.any((r) => r.hasError || r.value == false);
+    final hasBubble = parts.contains(ChatSkinPart.bubble);
+    final canUseBubble =
+        rights?.value?.all == true ||
+        rights?.value?.owned.contains(selected?.id) == true;
+    final wearable = parts
+        .where((p) => p != ChatSkinPart.bubble || canUseBubble)
+        .toList();
+    final current = session.currentUser.deco.community;
+    final worn =
+        selected != null &&
+        wearable.isNotEmpty &&
+        wearable.every((p) => current[p.name] == selected.id);
+    final pending =
+        ready.any((r) => r.isLoading) ||
+        (hasBubble && rights?.isLoading == true);
+    return Column(
+      children: [
+        if (catalog.hasError ||
+            failed ||
+            (hasBubble && rights?.hasError == true))
+          TextButton(onPressed: reload, child: const Text('装扮或使用权限加载失败，点击重试')),
+        if (selected != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    !session.isLoggedIn
+                        ? '登录后可使用'
+                        : pending
+                        ? '正在加载预览…'
+                        : hasBubble && !canUseBubble
+                        ? '气泡仅供预览，可使用其余部件'
+                        : _partLabels(parts),
+                  ),
+                ),
+                FilledButton(
+                  onPressed:
+                      !session.isLoggedIn ||
+                          catalog.hasError ||
+                          failed ||
+                          pending ||
+                          _saving ||
+                          wearable.isEmpty ||
+                          (hasBubble && rights?.hasError == true)
+                      ? null
+                      : () => _saveOutfit(selected, wearable, worn),
+                  child: Text(
+                    _saving
+                        ? '保存中…'
+                        : worn
+                        ? '确认取下'
+                        : '确认使用',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () async {
+              reload();
+              await ref
+                  .read(communityCatalogProvider.future)
+                  .then<void>((_) {}, onError: (Object _) {});
+            },
+            child: ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+              itemCount: items.length,
+              itemBuilder: (context, i) {
+                final item = items[i];
+                final previewing = selected?.id == item.id;
+                final parts = ChatSkinPart.values.where(
+                  (p) => item.components.containsKey(p.name),
+                );
+                return Card(
+                  child: ListTile(
+                    selected: previewing,
+                    title: Text(
+                      item.name.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${item.author} · ${_partLabels(parts)}'),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: _SubmissionSample(
+                            item: item,
+                            user: session.currentUser,
+                          ),
+                        ),
+                      ],
+                    ),
+                    trailing: Text(
+                      previewing
+                          ? '预览中'
+                          : current.containsValue(item.id)
+                          ? '已佩戴'
+                          : '预览',
+                    ),
+                    onTap: _saving
+                        ? null
+                        : () => setState(
+                            () => _previewId = previewing ? null : item.id,
+                          ),
+                  ),
                 );
               },
-              childCount: filtered.length,
             ),
           ),
         ),
@@ -212,157 +374,48 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
     );
   }
 
-  Widget _buildCommunityPacksTab(
-    BuildContext context,
-    SessionState session,
-    JinhuanUser user,
-  ) {
-    final p = context.jinhuan;
-    final items = session.skinsCatalog;
-    if (items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(CupertinoIcons.sparkles, size: 42, color: p.text3),
-              const SizedBox(height: 12),
-              Text(
-                '暂无已加载的社区投稿装扮',
-                style: TextStyle(fontSize: 15, color: p.text2),
-              ),
-              const SizedBox(height: 14),
-              CupertinoButton.filled(
-                borderRadius: BorderRadius.circular(999),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 22,
-                  vertical: 10,
-                ),
-                onPressed: () =>
-                    ref.read(sessionProvider.notifier).refreshSession(),
-                child: const Text('刷新社区装扮'),
-              ),
-            ],
-          ),
-        ),
-      );
+  String _partLabels(Iterable<ChatSkinPart> parts) => parts
+      .map(
+        (part) => switch (part) {
+          ChatSkinPart.title => '称号',
+          ChatSkinPart.bubble => '气泡',
+          ChatSkinPart.badge => '徽章',
+          ChatSkinPart.reply => '回应框',
+          ChatSkinPart.frame => '头像框',
+        },
+      )
+      .join(' / ');
+
+  Future<void> _saveOutfit(
+    CommunitySkinItem item,
+    List<ChatSkinPart> wearable,
+    bool remove,
+  ) async {
+    if (_saving) return;
+    final deco = ref.read(sessionProvider).currentUser.deco;
+    final parts = deco.community;
+    for (final part in wearable) {
+      if (remove) {
+        parts.remove(part.name);
+      } else {
+        parts[part.name] = item.id;
+      }
     }
-
-    return ListView.separated(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(
-        16,
-        4,
-        16,
-        MediaQuery.paddingOf(context).bottom + 24,
-      ),
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (ctx, i) {
-        final item = items[i];
-        final isEquipped = user.deco.bubbleSkin == item.id;
-        final frameUrl = item.components['frame']?.imageUrl;
-        final badgeUrl = item.components['badge']?.imageUrl;
-        final parts = item.components.keys.map((k) {
-          return switch (k) {
-            'bubble' => '气泡',
-            'frame' => '头像框',
-            'badge' => '徽章',
-            'title' => '头衔',
-            'reply' => '回应',
-            _ => k,
-          };
-        }).toList();
-
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  color: p.surface2,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: (frameUrl ?? badgeUrl) != null
-                    ? Image(
-                        image: jinhuanCachedImage(
-                          context,
-                          (frameUrl ?? badgeUrl)!,
-                          54,
-                        ),
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => Center(
-                          child: Icon(
-                            CupertinoIcons.sparkles,
-                            color: p.primary,
-                          ),
-                        ),
-                      )
-                    : Center(
-                        child: Icon(CupertinoIcons.sparkles, color: p.primary),
-                      ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: p.text,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '作者 ${item.author}${parts.isNotEmpty ? ' · ${parts.join(' / ')}' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, color: p.text2),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 7,
-                ),
-                minimumSize: Size.zero,
-                borderRadius: BorderRadius.circular(999),
-                color: isEquipped ? p.surface2 : p.primary,
-                onPressed: () {
-                  ref.read(sessionProvider.notifier).equipSkin(item.id);
-                  JinhuanToast.show(context, '已应用「${item.name}」');
-                },
-                child: Text(
-                  isEquipped ? '已装备' : '使用',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isEquipped ? p.text2 : p.primaryInk,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(sessionProvider.notifier)
+          .saveCommunityOutfit(deco.withCommunity(parts));
+      if (!mounted) return;
+      setState(() => _previewId = null);
+      JinhuanToast.show(context, remove ? '已取下装扮' : '已应用可用部件');
+    } on JinhuanApiException catch (error) {
+      if (mounted) {
+        JinhuanToast.show(context, error.message, type: JinhuanToastType.error);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   Widget _buildTitleTab(BuildContext context, JinhuanUser user) {
@@ -499,96 +552,126 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
   }
 }
 
+class _SubmissionSample extends ConsumerWidget {
+  const _SubmissionSample({required this.item, required this.user});
+  final CommunitySkinItem item;
+  final JinhuanUser user;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final part = const [
+      ChatSkinPart.bubble,
+      ChatSkinPart.reply,
+      ChatSkinPart.badge,
+      ChatSkinPart.frame,
+      ChatSkinPart.title,
+    ].where((p) => item.components.containsKey(p.name)).firstOrNull;
+    if (part == null) return const Text('暂无可预览的部件');
+    final ready = ChatMessageSkin.partReady(ref, item.id, part);
+    if (ready.isLoading && !ready.hasValue) {
+      return const LinearProgressIndicator();
+    }
+    if (ready.value != true) return const Text('预览加载失败，点击查看');
+    final sample = user.copyWith(
+      deco: const UserDeco().withCommunity({part.name: item.id}),
+    );
+    final skin = ChatMessageSkin.resolve(ref, sample);
+    return IgnorePointer(
+      child: switch (part) {
+        ChatSkinPart.bubble => skin.messageBubble(
+          mine: true,
+          width: 260,
+          child: const Text('你好呀'),
+        ),
+        ChatSkinPart.frame => skin.avatar(sample, showBotBadge: false),
+        ChatSkinPart.reply => ChatMessageSkin.replyFrame(
+          ref,
+          sample.deco,
+          mine: true,
+          child: const Text('收到啦'),
+          fallback: (child) => child,
+        ),
+        ChatSkinPart.badge ||
+        ChatSkinPart.title => skin.identity(context, sample),
+      },
+    );
+  }
+}
+
+final _bubbleRights = FutureProvider.autoDispose(
+  (ref) => ref.watch(jinhuanApiClientProvider).getCommunityBubbleRights(),
+);
+
 class _LiveChatPreviewCard extends StatelessWidget {
   const _LiveChatPreviewCard({
     required this.user,
     required this.previewDark,
+    this.previewName,
   });
-
   final JinhuanUser user;
   final bool previewDark;
+  final String? previewName;
 
   @override
   Widget build(BuildContext context) {
-    final previewTheme =
-        previewDark ? JinhuanTheme.deepForest : JinhuanTheme.warmPaper;
-    final skinMeta = BubbleSkinCatalog.resolve(user.deco.bubbleSkin);
-
     return Theme(
-      data: previewTheme,
-      child: Builder(
-        builder: (stageCtx) {
-          final sp = stageCtx.jinhuan;
-          return Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: sp.bg,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: sp.line, width: 0.5),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
+      data: previewDark ? JinhuanTheme.deepForest : JinhuanTheme.warmPaper,
+      child: Consumer(
+        builder: (context, ref, _) {
+          final p = context.jinhuan;
+          final skin = ChatMessageSkin.resolve(ref, user);
+          return Material(
+            color: p.bg,
+            borderRadius: BorderRadius.circular(16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * .31,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '当前装备 · ${skinMeta.displayName}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: sp.text2,
-                      ),
+                      previewName == null ? '当前装扮' : '预览 · $previewName',
+                      style: TextStyle(color: p.text2, fontSize: 12),
                     ),
-                    const Spacer(),
-                    Text(
-                      skinMeta.category,
-                      style: TextStyle(fontSize: 11.5, color: sp.text3),
+                    const SizedBox(height: 10),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        skin.avatar(user, showBotBadge: false),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              skin.identity(context, user),
+                              const SizedBox(height: 8),
+                              skin.messageBubble(
+                                mine: true,
+                                width: MediaQuery.sizeOf(context).width,
+                                child: const Text('今天也要开心呀！'),
+                              ),
+                              if (user.deco.communityReply != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: ChatMessageSkin.replyFrame(
+                                    ref,
+                                    user.deco,
+                                    mine: true,
+                                    child: const Text('收到啦'),
+                                    fallback: (child) => child,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          FancyNameText(
-                            name: user.displayName,
-                            title: user.deco.title.isEmpty
-                                ? null
-                                : user.deco.title,
-                            fancyName: user.deco.fancyName,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: sp.text,
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          BubbleSkinBox(
-                            skinId: user.deco.bubbleSkin,
-                            isMe: true,
-                            child: const Text(
-                              '这套气泡皮肤在群聊里超好看！',
-                              style: TextStyle(fontSize: 14, height: 1.4),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    JinhuanAvatar(
-                      name: user.displayName,
-                      imageUrl: user.avatar,
-                      size: 36,
-                      tier: user.deco.badgeTier,
-                    ),
-                  ],
-                ),
-              ],
+              ),
             ),
           );
         },
@@ -619,9 +702,7 @@ class _BuiltinSkinTile extends StatelessWidget {
         decoration: BoxDecoration(
           color: p.surface,
           borderRadius: BorderRadius.circular(16),
-          border: isEquipped
-              ? Border.all(color: p.primary, width: 1.8)
-              : null,
+          border: isEquipped ? Border.all(color: p.primary, width: 1.8) : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

@@ -5,7 +5,13 @@ String? mediaAssetUrl(Object? raw) {
   if (value == null || value.isEmpty) return null;
   final uri = Uri.tryParse(value);
   if (value.startsWith('/') || uri?.hasScheme == true) return value;
-  return value.startsWith('img/') ? '/$value' : '/img/$value';
+  if (value.startsWith('img/') ||
+      value.startsWith('stickers/') ||
+      value.startsWith('emoji/') ||
+      value.startsWith('assets/')) {
+    return '/$value';
+  }
+  return '/img/$value';
 }
 
 bool _isMediaKind(String? value) =>

@@ -508,11 +508,19 @@ class ChatReplyPreview {
 }
 
 class ChatGroupListing {
-  const ChatGroupListing(this.groups, {this.canManage, this.dmUnread});
+  const ChatGroupListing(
+    this.groups, {
+    this.canManage,
+    this.dmUnread,
+    this.abyssEntry,
+  });
 
   factory ChatGroupListing.fromJson(Map<String, dynamic> data) =>
       ChatGroupListing(
         ChatGroup.listFromJson(data['groups']),
+        abyssEntry: ChatGroup.listFromJson(data['gone'])
+            .where((group) => group.abyss != null && group.id > 0)
+            .firstOrNull,
         canManage: data['can_manage'] is bool
             ? data['can_manage'] as bool
             : null,
@@ -520,6 +528,7 @@ class ChatGroupListing {
       );
 
   final List<ChatGroup> groups;
+  final ChatGroup? abyssEntry;
   final bool? canManage;
   final int? dmUnread;
 }

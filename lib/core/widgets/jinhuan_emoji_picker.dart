@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -9,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../network/jinhuan_api_client.dart';
 import '../storage/app_preferences.dart';
 import '../storage/sticker_preview_cache.dart';
 import '../theme/jinhuan_theme.dart';
@@ -28,6 +28,8 @@ const Map<String, String> kJinhuanStickerExt = {
   'touhou': 'webp',
   'nga': 'png',
   'ac': 'png',
+  'paiju': 'webp',
+  'paijuka': 'webp',
 };
 
 const Map<String, String> kJinhuanFluentEmojiImg = {
@@ -84,10 +86,10 @@ const Map<String, String> _kPackMerge = {
 String jinhuanStickerUrl(
   String pack,
   String name, {
+  String origin = AppPreferencesState.defaultMainServerUrl,
   String? extOverride,
   bool thumb = false,
 }) {
-  final origin = AppPreferencesState.defaultMainServerUrl;
   if (thumb && (pack == 'heartgif' || pack == 'touhou')) {
     return '$origin/stickers/$pack/thumbs/$name.webp';
   }
@@ -121,61 +123,73 @@ class EmojiCatalogData {
   final Map<String, String> extMap;
 }
 
-const _emojiCatalogCacheKey = 'emojiPickerCatalog';
-
-final emojiCatalogProvider = StreamProvider<EmojiCatalogData>((ref) async* {
-  final preferences = await SharedPreferences.getInstance();
-  final saved = preferences.getString(_emojiCatalogCacheKey);
-  Map<String, dynamic>? cached;
-  if (saved != null) {
-    try {
-      final json = jsonDecode(saved);
-      if (json is Map<String, dynamic>) cached = json;
-    } on FormatException {
-      await preferences.remove(_emojiCatalogCacheKey);
+final emojiCatalogProvider = StreamProvider.autoDispose<EmojiCatalogData>(
+  retry: (_, _) => null,
+  (ref) async* {
+    final api = ref.watch(jinhuanApiClientProvider);
+    final origin = api.serverOrigin;
+    final cacheKey = origin == AppPreferencesState.defaultMainServerUrl
+        ? 'emojiPickerCatalog'
+        : 'emojiPickerCatalog:$origin';
+    final timer = Timer(const Duration(minutes: 10), ref.invalidateSelf);
+    ref.onDispose(timer.cancel);
+    final preferences = await SharedPreferences.getInstance();
+    final saved = preferences.getString(cacheKey);
+    Map<String, dynamic>? cached;
+    if (saved != null) {
+      try {
+        final json = jsonDecode(saved);
+        if (json is Map<String, dynamic>) cached = json;
+      } on FormatException {
+        await preferences.remove(cacheKey);
+      }
     }
-  }
-  if (cached != null) yield _buildEmojiCatalog(cached);
+    if (cached != null) yield buildEmojiCatalog(cached);
 
-  final dio = Dio(
-    BaseOptions(
-      baseUrl: AppPreferencesState.defaultMainServerUrl,
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 12),
-    ),
-  );
-
-  Future<Object?> fetch(String path) async {
-    try {
-      return (await dio.get<Object?>(path)).data;
-    } on DioException {
-      return null;
+    if (!ref.mounted) return;
+    Future<Object?> fetch(String file) async {
+      try {
+        return await api.getStickerManifest(file);
+      } on JinhuanApiException {
+        return null;
+      } on FormatException {
+        return null;
+      }
     }
-  }
 
-  final [me, packs, dupes] = await Future.wait([
-    fetch('/api/me'),
-    fetch('/stickers/packs.json'),
-    fetch('/stickers/dupes.json'),
-  ]);
-  dio.close();
-  final groups = me is Map<String, dynamic> ? me['emoji_groups'] : null;
-  final catalog = {
-    'groups': groups is List ? groups : cached?['groups'],
-    'packs': packs is List ? packs : cached?['packs'],
-    'dupes': dupes is Map<String, dynamic> ? dupes : cached?['dupes'],
-  };
-  final updated = jsonEncode(catalog);
-  if (cached == null || updated != saved) {
-    yield _buildEmojiCatalog(catalog);
-    if (catalog.values.any((part) => part != null)) {
-      await preferences.setString(_emojiCatalogCacheKey, updated);
+    final [packs, extra, dupes] = await Future.wait([
+      fetch('packs'),
+      fetch('extra-packs'),
+      fetch('dupes'),
+    ]);
+    if (!ref.mounted) return;
+    final catalog = {
+      'packs': packs is List ? packs : cached?['packs'],
+      'extra': extra is List ? extra : cached?['extra'],
+      'dupes': dupes is Map<String, dynamic> ? dupes : cached?['dupes'],
+    };
+    final updated = jsonEncode(catalog);
+    if (packs is! List && extra is! List && cached == null) {
+      final retry = Timer(const Duration(seconds: 30), ref.invalidateSelf);
+      ref.onDispose(retry.cancel);
+      throw const JinhuanApiException(message: '表情库加载失败');
     }
-  }
-});
+    if (cached == null || updated != saved) {
+      yield buildEmojiCatalog(catalog);
+      if (catalog.values.any((part) => part != null)) {
+        await preferences.setString(cacheKey, updated);
+      }
+    }
+  },
+);
 
-EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
+EmojiCatalogData buildEmojiCatalog(Map<String, dynamic> catalog) {
   final extMap = Map<String, String>.from(kJinhuanStickerExt);
+  final unicodeTabs = _unicodeTabs(catalog['groups']);
+  return _packCatalog(catalog, extMap, unicodeTabs);
+}
+
+List<EmojiTabGroup> _unicodeTabs(Object? rawGroups) {
   final unicodeTabs = <EmojiTabGroup>[
     const EmojiTabGroup(
       key: 'recent',
@@ -207,7 +221,7 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
     ),
   ];
 
-  if (catalog['groups'] case final List groups) {
+  if (rawGroups case final List groups) {
     for (final g in groups.whereType<Map<String, dynamic>>()) {
       final label = (g['label'] ?? '').toString();
       final items = (g['items'] is List)
@@ -226,60 +240,73 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
     }
   }
 
+  return unicodeTabs;
+}
+
+EmojiCatalogData _packCatalog(
+  Map<String, dynamic> catalog,
+  Map<String, String> extMap,
+  List<EmojiTabGroup> unicodeTabs,
+) {
   final packTabs = <EmojiTabGroup>[];
   final dupes = catalog['dupes'];
-  if (catalog['packs'] case final List packs) {
-    final rawPacks = packs.whereType<Map<String, dynamic>>();
-    final merged = <String, List<Map<String, dynamic>>>{};
+  final base = (catalog['packs'] as List? ?? const [])
+      .whereType<Map<String, dynamic>>();
+  final keys = base.map((pack) => pack['key']).toSet();
+  final rawPacks = base.followedBy(
+    (catalog['extra'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((p) => !keys.contains(p['key'])),
+  );
+  final merged = <String, List<Map<String, dynamic>>>{};
 
-    for (final p in rawPacks) {
-      if (p['hidden'] == true) continue;
-      final key = (p['key'] ?? '').toString();
-      final ext = p['ext']?.toString();
-      if (key.isNotEmpty && ext != null && ext.isNotEmpty) {
-        extMap.putIfAbsent(key, () => ext);
-      }
-      final tabKey = (p['tab'] ?? key).toString();
-      final rawLabel = (p['label'] ?? key).toString();
-      final label = key == 'muscle'
-          ? '💗'
-          : (_kPackMerge[tabKey] ?? rawLabel.replaceFirst(RegExp(r'^L站·'), ''));
-      merged.putIfAbsent(label, () => []).add(p);
+  for (final p in rawPacks) {
+    final key = (p['key'] ?? '').toString();
+    final ext = p['ext']?.toString();
+    if (key.isEmpty) continue;
+    if (ext != null && RegExp(r'^[a-zA-Z0-9]+$').hasMatch(ext)) {
+      extMap[key] = ext;
     }
+    if (p['hidden'] == true) continue;
+    final tabKey = (p['tab'] ?? key).toString();
+    final rawLabel = (p['label'] ?? key).toString();
+    final label = key == 'muscle'
+        ? '💗'
+        : (_kPackMerge[tabKey] ?? rawLabel.replaceFirst(RegExp(r'^L站·'), ''));
+    merged.putIfAbsent(label, () => []).add(p);
+  }
 
-    final entries = merged.entries.toList()
-      ..sort((a, b) {
-        if (a.key == '💗') return -1;
-        if (b.key == '💗') return 1;
-        return 0;
-      });
+  final entries = merged.entries.toList()
+    ..sort((a, b) {
+      if (a.key == '💗') return -1;
+      if (b.key == '💗') return 1;
+      return 0;
+    });
 
-    for (final e in entries) {
-      final seen = <String>{};
-      final items = <String>[];
-      for (final p in e.value) {
-        final key = (p['key'] ?? '').toString();
-        final rawItems = p['items'];
-        if (rawItems is List) {
-          for (final item in rawItems) {
-            final token = '$key:$item';
-            if ((dupes is! Map || !dupes.containsKey(token)) &&
-                seen.add(token)) {
-              items.add(token);
-            }
+  for (final e in entries) {
+    final seen = <String>{};
+    final items = <String>[];
+    for (final p in e.value) {
+      final key = (p['key'] ?? '').toString();
+      final rawItems = p['items'];
+      if (rawItems is List) {
+        for (final item in rawItems) {
+          final token = '$key:$item';
+          if ((dupes is! Map || !dupes.containsKey(token)) && seen.add(token)) {
+            items.add(token);
           }
         }
       }
-      if (items.isNotEmpty) {
-        packTabs.add(
-          EmojiTabGroup(
-            key: 'p:${e.key}',
-            label: e.key,
-            items: items,
-            isPack: true,
-          ),
-        );
-      }
+    }
+    if (items.isNotEmpty) {
+      packTabs.add(
+        EmojiTabGroup(
+          key: 'p:${e.key}',
+          label: e.key,
+          items: items,
+          isPack: true,
+        ),
+      );
     }
   }
 
@@ -292,7 +319,7 @@ EmojiCatalogData _buildEmojiCatalog(Map<String, dynamic> catalog) {
 
 /// Renders either a Unicode emoji, a Fluent emoji PNG, or a `52dmeme.com`
 /// sticker image (`pack:name`) with automatic format fallback.
-class JinhuanEmojiGlyph extends StatelessWidget {
+class JinhuanEmojiGlyph extends ConsumerWidget {
   const JinhuanEmojiGlyph({
     super.key,
     required this.emojiKey,
@@ -309,14 +336,24 @@ class JinhuanEmojiGlyph extends StatelessWidget {
   final bool pickerPreview;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final origin = ref.watch(
+      jinhuanApiClientProvider.select((api) => api.serverOrigin),
+    );
     final colonIdx = emojiKey.indexOf(':');
     if (colonIdx > 0) {
       final pack = emojiKey.substring(0, colonIdx);
       final name = emojiKey.substring(colonIdx + 1);
-      final primaryExt = extMap?[pack] ?? kJinhuanStickerExt[pack] ?? 'png';
+      final primaryExt =
+          extMap?[pack] ??
+          ref.watch(
+            emojiCatalogProvider.select((v) => v.value?.extMap[pack]),
+          ) ??
+          kJinhuanStickerExt[pack] ??
+          'png';
       return _FallbackStickerImage(
-        key: ValueKey((pack, name, primaryExt, thumb, pickerPreview)),
+        key: ValueKey((origin, pack, name, primaryExt, thumb, pickerPreview)),
+        origin: origin,
         pack: pack,
         name: name,
         primaryExt: primaryExt,
@@ -331,7 +368,7 @@ class JinhuanEmojiGlyph extends StatelessWidget {
       return Image(
         image: _emojiImage(
           context,
-          '${AppPreferencesState.defaultMainServerUrl}/emoji/$fluentName.png',
+          '$origin/emoji/$fluentName.png',
           size,
           pickerPreview: pickerPreview,
         ),
@@ -370,6 +407,7 @@ ImageProvider<Object> _emojiImage(
 class _FallbackStickerImage extends StatefulWidget {
   const _FallbackStickerImage({
     super.key,
+    required this.origin,
     required this.pack,
     required this.name,
     required this.primaryExt,
@@ -378,6 +416,7 @@ class _FallbackStickerImage extends StatefulWidget {
     required this.pickerPreview,
   });
 
+  final String origin;
   final String pack;
   final String name;
   final String primaryExt;
@@ -410,14 +449,25 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
     return [
       if (widget.thumb &&
           (widget.pack == 'heartgif' || widget.pack == 'touhou'))
-        jinhuanStickerUrl(widget.pack, widget.name, thumb: true),
+        jinhuanStickerUrl(
+          widget.pack,
+          widget.name,
+          origin: widget.origin,
+          thumb: true,
+        ),
       jinhuanStickerUrl(
         widget.pack,
         widget.name,
+        origin: widget.origin,
         extOverride: widget.primaryExt,
       ),
       for (final ext in alts)
-        jinhuanStickerUrl(widget.pack, widget.name, extOverride: ext),
+        jinhuanStickerUrl(
+          widget.pack,
+          widget.name,
+          origin: widget.origin,
+          extOverride: ext,
+        ),
     ];
   }
 
@@ -426,7 +476,7 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
     final attempt = _attempt;
     if (attempt >= _candidates.length) {
       return Text(
-        widget.name,
+        '[${widget.pack}:${widget.name}]',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 10, color: context.jinhuan.text3),
@@ -493,7 +543,7 @@ class JinhuanReplyText extends StatefulWidget {
   State<JinhuanReplyText> createState() => _JinhuanReplyTextState();
 }
 
-const _stickerToken = r'\[([a-z]+):([a-z0-9_]+)\]';
+const _stickerToken = r'\[([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)\]';
 const jinhuanHttpLink = r'''https?://[^\s<>"'\x60）)\]】、，。；！？]+''';
 final _stickerPattern = RegExp(_stickerToken);
 // Match web linkify: at most 16 characters, not URL fragments or escaped ##.
@@ -514,9 +564,12 @@ List<String> jinhuanStandaloneStickerKeys(String body) {
 }
 
 class _JinhuanReplyTextState extends State<JinhuanReplyText> {
-  static final _linksAndStickers = RegExp('$_stickerToken|($jinhuanHttpLink)');
+  static const _shortcode = r'(?<![a-zA-Z0-9/:]):([a-z0-9_+-]+):';
+  static final _linksAndStickers = RegExp(
+    '$_stickerToken|($jinhuanHttpLink)|$_shortcode',
+  );
   static final _linksStickersAndTags = RegExp(
-    '$_stickerToken|($jinhuanHttpLink)|$_hashtagToken',
+    '$_stickerToken|($jinhuanHttpLink)|$_shortcode|$_hashtagToken',
   );
   final _linkRecognizers = <String, TapGestureRecognizer>{};
 
@@ -554,8 +607,6 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
 
     final pattern = widget.onOpenHashtag != null
         ? _linksStickersAndTags
-        : widget.onOpenLink == null
-        ? _stickerPattern
         : _linksAndStickers;
     final matches = pattern.allMatches(text).toList();
     if (matches.isEmpty) {
@@ -574,7 +625,26 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
         spans.add(TextSpan(text: text.substring(cursor, m.start)));
       }
       cursor = m.end;
-      final tag = widget.onOpenHashtag != null ? m[4] : null;
+      if (m[4] case final String code) {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Image(
+              image: jinhuanCachedImage(
+                context,
+                'https://cdn.ldstatic.com/images/emoji/twemoji/$code.png',
+                widget.stickerSize,
+              ),
+              width: widget.stickerSize,
+              height: widget.stickerSize,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => Text(':$code:', style: widget.style),
+            ),
+          ),
+        );
+        continue;
+      }
+      final tag = widget.onOpenHashtag != null ? m[5] : null;
       if (tag != null) {
         final recognizer = _linkRecognizers.putIfAbsent(
           '#$tag',
@@ -869,17 +939,27 @@ class _JinhuanEmojiPickerBoardState
   Widget build(BuildContext context) {
     final p = context.jinhuan;
     final asyncCatalog = ref.watch(emojiCatalogProvider);
+    final groups = ref.watch(
+      chatAppearanceCatalogProvider.select((v) => v.value?['emoji_groups']),
+    );
 
     return SizedBox(
       height: widget.height,
       child: asyncCatalog.when(
         loading: () => const Center(child: CupertinoActivityIndicator()),
-        error: (_, _) => const Center(child: Text('表情库加载失败')),
+        error: (_, _) => Center(
+          child: TextButton(
+            onPressed: () => ref.invalidate(emojiCatalogProvider),
+            child: const Text('表情库加载失败，点击重试'),
+          ),
+        ),
         data: (catalog) {
-          final allTabs = [...catalog.unicodeTabs, ...catalog.packTabs];
-          final activeTab = allTabs
-              .where((t) => t.key == _selectedTabKey)
-              .firstOrNull ??
+          final unicodeTabs = groups is List
+              ? _unicodeTabs(groups)
+              : catalog.unicodeTabs;
+          final allTabs = [...unicodeTabs, ...catalog.packTabs];
+          final activeTab =
+              allTabs.where((t) => t.key == _selectedTabKey).firstOrNull ??
               catalog.unicodeTabs.first;
 
           List<String> displayed;
@@ -893,9 +973,9 @@ class _JinhuanEmojiPickerBoardState
                           t.label.toLowerCase().contains(q)) &&
                       seen.add(item))
                     item,
-            ].take(120).toList();
+            ];
           } else {
-            displayed = activeTab.items.take(120).toList();
+            displayed = activeTab.items;
           }
 
           final isBigGrid = _query.trim().isEmpty && activeTab.isPack;
@@ -915,7 +995,7 @@ class _JinhuanEmojiPickerBoardState
               // Row 1: Unicode tabs (表情)
               _TabRow(
                 prefix: '表情',
-                tabs: catalog.unicodeTabs,
+                tabs: unicodeTabs,
                 selectedKey: _selectedTabKey,
                 onSelect: (k) => setState(() {
                   _selectedTabKey = k;
@@ -943,6 +1023,7 @@ class _JinhuanEmojiPickerBoardState
               // Grid
               Expanded(
                 child: GridView.builder(
+                  key: ValueKey((_selectedTabKey, _query)),
                   padding: const EdgeInsets.only(top: 8, bottom: 8),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: isBigGrid ? 6 : 8,

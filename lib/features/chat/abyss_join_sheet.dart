@@ -50,6 +50,9 @@ class _AbyssJoinSheetState extends ConsumerState<_AbyssJoinSheet> {
         },
       );
     }
+    if (mounted && data['joined'] == true) {
+      await _join(data);
+    }
     return data;
   }
 
@@ -142,7 +145,7 @@ class _AbyssJoinSheetState extends ConsumerState<_AbyssJoinSheet> {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  '每天北京时间 00:00 清空成员和消息。当天首次成功加入会获得一个随机身份。',
+                  '北京时间每天 00:00 清空成员和消息。每天首次入群会随机获得身份，累计等级加 1。',
                   style: TextStyle(color: p.text2, height: 1.45),
                 ),
                 const SizedBox(height: 16),
@@ -161,7 +164,10 @@ class _AbyssJoinSheetState extends ConsumerState<_AbyssJoinSheet> {
                 ),
                 if (identity != null && identity.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  Text('今日身份 · $identity', style: TextStyle(color: p.err)),
+                  Text(
+                    '今日身份 · $identity  Lv.$visits',
+                    style: TextStyle(color: p.err),
+                  ),
                 ],
                 const SizedBox(height: 20),
                 if (joined)

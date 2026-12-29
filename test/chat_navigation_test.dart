@@ -49,6 +49,12 @@ class _GuestSession extends SessionNotifier {
 class _ChatApi extends JinhuanApiClient {
   _ChatApi() : super(baseUrl: 'https://52dmeme.com');
 
+  @override
+  Future<Map<String, dynamic>> getChatAppearanceCatalog() async => {};
+
+  @override
+  Future<Object?> getStickerManifest(String file) async => const [];
+
   final reads = <int>[];
   final aroundRequests = <int?>[];
   final olderRequests = <int>[];
@@ -484,6 +490,60 @@ class _GroupSettingsApi extends _ChatMediaApi {
   @override
   Future<void> renameChatGroup(int groupId, String name) async {
     edits.add(('name', groupId, name));
+  }
+}
+
+class _JoinApi extends _ChatApi {
+  @override
+  Future<ChatMessagesPage> getGroupMessagesPage(
+    int groupId, {
+    int? after,
+    int? before,
+    int? around,
+    int? since,
+    bool includeTotal = true,
+  }) async => ChatMessagesPage(
+    items: [
+      _message(101).copyWith(systemKind: 'join', body: '加入了群聊'),
+      _message(102).copyWith(
+        sender: JinhuanUser.fromJson({
+          'id': 4,
+          'name': '群友',
+          'abyss_identity': '魅魔',
+          'abyss_visits': 17,
+        }),
+      ),
+    ],
+  );
+}
+
+class _AbyssApi extends _ChatApi {
+  bool joined = false;
+  int requests = 0;
+  @override
+  Future<ChatGroupListing> getChatGroups() async => ChatGroupListing.fromJson({
+    (joined ? 'groups' : 'gone'): [
+      {
+        'id': 1,
+        'name': '地狱修罗',
+        'abyss': {'visits': 5, 'day': 20},
+      },
+      if (!joined) {'id': 3, 'name': '其他已退群'},
+    ],
+  });
+  @override
+  Future<Map<String, dynamic>> getAbyssStatus() async => {
+    'id': 1,
+    'login_days': 15,
+    'messages': 252,
+    'open': true,
+    'joined': joined,
+  };
+  @override
+  Future<Map<String, dynamic>> joinAbyss(int groupId) async {
+    requests++;
+    joined = true;
+    return {'joined': true};
   }
 }
 
@@ -953,8 +1013,7 @@ void main() {
         .descendant(
           of: find.byWidgetPredicate(
             (widget) =>
-                widget is TextField &&
-                widget.decoration?.hintText == '匿名发言中，畅所欲言...',
+                widget is TextField && widget.decoration?.hintText == '匿名聊点什么…',
           ),
           matching: find.byType(EditableText),
         )
@@ -988,7 +1047,10 @@ void main() {
       final container = await _pumpRoom(tester, api);
       final namePosition = tester.getCenter(find.text(name));
       final titlePosition = tester.getCenter(find.text('正人君子'));
-      final timePosition = tester.getCenter(find.textContaining('#1 ·'));
+      expect(find.textContaining('#1 ·'), findsNothing);
+      final timePosition = tester.getCenter(
+        find.text(ChatFormatters.formatClock(_message(101).createdAt)),
+      );
       expect(titlePosition.dy, closeTo(namePosition.dy, 1));
       expect(timePosition.dy, greaterThan(titlePosition.dy));
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1105,6 +1167,55 @@ void main() {
     container.dispose();
   });
 
+  testWidgets(
+    'join messages include the public name and abyss levels stay visible',
+    (tester) async {
+      final container = await _pumpRoom(tester, _JoinApi());
+      expect(find.text('群友 加入了群聊'), findsOneWidget);
+      expect(find.text('魅魔'), findsOneWidget);
+      expect(find.text('Lv.17'), findsOneWidget);
+      expect(find.textContaining('#1'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    },
+  );
+
+  testWidgets('abyss is a group entry with a daily membership gate', (
+    tester,
+  ) async {
+    final api = _AbyssApi();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith(_Session.new),
+          jinhuanApiClientProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          theme: JinhuanTheme.light,
+          home: const ChatHubScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('其他已退群'), findsNothing);
+    expect(find.text('地狱修罗'), findsOneWidget);
+    await tester.tap(find.text('基础 3 级 · 每日重开'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatRoomScreen), findsNothing);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入今天的地狱修罗'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatRoomScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('地狱修罗'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatRoomScreen), findsOneWidget);
+    expect(api.requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shows standalone stickers without a chat bubble', (
     tester,
   ) async {
@@ -1139,8 +1250,16 @@ void main() {
     final container = await _pumpRoom(tester, api);
     try {
       expect(find.byTooltip('群管理'), findsNothing);
-      expect(find.byTooltip('发红包'), findsOneWidget);
-      expect(find.byTooltip('群红包袋'), findsOneWidget);
+      expect(find.byTooltip('发红包'), findsNothing);
+      expect(find.text('聊点什么…'), findsOneWidget);
+      await tester.tap(find.byTooltip('更多功能'));
+      await tester.pumpAndSettle();
+      for (final label in ['发红包', '群红包袋', '斗D主', '发送图片']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('消息收藏'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
       expect(find.byTooltip('表情贴纸'), findsOneWidget);
       await tester.tap(find.byTooltip('群设置'));
       await tester.pumpAndSettle();
