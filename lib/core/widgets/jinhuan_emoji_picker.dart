@@ -13,6 +13,7 @@ import '../storage/app_preferences.dart';
 import '../storage/sticker_preview_cache.dart';
 import '../theme/jinhuan_theme.dart';
 import 'jinhuan_cached_image.dart';
+import 'jinhuan_loading.dart';
 
 /// Official `52dmeme.com` sticker extension table (from live `app.js`).
 const Map<String, String> kJinhuanStickerExt = {
@@ -83,6 +84,8 @@ const Map<String, String> _kPackMerge = {
   'ld-xhs': '小红书',
 };
 
+final _kNumberedThumbPattern = RegExp(r'^(?:heartgif|touhou)_\d{3}$');
+
 String jinhuanStickerUrl(
   String pack,
   String name, {
@@ -91,7 +94,9 @@ String jinhuanStickerUrl(
   String? serverOrigin,
 }) {
   final origin = serverOrigin ?? AppPreferencesState.defaultMainServerUrl;
-  if (thumb && (pack == 'heartgif' || pack == 'touhou')) {
+  if (thumb &&
+      (pack == 'heartgif' || pack == 'touhou') &&
+      _kNumberedThumbPattern.hasMatch(name)) {
     return '$origin/stickers/$pack/thumbs/$name.webp';
   }
   final ext = extOverride ?? kJinhuanStickerExt[pack] ?? 'png';
@@ -473,7 +478,8 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
     ].where((e) => e != widget.primaryExt).toList();
     return [
       if (widget.thumb &&
-          (widget.pack == 'heartgif' || widget.pack == 'touhou'))
+          (widget.pack == 'heartgif' || widget.pack == 'touhou') &&
+          _kNumberedThumbPattern.hasMatch(widget.name))
         (
           url: jinhuanStickerUrl(
             widget.pack,
@@ -529,6 +535,9 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
     }
     final candidate = _candidates[attempt];
     final url = candidate.url;
+    final placeholderColor = context.jinhuan.surface2.withValues(
+      alpha: context.jinhuan.isDark ? 0.5 : 0.72,
+    );
     return Image(
       key: ValueKey(url),
       image: _emojiImage(context, url, widget.size, api: widget.api),
@@ -536,6 +545,16 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
       height: widget.size,
       fit: BoxFit.contain,
       frameBuilder: (_, child, frame, _) {
+        if (frame == null) {
+          return Container(
+            width: widget.size,
+            height: widget.size,
+            decoration: BoxDecoration(
+              color: placeholderColor,
+              borderRadius: BorderRadius.circular(10),
+            ),
+          );
+        }
         if (frame == 0 &&
             url != _entries.first.url &&
             _workingFallbacks[_fallbackKey] != url) {
@@ -562,7 +581,14 @@ class _FallbackStickerImageState extends State<_FallbackStickerImage> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _attempt == attempt) setState(() => _attempt += 1);
         });
-        return SizedBox(width: widget.size, height: widget.size);
+        return Container(
+          width: widget.size,
+          height: widget.size,
+          decoration: BoxDecoration(
+            color: placeholderColor,
+            borderRadius: BorderRadius.circular(10),
+          ),
+        );
       },
     );
   }
@@ -611,6 +637,7 @@ class JinhuanReplyText extends StatefulWidget {
     this.stickerSize = 20,
     this.maxLines,
     this.stylePresets = true,
+    this.compactPresets = false,
     this.onOpenLink,
     this.onOpenHashtag,
   });
@@ -620,6 +647,9 @@ class JinhuanReplyText extends StatefulWidget {
   final double stickerSize;
   final int? maxLines;
   final bool stylePresets;
+
+  /// 为 Boost 小胶囊等紧凑场景启用无描边/无重阴影的预设艺术字样式（对齐网页端 `.cm-boost .bz`）。
+  final bool compactPresets;
   final ValueChanged<Uri>? onOpenLink;
   final ValueChanged<String>? onOpenHashtag;
 
@@ -686,7 +716,14 @@ class _JinhuanReplyTextState extends State<JinhuanReplyText> {
     final maxLines = widget.maxLines;
     final presetIdx = kJinhuanBoostPresets.indexOf(text.trim());
     if (widget.stylePresets && presetIdx >= 0) {
-      return JinhuanBoostArtText(text: text.trim(), presetIndex: presetIdx);
+      return JinhuanBoostArtText(
+        text: text.trim(),
+        presetIndex: presetIdx,
+        fontSize: widget.compactPresets
+            ? (widget.style?.fontSize ?? 12.5)
+            : (widget.style?.fontSize ?? 14.5),
+        compact: widget.compactPresets,
+      );
     }
 
     final pattern = widget.onOpenHashtag != null
@@ -795,14 +832,72 @@ class JinhuanBoostArtText extends StatelessWidget {
     required this.text,
     required this.presetIndex,
     this.fontSize = 14.5,
+    this.compact = false,
   });
 
   final String text;
   final int presetIndex;
   final double fontSize;
 
+  /// 紧凑模式严格对齐网页端 `chat.css` 中 `:is(.cm-boost,.rp) .bz`：仅保留文字色/渐变，去掉边框/旋转/重投影。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
+    if (compact) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final base = TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w700,
+        height: 1.2,
+      );
+      if (presetIndex == 12) {
+        final colors = isDark
+            ? const [Color(0xFFF5A9CF), Color(0xFF9DCFFF), Color(0xFFA7E3AC)]
+            : const [Color(0xFFA83B75), Color(0xFF387CAC), Color(0xFF418E63)];
+        return ShaderMask(
+          shaderCallback: (bounds) => LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: colors,
+          ).createShader(bounds),
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: base.copyWith(color: Colors.white),
+          ),
+        );
+      }
+      final Color color = switch (presetIndex) {
+        0 => isDark ? const Color(0xFFFCA5A5) : const Color(0xFFE03131), // 善
+        1 => isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309), // 甚好
+        2 => isDark ? const Color(0xFFF9A8D4) : const Color(0xFFDB2777), // 欢欢
+        3 => isDark ? const Color(0xFFFDBA74) : const Color(0xFFEA580C), // 妈妈
+        4 => isDark ? const Color(0xFFC4B5FD) : const Color(0xFF7C3AED), // 666
+        5 => isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C), // 太地狱了
+        6 => isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309), // 神！
+        7 => isDark ? const Color(0xFFFCD34D) : const Color(0xFF854D0E), // 挂！
+        8 => isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1), // 我去~
+        9 => isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D), // 大大大
+        10 => isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0284C7), // 电！！
+        _ => isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6B7280), // 不讲不讲
+      };
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: base.copyWith(
+          color: color,
+          fontStyle: (presetIndex == 4 || presetIndex == 6 || presetIndex == 8 || presetIndex == 10)
+              ? FontStyle.italic
+              : FontStyle.normal,
+          decoration: presetIndex == 11 ? TextDecoration.lineThrough : null,
+          decorationColor: const Color(0xFFA855F7),
+          decorationStyle: presetIndex == 11 ? TextDecorationStyle.wavy : null,
+        ),
+      );
+    }
     return switch (presetIndex) {
       // 0: 善 (Red seal stamp)
       0 => Transform.rotate(
@@ -990,11 +1085,13 @@ class JinhuanEmojiPickerBoard extends ConsumerStatefulWidget {
     super.key,
     required this.onPick,
     this.height = 290,
+    this.padding = const EdgeInsets.fromLTRB(12, 10, 12, 8),
   });
 
   /// Returns raw Unicode emoji OR `[pack:name]` token for site stickers.
   final ValueChanged<String> onPick;
   final double height;
+  final EdgeInsetsGeometry padding;
 
   @override
   ConsumerState<JinhuanEmojiPickerBoard> createState() =>
@@ -1024,7 +1121,8 @@ class _JinhuanEmojiPickerBoardState
     return SizedBox(
       height: widget.height,
       child: asyncCatalog.when(
-        loading: () => const Center(child: CupertinoActivityIndicator()),
+        loading: () =>
+            const Center(child: JinhuanLoading(size: JinhuanLoadingSize.sm)),
         error: (_, _) => Center(
           child: TextButton(
             onPressed: () => ref.invalidate(emojiCatalogProvider),
@@ -1058,36 +1156,30 @@ class _JinhuanEmojiPickerBoardState
 
           final isBigGrid = _query.trim().isEmpty && activeTab.isPack;
 
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Search input
-              CupertinoSearchTextField(
-                controller: _searchCtrl,
-                placeholder: '搜索表情或表情包（如 bili / doge / 贴吧）',
-                style: TextStyle(color: p.text, fontSize: 13.5),
-                onChanged: (v) => setState(() => _query = v),
-              ),
-              const SizedBox(height: 8),
+          return Padding(
+            padding: widget.padding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Search input
+                CupertinoSearchTextField(
+                  controller: _searchCtrl,
+                  placeholder: '搜索表情或表情包（如 bili / doge / 贴吧）',
+                  backgroundColor: p.isDark
+                      ? const Color(0x16EBF4F0)
+                      : p.surface2,
+                  borderRadius: BorderRadius.circular(12),
+                  itemColor: p.text3,
+                  placeholderStyle: TextStyle(color: p.text3, fontSize: 13),
+                  style: TextStyle(color: p.text, fontSize: 13.5),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+                const SizedBox(height: 8),
 
-              // Row 1: Unicode tabs (表情)
-              _TabRow(
-                prefix: '表情',
-                tabs: unicodeTabs,
-                selectedKey: _selectedTabKey,
-                onSelect: (k) => setState(() {
-                  _selectedTabKey = k;
-                  _query = '';
-                  _searchCtrl.clear();
-                }),
-              ),
-              const SizedBox(height: 5),
-
-              // Row 2: Sticker packs (表情包)
-              if (catalog.packTabs.isNotEmpty)
+                // Row 1: Unicode tabs (表情)
                 _TabRow(
-                  prefix: '表情包',
-                  tabs: catalog.packTabs,
+                  prefix: '表情',
+                  tabs: unicodeTabs,
                   selectedKey: _selectedTabKey,
                   onSelect: (k) => setState(() {
                     _selectedTabKey = k;
@@ -1095,44 +1187,77 @@ class _JinhuanEmojiPickerBoardState
                     _searchCtrl.clear();
                   }),
                 ),
-              const SizedBox(height: 6),
-              Divider(height: 0.5, thickness: 0.5, color: p.line),
+                const SizedBox(height: 5),
 
-              // Grid
-              Expanded(
-                child: GridView.builder(
-                  key: ValueKey((_selectedTabKey, _query)),
-                  padding: const EdgeInsets.only(top: 8, bottom: 8),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: isBigGrid ? 6 : 8,
-                    mainAxisSpacing: 6,
-                    crossAxisSpacing: 6,
+                // Row 2: Sticker packs (表情包)
+                if (catalog.packTabs.isNotEmpty)
+                  _TabRow(
+                    prefix: '表情包',
+                    tabs: catalog.packTabs,
+                    selectedKey: _selectedTabKey,
+                    onSelect: (k) => setState(() {
+                      _selectedTabKey = k;
+                      _query = '';
+                      _searchCtrl.clear();
+                    }),
                   ),
-                  itemCount: displayed.length,
-                  itemBuilder: (ctx, i) {
-                    final key = displayed[i];
-                    return GestureDetector(
-                      onTap: () {
-                        final token = key.contains(':') ? '[$key]' : key;
-                        widget.onPick(token);
-                      },
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        alignment: Alignment.center,
-                        child: JinhuanEmojiGlyph(
-                          emojiKey: key,
-                          size: isBigGrid ? 36 : 26,
-                          extMap: catalog.extMap,
-                          thumb: true,
-                        ),
-                      ),
-                    );
-                  },
+                const SizedBox(height: 6),
+                Divider(
+                  height: 1,
+                  thickness: 0.6,
+                  color: p.isDark
+                      ? const Color(0x24C9A35A)
+                      : const Color(0x12000000),
                 ),
-              ),
-            ],
+
+                // Grid
+                Expanded(
+                  child: displayed.isEmpty
+                      ? Center(
+                          child: Text(
+                            '暂无匹配表情',
+                            style: TextStyle(color: p.text3, fontSize: 13),
+                          ),
+                        )
+                      : GridView.builder(
+                          key: ValueKey((_selectedTabKey, _query)),
+                          padding: const EdgeInsets.only(top: 10, bottom: 8),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: isBigGrid ? 5 : 8,
+                                mainAxisSpacing: isBigGrid ? 8 : 6,
+                                crossAxisSpacing: isBigGrid ? 8 : 6,
+                              ),
+                          itemCount: displayed.length,
+                          itemBuilder: (ctx, i) {
+                            final key = displayed[i];
+                            return Material(
+                              color: Colors.transparent,
+                              borderRadius: BorderRadius.circular(10),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  final token = key.contains(':')
+                                      ? '[$key]'
+                                      : key;
+                                  widget.onPick(token);
+                                },
+                                child: Center(
+                                  child: JinhuanEmojiGlyph(
+                                    emojiKey: key,
+                                    size: isBigGrid ? 50 : 26,
+                                    extMap: catalog.extMap,
+                                    thumb: true,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
           );
         },
       ),
@@ -1187,7 +1312,9 @@ class _TabRow extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: active ? p.primarySoft : Colors.transparent,
+                      color: active
+                          ? (p.isDark ? const Color(0x284EC49F) : p.primarySoft)
+                          : Colors.transparent,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     alignment: Alignment.center,
@@ -1196,7 +1323,9 @@ class _TabRow extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                        color: active ? p.primary : p.text2,
+                        color: active
+                            ? (p.isDark ? const Color(0xFF4EC49F) : p.primary)
+                            : p.text2,
                       ),
                     ),
                   ),

@@ -427,14 +427,47 @@ private final class NativeLiquidGlassTabBarView: NSObject, FlutterPlatformView, 
     self.tabBar.onHeightChanged = { [weak self] height in
       self?.channel.invokeMethod("heightChanged", arguments: Double(height))
     }
+
+    // 在 iOS 26 (Xcode 26 / Swift 6.2+) 上为独立 UITabBar 显式启用原生液态玻璃悬浮材质与透明外观
+    let glassHost = UIVisualEffectView()
+    glassHost.translatesAutoresizingMaskIntoConstraints = false
+    glassHost.clipsToBounds = true
+    glassHost.layer.cornerCurve = .continuous
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      let glass = UIGlassEffect(style: .regular)
+      glass.isInteractive = true
+      glassHost.effect = glass
+      glassHost.layer.cornerRadius = 31
+      let appearance = UITabBarAppearance()
+      appearance.configureWithTransparentBackground()
+      appearance.backgroundEffect = nil
+      appearance.shadowColor = .clear
+      self.tabBar.standardAppearance = appearance
+      self.tabBar.scrollEdgeAppearance = appearance
+      self.tabBar.isTranslucent = true
+    } else {
+      glassHost.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+      glassHost.layer.cornerRadius = 26
+    }
+    #else
+    glassHost.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+    glassHost.layer.cornerRadius = 26
+    #endif
+
+    self.container.addSubview(glassHost)
     self.tabBar.translatesAutoresizingMaskIntoConstraints = false
     self.container.addSubview(self.tabBar)
 
     NSLayoutConstraint.activate([
-      self.tabBar.leadingAnchor.constraint(equalTo: self.container.leadingAnchor),
-      self.tabBar.trailingAnchor.constraint(equalTo: self.container.trailingAnchor),
-      self.tabBar.topAnchor.constraint(equalTo: self.container.topAnchor),
-      self.tabBar.bottomAnchor.constraint(equalTo: self.container.bottomAnchor),
+      glassHost.leadingAnchor.constraint(equalTo: self.container.leadingAnchor, constant: 16),
+      glassHost.trailingAnchor.constraint(equalTo: self.container.trailingAnchor, constant: -16),
+      glassHost.topAnchor.constraint(equalTo: self.container.topAnchor, constant: 2),
+      glassHost.bottomAnchor.constraint(equalTo: self.container.bottomAnchor, constant: -8),
+      self.tabBar.leadingAnchor.constraint(equalTo: glassHost.leadingAnchor),
+      self.tabBar.trailingAnchor.constraint(equalTo: glassHost.trailingAnchor),
+      self.tabBar.topAnchor.constraint(equalTo: glassHost.topAnchor),
+      self.tabBar.bottomAnchor.constraint(equalTo: glassHost.bottomAnchor),
     ])
 
     applyConfig(args)

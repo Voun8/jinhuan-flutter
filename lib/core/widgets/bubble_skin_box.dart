@@ -155,6 +155,21 @@ abstract final class BubbleSkinCatalog {
       description: '掌机经典绿屏，直角像素硬阴影',
     ),
     BubbleSkinMeta(
+      id: 'pixel',
+      displayName: '像素黑白',
+      category: '经典',
+      previewColors: [Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+      textColor: Color(0xFF111111),
+      borderColor: Color(0xFF111111),
+      borderWidth: 3,
+      shadowColor: Color(0xFF111111),
+      hardShadow: true,
+      isPixel: true,
+      isMonospace: true,
+      radius: 0,
+      description: '纯白底、黑色硬边与等宽字体',
+    ),
+    BubbleSkinMeta(
       id: 'petal',
       displayName: '樱吹雪',
       category: '贴纸',
@@ -164,6 +179,17 @@ abstract final class BubbleSkinCatalog {
       defaultStamp: '🌸',
       radius: 18,
       description: '淡粉樱瓣斜渐变，轻盈春风质感',
+    ),
+    BubbleSkinMeta(
+      id: 'sakura',
+      displayName: '樱粉渐变',
+      category: '贴纸',
+      previewColors: [Color(0xFFFFF1F6), Color(0xFFFFC7DC)],
+      textColor: Color(0xFF881337),
+      borderColor: Color(0xFFF3A5C1),
+      defaultStamp: '🌸',
+      radius: 18,
+      description: '樱粉渐变与右下樱花点缀',
     ),
     BubbleSkinMeta(
       id: 'boba',
@@ -191,6 +217,18 @@ abstract final class BubbleSkinCatalog {
       defaultStamp: '⚡',
       radius: 10,
       description: '霓虹青蓝夜色，左侧洋红能量灯条',
+    ),
+    BubbleSkinMeta(
+      id: 'neon',
+      displayName: '霓虹蓝',
+      category: '经典',
+      previewColors: [Color(0xFF0D0F1A), Color(0xFF0D0F1A)],
+      textColor: Color(0xFFB9F7FF),
+      borderColor: Color(0xFF37E8FF),
+      shadowColor: Color(0xFF37E8FF),
+      defaultStamp: '⚡',
+      radius: 10,
+      description: '深黑蓝底与青色霓虹辉光边框',
     ),
     BubbleSkinMeta(
       id: 'prism',
@@ -425,9 +463,6 @@ abstract final class BubbleSkinCatalog {
   /// Alias map so alternate names (`sakura`, `pixel`, `neon`, `cat`) resolve
   /// seamlessly to their rich visual styles.
   static const Map<String, String> _aliases = {
-    'sakura': 'petal',
-    'pixel': 'bit',
-    'neon': 'cyber',
     'cat': 'paw',
     'plain': 'default',
     'none': 'default',

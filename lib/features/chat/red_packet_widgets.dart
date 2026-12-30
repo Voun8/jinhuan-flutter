@@ -9,6 +9,7 @@ import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_colors.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
@@ -86,10 +87,8 @@ class SendRedPacketSheet extends ConsumerStatefulWidget {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => SendRedPacketSheet(
-        groupId: groupId,
-        groupName: groupName,
-      ),
+      builder: (_) =>
+          SendRedPacketSheet(groupId: groupId, groupName: groupName),
     );
   }
 
@@ -148,7 +147,9 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
   }
 
   /// 校验是否包含换行或 Unicode 控制字符（与服务端 `[\p{Cc}\p{Cf}]` 对齐）。
-  static final _controlCharPattern = RegExp(r'[\x00-\x1F\x7F\u200B-\u200F\u202A-\u202E]');
+  static final _controlCharPattern = RegExp(
+    r'[\x00-\x1F\x7F\u200B-\u200F\u202A-\u202E]',
+  );
 
   Future<void> _submit() async {
     if (_submitting) return;
@@ -232,15 +233,13 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
 
     final effectivePrompt = switch (_type) {
       _SendPacketType.phrase => rawPrompt,
-      _SendPacketType.cipher =>
-        rawPrompt.isNotEmpty ? rawPrompt : '解开字谜，带走好运！',
+      _SendPacketType.cipher => rawPrompt.isNotEmpty ? rawPrompt : '解开字谜，带走好运！',
       _ => rawPrompt.isNotEmpty ? rawPrompt : '恭喜发财，摸鱼尽欢！',
     };
 
     // 同一表单重试复用同一 nonce，防止弱网重试重复扣款。
-    final nonce =
-        _pendingNonce ??=
-            'jh-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(999999).toString().padLeft(6, '0')}';
+    final nonce = _pendingNonce ??=
+        'jh-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(999999).toString().padLeft(6, '0')}';
 
     setState(() {
       _submitting = true;
@@ -329,10 +328,7 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
               ),
               _buildHeaderBanner(me.coins),
               const SizedBox(height: 16),
-              Text(
-                '选择红包玩法',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              Text('选择红包玩法', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -395,9 +391,8 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
               const SizedBox(height: 6),
               Text(
                 '${_type.desc}；不能领取自己发出的 D币红包，过期余款自动退回钱包。',
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: p.text3),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: p.text3),
               ),
               const SizedBox(height: 14),
               Row(
@@ -521,10 +516,7 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
               const SizedBox(height: 12),
               if (_type == _SendPacketType.phrase ||
                   _type == _SendPacketType.cipher) ...[
-                Text(
-                  '奖励分配方式',
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
+                Text('奖励分配方式', style: Theme.of(context).textTheme.labelMedium),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -648,10 +640,7 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
                 const SizedBox(height: 12),
               ],
               if (_type == _SendPacketType.cipher) ...[
-                Text(
-                  '字谜玩法',
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
+                Text('字谜玩法', style: Theme.of(context).textTheme.labelMedium),
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
@@ -675,9 +664,8 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
                 const SizedBox(height: 6),
                 Text(
                   RedPacketRules.cipherGames[_cipherGame]?.hint ?? '',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: p.text3),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: p.text3),
                 ),
                 const SizedBox(height: 10),
                 Text(
@@ -756,9 +744,8 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
                     child: Text(
                       perSharePreview,
                       style: JinhuanTheme.tabular(
-                        Theme.of(
-                          context,
-                        ).textTheme.bodySmall!.copyWith(color: p.text2),
+                        Theme.of(context).textTheme.bodySmall!
+                            .copyWith(color: p.text2),
                       ),
                     ),
                   ),
@@ -791,13 +778,11 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         if (_submitting) ...[
-                          const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: JinhuanColors.redPacketInk,
-                            ),
+                          const JinhuanLoading(
+                            dimension: 15,
+                            strokeWidth: 2,
+                            color: JinhuanColors.redPacketInk,
+                            secondaryColor: JinhuanColors.redPacketInk,
                           ),
                           const SizedBox(width: 8),
                         ],
@@ -840,10 +825,7 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
           ],
         ),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: JinhuanColors.redPacketShadow,
-          width: 2,
-        ),
+        border: Border.all(color: JinhuanColors.redPacketShadow, width: 2),
         boxShadow: const [JinhuanColors.hardComicShadow],
       ),
       child: Row(
@@ -899,7 +881,9 @@ class _SendRedPacketSheetState extends ConsumerState<SendRedPacketSheet> {
             ),
           ),
           IconButton(
-            onPressed: _submitting ? null : () => Navigator.of(context).pop(false),
+            onPressed: _submitting
+                ? null
+                : () => Navigator.of(context).pop(false),
             icon: const Icon(
               LucideIcons.x,
               size: 18,
@@ -1386,13 +1370,11 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             if (_opening) ...[
-                              const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Color(0xFF9A3412),
-                                ),
+                              const JinhuanLoading(
+                                dimension: 15,
+                                strokeWidth: 2,
+                                color: Color(0xFF9A3412),
+                                secondaryColor: Color(0xFF9A3412),
                               ),
                               const SizedBox(width: 8),
                               const Text(
@@ -1440,7 +1422,9 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                       gameMeta.hint,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: JinhuanColors.redPacketInk.withValues(alpha: 0.7),
+                        color: JinhuanColors.redPacketInk.withValues(
+                          alpha: 0.7,
+                        ),
                         fontSize: 11.5,
                       ),
                     ),
@@ -1538,9 +1522,7 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                   ),
                 ],
                 GestureDetector(
-                  onTap: _opening
-                      ? null
-                      : () => _handleOpen(rp, currentUserId),
+                  onTap: _opening ? null : () => _handleOpen(rp, currentUserId),
                   child: AnimatedBuilder(
                     animation: _flipController,
                     builder: (context, child) {
@@ -1669,7 +1651,10 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                 duration: const Duration(milliseconds: 120),
                 opacity: used ? 0.35 : 1,
                 child: Container(
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 7,
@@ -2065,7 +2050,9 @@ class _RedPacketOpenDialogState extends ConsumerState<RedPacketOpenDialog>
                       ),
                       decoration: BoxDecoration(
                         color: isKing
-                            ? JinhuanColors.redPacketGold.withValues(alpha: 0.72)
+                            ? JinhuanColors.redPacketGold.withValues(
+                                alpha: 0.72,
+                              )
                             : Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(

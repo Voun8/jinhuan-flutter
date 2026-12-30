@@ -96,12 +96,12 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     info: JinhuanColors.lightInfo,
     infoSoft: JinhuanColors.lightInfoSoft,
     cardShadow: JinhuanColors.cardShadowLight,
-    glassFill: Color(0x9EFFFFFF), // Luminous pearl-warm glaze (alpha ~0.62)
-    glassRimBright: Color(0xD9FFFFFF), // Bright top-left specular rim (alpha ~0.85)
-    glassRimSoft: Color(0x4D1F6B4F), // Pine-refracted bottom-right edge (alpha ~0.30)
+    glassFill: Color(0xC7FFFFFF),
+    glassRimBright: Color(0xE6FFFFFF),
+    glassRimSoft: Color(0x3D1F6B4F),
     glassShadow: BoxShadow(
-      color: Color(0x1A172D25),
-      blurRadius: 24,
+      color: Color(0x1F162B23),
+      blurRadius: 26,
       spreadRadius: -2,
       offset: Offset(0, 10),
     ),
@@ -134,12 +134,12 @@ class JinhuanPalette extends ThemeExtension<JinhuanPalette> {
     info: JinhuanColors.darkInfo,
     infoSoft: JinhuanColors.darkInfoSoft,
     cardShadow: JinhuanColors.cardShadowDark,
-    glassFill: Color(0xA61D3329), // Smoky luminous forest-obsidian glaze
-    glassRimBright: Color(0x73E8EFEA), // Crisp luminous top-left rim
-    glassRimSoft: Color(0x4DB7CE78), // Subtle apple-green refracted edge
+    glassFill: Color(0xC21F332B),
+    glassRimBright: Color(0x52D2E8DA),
+    glassRimSoft: Color(0x3D52D18A),
     glassShadow: BoxShadow(
-      color: Color(0x52040A07),
-      blurRadius: 28,
+      color: Color(0x660A1410),
+      blurRadius: 30,
       spreadRadius: -2,
       offset: Offset(0, 12),
     ),
@@ -447,9 +447,12 @@ abstract final class JinhuanTheme {
       splashFactory: InkSparkle.splashFactory,
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
           TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
         },
       ),
       dividerTheme: DividerThemeData(

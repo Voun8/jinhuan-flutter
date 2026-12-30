@@ -890,6 +890,9 @@ class ChatReplyPreview {
     this.avatar,
     this.hasImage = false,
     this.deleted = false,
+    this.thumb,
+    this.file,
+    this.mediaExpired = false,
   });
 
   final int id;
@@ -899,6 +902,9 @@ class ChatReplyPreview {
   final String? avatar;
   final bool hasImage;
   final bool deleted;
+  final String? thumb;
+  final String? file;
+  final bool mediaExpired;
 
   ChatReplyPreview copyWith({
     int? id,
@@ -908,6 +914,9 @@ class ChatReplyPreview {
     String? avatar,
     bool? hasImage,
     bool? deleted,
+    String? thumb,
+    String? file,
+    bool? mediaExpired,
   }) {
     return ChatReplyPreview(
       id: id ?? this.id,
@@ -917,10 +926,15 @@ class ChatReplyPreview {
       avatar: avatar ?? this.avatar,
       hasImage: hasImage ?? this.hasImage,
       deleted: deleted ?? this.deleted,
+      thumb: thumb ?? this.thumb,
+      file: file ?? this.file,
+      mediaExpired: mediaExpired ?? this.mediaExpired,
     );
   }
 
   factory ChatReplyPreview.fromJson(Map<String, dynamic> json) {
+    final rawThumb = json['thumb']?.toString().trim();
+    final rawFile = json['file']?.toString().trim();
     return ChatReplyPreview(
       id: (json['id'] as num?)?.toInt() ?? 0,
       username: (json['username'] ?? '').toString(),
@@ -931,8 +945,12 @@ class ChatReplyPreview {
           json['image'] == true ||
           (json['image'] is String && (json['image'] as String).isNotEmpty) ||
           json['hasImage'] == true ||
-          json['thumb'] is String,
+           rawThumb != null && rawThumb.isNotEmpty,
       deleted: json['deleted'] == true,
+      thumb: rawThumb != null && rawThumb.isNotEmpty ? rawThumb : null,
+      file: rawFile != null && rawFile.isNotEmpty ? rawFile : null,
+      mediaExpired:
+          json['media_expired'] == true || json['mediaExpired'] == true,
     );
   }
 
@@ -945,6 +963,9 @@ class ChatReplyPreview {
       if (avatar != null) 'avatar': avatar,
       'image': hasImage,
       'deleted': deleted,
+      if (thumb != null) 'thumb': thumb,
+      if (file != null) 'file': file,
+      if (mediaExpired) 'media_expired': true,
     };
   }
 }

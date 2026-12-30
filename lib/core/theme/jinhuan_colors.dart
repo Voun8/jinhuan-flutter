@@ -12,34 +12,34 @@ abstract final class JinhuanColors {
   // ---------------------------------------------------------------------------
   // Apple iOS 26 Minimalist Light (Clean neutral canvas + pine forest accent)
   // ---------------------------------------------------------------------------
-  static const Color lightBg = Color(0xFFF2F2F7);
+  static const Color lightBg = Color(0xFFF6F5EF);
   static const Color lightSurface = Color(0xFFFFFFFF);
-  static const Color lightSurface2 = Color(0xFFEBEBF0);
-  static const Color lightSurface3 = Color(0xFFE2E2E8);
-  static const Color lightLine = Color(0x1F000000);
-  static const Color lightText = Color(0xFF111815);
-  static const Color lightText2 = Color(0xFF5A6560);
-  static const Color lightText3 = Color(0xFF8E9792);
-  static const Color lightPrimary = Color(0xFF1B6B4F);
+  static const Color lightSurface2 = Color(0xFFECEEE7);
+  static const Color lightSurface3 = Color(0xFFE3E7DD);
+  static const Color lightLine = Color(0x14162B23);
+  static const Color lightText = Color(0xFF162B23);
+  static const Color lightText2 = Color(0xFF53635A);
+  static const Color lightText3 = Color(0xFF7E8C84);
+  static const Color lightPrimary = Color(0xFF1F6B4F);
   static const Color lightPrimaryInk = Color(0xFFFFFFFF);
-  static const Color lightPrimarySoft = Color(0xFFE4F2EC);
-  static const Color brandAccent = Color(0xFF8CC46B);
+  static const Color lightPrimarySoft = Color(0xFFE6EFE8);
+  static const Color brandAccent = Color(0xFFB7CE78);
 
   // ---------------------------------------------------------------------------
   // Apple iOS 26 Minimalist Dark (True OLED black + elevated system dark cards)
   // ---------------------------------------------------------------------------
-  static const Color darkBg = Color(0xFF000000);
-  static const Color darkSurface = Color(0xFF1C1C1E);
-  static const Color darkSurface2 = Color(0xFF2C2C2E);
-  static const Color darkSurface3 = Color(0xFF3A3A3C);
-  static const Color darkLine = Color(0x26FFFFFF);
-  static const Color darkText = Color(0xFFF5F7F6);
+  static const Color darkBg = Color(0xFF0F1B16);
+  static const Color darkSurface = Color(0xFF172721);
+  static const Color darkSurface2 = Color(0xFF1F332B);
+  static const Color darkSurface3 = Color(0xFF274036);
+  static const Color darkLine = Color(0x1AD2E8DA);
+  static const Color darkText = Color(0xFFF4F5EE);
   static const Color darkTextBright = Color(0xFFFFFFFF);
-  static const Color darkText2 = Color(0xFFAEAEB2);
-  static const Color darkText3 = Color(0xFF8E8E93);
-  static const Color darkPrimary = Color(0xFF32D583);
-  static const Color darkPrimaryInk = Color(0xFF082216);
-  static const Color darkPrimarySoft = Color(0xFF163226);
+  static const Color darkText2 = Color(0xFFA9B8AF);
+  static const Color darkText3 = Color(0xFF73847A);
+  static const Color darkPrimary = Color(0xFF52D18A);
+  static const Color darkPrimaryInk = Color(0xFF0A1F16);
+  static const Color darkPrimarySoft = Color(0x2452D18A);
 
   // ---------------------------------------------------------------------------
   // Semantic Status Colors
@@ -51,8 +51,8 @@ abstract final class JinhuanColors {
 
   static const Color lightGold = Color(0xFFB7791F);
   static const Color lightGoldSoft = Color(0xFFFBF1DF);
-  static const Color darkGold = Color(0xFFE0A64A);
-  static const Color darkGoldSoft = Color(0xFF33291A);
+  static const Color darkGold = Color(0xFFE2AE56);
+  static const Color darkGoldSoft = Color(0x29E2AE56);
 
   static const Color lightOk = Color(0xFF1F8A5B);
   static const Color lightOkSoft = Color(0xFFE4F5EC);

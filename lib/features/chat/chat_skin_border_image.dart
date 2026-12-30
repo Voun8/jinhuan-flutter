@@ -15,6 +15,7 @@ class SkinBorderImage {
     this.outset = EdgeInsets.zero,
     this.repeatX = 'stretch',
     this.repeatY = 'stretch',
+    this.autoSides = const [false, false, false, false],
   });
 
   final String source;
@@ -26,6 +27,9 @@ class SkinBorderImage {
   /// `border-image-repeat` 水平与垂直重复模式（`stretch` | `repeat` | `round` | `space`）。
   final String repeatX;
   final String repeatY;
+
+  /// 标记各边（上、右、下、左）的 `border-image-width` 是否为 `auto`（按 CSS 规范取对应 slice 像素值）。
+  final List<bool> autoSides;
 
   static const _repeatModes = {'stretch', 'repeat', 'round', 'space'};
 
@@ -130,6 +134,15 @@ class SkinBorderImage {
     final repeatX = repeatWords.firstOrNull ?? 'stretch';
     final repeatY = repeatWords.elementAtOrNull(1) ?? repeatX;
 
+    final widthWords = skinCssWords(width ?? '');
+    bool isAutoSide(int index) {
+      final word =
+          widthWords.elementAtOrNull(index) ??
+          widthWords.elementAtOrNull(index == 3 ? 1 : 0) ??
+          widthWords.firstOrNull;
+      return word == 'auto';
+    }
+
     final slices = skinCssWords(slice ?? '100%');
     return SkinBorderImage(
       source,
@@ -139,6 +152,12 @@ class SkinBorderImage {
       outset: outset == null ? EdgeInsets.zero : dimensions(outset, border),
       repeatX: repeatX,
       repeatY: repeatY,
+      autoSides: [
+        isAutoSide(0),
+        isAutoSide(1),
+        isAutoSide(2),
+        isAutoSide(3),
+      ],
     );
   }
 }
@@ -236,16 +255,19 @@ class _BorderArtPainter extends CustomPainter {
     final targetX = _grid(
       -border.outset.left,
       size.width + border.outset.horizontal,
-      border.width.left,
-      border.width.right,
+      border.autoSides[3] ? x.left.clamp(0, sourceWidth) : border.width.left,
+      border.autoSides[1] ? x.right.clamp(0, sourceWidth) : border.width.right,
     );
     final targetY = _grid(
       -border.outset.top,
       size.height + border.outset.vertical,
-      border.width.top,
-      border.width.bottom,
+      border.autoSides[0] ? y.top.clamp(0, sourceHeight) : border.width.top,
+      border.autoSides[2] ? y.bottom.clamp(0, sourceHeight) : border.width.bottom,
     );
-    final paint = Paint()..filterQuality = FilterQuality.low;
+    // 关闭抗锯齿并提升采样质量，避免九宫格拉伸接缝出现细微透底竖线（如「黑猫守瓶」）。
+    final paint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..isAntiAlias = false;
     for (var row = 0; row < 3; row++) {
       for (var column = 0; column < 3; column++) {
         if (!border.fill && row == 1 && column == 1) continue;

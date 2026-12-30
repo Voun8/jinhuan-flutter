@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -26,23 +28,14 @@ class AutumnScreen extends ConsumerStatefulWidget {
 }
 
 class _AutumnScreenState extends ConsumerState<AutumnScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+    with TickerProviderStateMixin {
+  TabController? _tabController;
+  List<String> _tabKeys = const [];
   final Set<int> _revealedTaggedIds = {};
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      if (_tabController.indexIsChanging) return;
-      final notifier = ref.read(autumnProvider.notifier);
-      if (_tabController.index == 1) {
-        notifier.ensureLeapLoaded();
-      } else if (_tabController.index == 2) {
-        notifier.ensureTaggedLoaded();
-      }
-    });
     Future<void>.microtask(() {
       final user = ref.read(sessionProvider).currentUser;
       // 即使本地缓存暂未同步 autumnAccess，也以服务端 `/api/autumn/home` 为准实时探测一次。
@@ -54,8 +47,36 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
 
   @override
   void dispose() {
-    _tabController.dispose();
+    _tabController?.dispose();
     super.dispose();
+  }
+
+  void _syncTabController(AutumnState state) {
+    final keys = state.home?.boards.map((e) => e.$1).toList() ?? const <String>[];
+    if (keys.isEmpty || keys.length == _tabKeys.length &&
+        _tabKeys.asMap().entries.every((e) => e.value == keys[e.key])) {
+      return;
+    }
+    final oldKey = _tabController == null || _tabKeys.isEmpty
+        ? null
+        : _tabKeys[_tabController!.index.clamp(0, _tabKeys.length - 1)];
+    _tabController?.dispose();
+    _tabKeys = keys;
+    var index = oldKey == null ? 0 : _tabKeys.indexOf(oldKey);
+    if (index < 0) index = 0;
+    _tabController = TabController(length: _tabKeys.length, vsync: this, initialIndex: index);
+    _tabController!.addListener(() {
+      if (_tabController!.indexIsChanging || _tabController!.index >= _tabKeys.length) return;
+      final key = _tabKeys[_tabController!.index];
+      final notifier = ref.read(autumnProvider.notifier);
+      if (key == 'miss') {
+        notifier.loadMissWall();
+      } else if (key == 'tagged') {
+        notifier.ensureTaggedLoaded();
+      } else {
+        notifier.ensureBoardLoaded(key);
+      }
+    });
   }
 
   void _showToast(String message) {
@@ -406,6 +427,7 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
   Widget build(BuildContext context) {
     final state = ref.watch(autumnProvider);
     final user = ref.watch(sessionProvider).currentUser;
+    _syncTabController(state);
 
     // 明确无权限：服务端返回 403 / autumn_members_only，或本地已知未登录且无权限。
     final showGate = state.accessDenied || (!user.autumnAccess && state.home == null && !state.isLoadingHome && state.homeError == null);
@@ -425,15 +447,14 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
               ),
             ),
         ],
-        bottom: state.home == null
+        bottom: state.home == null || _tabController == null
             ? null
             : TabBar(
-                controller: _tabController,
-                tabs: const [
-                  Tab(text: '好久不见'),
-                  Tab(text: '跃进'),
-                  Tab(text: '标签图片'),
-                ],
+                controller: _tabController!,
+                isScrollable: state.home!.boards.length > 4,
+                labelColor: _autumnAccent(context),
+                indicatorColor: _autumnAccent(context),
+                tabs: [for (final board in state.home!.boards) Tab(text: board.$2)],
               ),
       ),
       body: state.isLoadingHome && state.home == null
@@ -448,12 +469,17 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
               actionLabel: '重试',
               onAction: () => ref.read(autumnProvider.notifier).loadHome(),
             )
+          : _tabController == null
+          ? const SizedBox.shrink()
           : TabBarView(
-              controller: _tabController,
+              controller: _tabController!,
               children: [
-                _buildMissTab(context, state),
-                _buildLeapTab(context, state),
-                _buildTaggedTab(context, state),
+                for (final board in state.home!.boards)
+                  board.$1 == 'miss'
+                      ? _buildMissTab(context, state)
+                      : board.$1 == 'tagged'
+                      ? _buildTaggedTab(context, state)
+                      : _buildBoardTab(context, state, board.$1, board.$2),
               ],
             ),
     );
@@ -675,24 +701,185 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
     );
   }
 
-  Widget _buildLeapTab(BuildContext context, AutumnState state) {
-    final p = context.jinhuan;
-    final notifier = ref.read(autumnProvider.notifier);
-    final config = state.leapConfig;
+  Color _autumnAccent(BuildContext context) =>
+      context.jinhuan.isDark ? const Color(0xFFE89A5A) : const Color(0xFFA8431F);
 
-    if (state.isLoadingLeap && state.leapPosts.isEmpty && config == null) {
+  Color _autumnCategoryColor(BuildContext context, String category) {
+    final dark = context.jinhuan.isDark;
+    return switch (category) {
+      'biz' => dark ? const Color(0xFFE6A75C) : const Color(0xFFB4661A),
+      'love' => dark ? const Color(0xFFF0909F) : const Color(0xFFB83A52),
+      'study' => dark ? const Color(0xFF83C0DE) : const Color(0xFF2F6F8F),
+      'life' => dark ? const Color(0xFFA5CF8C) : const Color(0xFF4D7A3A),
+      'res' => dark ? const Color(0xFFBFAEF0) : const Color(0xFF6A55A5),
+      _ => _autumnAccent(context),
+    };
+  }
+
+  String _formatAutumnTime(int epoch, {required bool dateOnly}) {
+    if (epoch <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(epoch * 1000).toLocal();
+    final now = DateTime.now();
+    if (dateOnly &&
+        dt.year == now.year &&
+        dt.month == now.month &&
+        dt.day == now.day) {
+      return '今天';
+    }
+    final ymd =
+        '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    if (dateOnly) return ymd;
+    return '$ymd ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  }
+
+  Widget _buildSubtagDropdown(
+    BuildContext context, {
+    required List<AutumnSubtag> subtags,
+    required String value,
+    required ValueChanged<String> onChanged,
+  }) {
+    final p = context.jinhuan;
+    final current = subtags.any((e) => e.id == value) ? value : '';
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.line),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: current,
+          isDense: true,
+          style: TextStyle(fontSize: 12.5, color: p.text),
+          icon: Icon(LucideIcons.chevronDown, size: 15, color: p.text2),
+          items: [
+            const DropdownMenuItem<String>(
+              value: '',
+              child: Text('全部细分标签'),
+            ),
+            for (final tag in subtags)
+              DropdownMenuItem<String>(
+                value: tag.id,
+                child: Text(tag.name),
+              ),
+          ],
+          onChanged: (next) => onChanged(next ?? ''),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBoardTab(
+    BuildContext context,
+    AutumnState state,
+    String boardKey,
+    String boardLabel,
+  ) {
+    final p = context.jinhuan;
+    final accent = _autumnAccent(context);
+    final user = ref.watch(sessionProvider).currentUser;
+    final notifier = ref.read(autumnProvider.notifier);
+    final board = state.boardState(boardKey);
+    final config = board.config;
+
+    if (board.isLoading && board.posts.isEmpty && config == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (state.leapError != null && state.leapPosts.isEmpty) {
+    if (board.error != null && board.posts.isEmpty && config == null) {
       return JinhuanEmptyState(
-        title: '无法加载跃进栏目',
-        subtitle: state.leapError,
+        title: '无法加载$boardLabel栏目',
+        subtitle: board.error,
         icon: LucideIcons.bookOpen,
         actionLabel: '重试',
-        onAction: () => notifier.loadLeap(refresh: true),
+        onAction: () => notifier.loadBoard(boardKey, refresh: true),
       );
     }
 
+    // 严格栏目（如 XP）18+ 门禁确认
+    if (config != null &&
+        config.isStrict &&
+        !state.strictConfirmedUserIds.contains(user.id)) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxWidth: 460),
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: p.line),
+              boxShadow: [p.cardShadow],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.leaf, color: accent, size: 36),
+                const SizedBox(height: 10),
+                Text(
+                  config.label,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '请先确认下面的内容。',
+                  style: TextStyle(fontSize: 13.5, color: p.text2),
+                ),
+                const SizedBox(height: 12),
+                for (final rule in config.rules)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('· ', style: TextStyle(color: accent)),
+                        Expanded(
+                          child: Text(
+                            rule,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.5,
+                              color: p.text,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        child: const Text('离开'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: accent),
+                        onPressed: () {
+                          notifier.confirmStrictGate(user.id);
+                          notifier.ensureBoardLoaded(boardKey);
+                        },
+                        child: const Text('我已年满 18 周岁'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final strict = config?.isStrict == true;
     return Column(
       children: [
         Padding(
@@ -700,146 +887,273 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
           child: Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      JinhuanTagChip(
-                        label: '全部',
-                        compact: true,
-                        selected:
-                            state.leapCategory.isEmpty && !state.leapMineOnly,
-                        onTap: () => notifier.loadLeap(
-                          category: '',
-                          mineOnly: false,
-                          refresh: true,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      if (config != null)
-                        for (final (k, label) in config.categories) ...[
-                          JinhuanTagChip(
-                            label: label,
-                            compact: true,
-                            selected: state.leapCategory == k,
-                            onTap: () => notifier.loadLeap(
-                              category: k,
-                              mineOnly: false,
-                              refresh: true,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                      JinhuanTagChip(
-                        label: '我发的',
-                        compact: true,
-                        selected: state.leapMineOnly,
-                        onTap: () => notifier.loadLeap(
-                          category: '',
-                          mineOnly: !state.leapMineOnly,
-                          refresh: true,
-                        ),
-                      ),
-                    ],
-                  ),
+                child: Text(
+                  config?.intro.isNotEmpty == true
+                      ? config!.intro
+                      : boardLabel,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: p.text2),
                 ),
               ),
+              if (config?.mod == true) ...[
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => AutumnBoardReportsScreen(
+                          boardKey: boardKey,
+                          boardLabel: config!.label,
+                        ),
+                      ),
+                    );
+                  },
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('处理举报', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
               if (config != null) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.primary,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
                   onPressed: () async {
                     final pid = await Navigator.of(context).push<String>(
                       MaterialPageRoute<String>(
-                        builder: (_) => AutumnLeapComposeScreen(config: config),
+                        builder: (_) => AutumnLeapComposeScreen(
+                          boardKey: boardKey,
+                          config: config,
+                        ),
                       ),
                     );
                     if (pid != null && pid.isNotEmpty && context.mounted) {
                       await Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => AutumnLeapDetailScreen(pid: pid),
+                          builder: (_) => AutumnLeapDetailScreen(
+                            boardKey: boardKey,
+                            pid: pid,
+                          ),
                         ),
                       );
                     }
                   },
-                  icon: const Icon(LucideIcons.penLine, size: 15),
-                  label: const Text('写一篇'),
+                  icon: const Icon(LucideIcons.penLine, size: 14),
+                  label: const Text('写一篇', style: TextStyle(fontSize: 12.5)),
                 ),
               ],
             ],
           ),
         ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          child: Row(
+            children: [
+              _buildAutumnChip(
+                context,
+                label: '全部',
+                selected: board.category.isEmpty && !board.mineOnly,
+                accent: accent,
+                onTap: () => notifier.loadBoard(
+                  boardKey,
+                  category: '',
+                  mineOnly: false,
+                  refresh: true,
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (config != null)
+                for (final (k, label) in config.categories) ...[
+                  _buildAutumnChip(
+                    context,
+                    label: label,
+                    selected: board.category == k,
+                    accent: accent,
+                    onTap: () => notifier.loadBoard(
+                      boardKey,
+                      category: k,
+                      mineOnly: false,
+                      refresh: true,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              _buildAutumnChip(
+                context,
+                label: '我发的',
+                selected: board.mineOnly,
+                accent: accent,
+                onTap: () => notifier.loadBoard(
+                  boardKey,
+                  category: '',
+                  mineOnly: !board.mineOnly,
+                  refresh: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              _buildSubtagDropdown(
+                context,
+                subtags: state.subtags,
+                value: board.subtag,
+                onChanged: (nextSubtag) => notifier.loadBoard(
+                  boardKey,
+                  subtag: nextSubtag,
+                  refresh: true,
+                ),
+              ),
+              const Spacer(),
+              if (board.isLoading && board.posts.isNotEmpty)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+        ),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => notifier.loadLeap(refresh: true),
-            child: state.leapPosts.isEmpty
-                ? ListView(
-                    children: const [
-                      JinhuanEmptyState(
-                        title: '这里还没有落笔',
-                        subtitle: '分享生意、情感、学习、生活体会或实用资源吧。',
-                        icon: LucideIcons.feather,
-                      ),
-                    ],
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
-                    itemCount:
-                        state.leapPosts.length + (state.leapNext != null ? 1 : 0),
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      if (index == state.leapPosts.length) {
-                        return Center(
-                          child: OutlinedButton(
-                            onPressed: state.isLoadingLeap
-                                ? null
-                                : () => notifier.loadLeap(),
-                            child: Text(state.isLoadingLeap ? '加载中…' : '再看一些'),
-                          ),
-                        );
-                      }
-                      final post = state.leapPosts[index];
-                      final catLabel =
-                          config?.categoryLabel(post.category) ?? post.category;
-                      return InkWell(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => AutumnLeapDetailScreen(
-                                pid: post.pid,
-                                initialPost: post,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.pixels >=
+                      notification.metrics.maxScrollExtent - 320 &&
+                  board.next != null &&
+                  !board.isLoading) {
+                notifier.loadBoard(boardKey);
+              }
+              return false;
+            },
+            child: RefreshIndicator(
+              onRefresh: () => notifier.loadBoard(boardKey, refresh: true),
+              child: board.posts.isEmpty
+                  ? ListView(
+                      children: [
+                        JinhuanEmptyState(
+                          title: '这里还没有落笔',
+                          subtitle: board.mineOnly
+                              ? '你还没有在这个栏目发过内容。'
+                              : '写下第一篇吧。',
+                          icon: LucideIcons.feather,
+                        ),
+                      ],
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                      itemCount:
+                          board.posts.length + (board.next != null ? 1 : 0),
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        if (index == board.posts.length) {
+                          return Center(
+                            child: OutlinedButton(
+                              onPressed: board.isLoading
+                                  ? null
+                                  : () => notifier.loadBoard(boardKey),
+                              child: Text(
+                                board.isLoading ? '加载中…' : '再看一些',
                               ),
                             ),
                           );
-                        },
-                        borderRadius: BorderRadius.circular(
-                          JinhuanColors.radiusCard,
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: p.surface,
-                            borderRadius: BorderRadius.circular(
-                              JinhuanColors.radiusCard,
-                            ),
-                            border: Border.all(color: p.line),
-                            boxShadow: [p.cardShadow],
+                        }
+                        final post = board.posts[index];
+                        final catLabel =
+                            config?.categoryLabel(post.category) ??
+                            post.category;
+                        final catColor = _autumnCategoryColor(
+                          context,
+                          post.category,
+                        );
+                        return InkWell(
+                          onTap: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => AutumnLeapDetailScreen(
+                                  boardKey: boardKey,
+                                  pid: post.pid,
+                                  initialPost: post,
+                                ),
+                              ),
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(
+                            JinhuanColors.radiusCard,
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (post.cover != null) ...[
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: AspectRatio(
+                          child: Container(
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                              color: p.surface,
+                              borderRadius: BorderRadius.circular(
+                                JinhuanColors.radiusCard,
+                              ),
+                              border: Border.all(color: p.line),
+                              boxShadow: [p.cardShadow],
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (post.cover != null)
+                                  AspectRatio(
                                     aspectRatio: 16 / 9,
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        JinhuanMediaImage(
-                                          sources: [post.cover!.u],
-                                          fit: BoxFit.cover,
-                                          decodeWidth: 360,
-                                        ),
+                                        strict
+                                            ? ClipRect(
+                                                child: ImageFiltered(
+                                                  imageFilter:
+                                                      ui.ImageFilter.blur(
+                                                        sigmaX: 16,
+                                                        sigmaY: 16,
+                                                      ),
+                                                  child: Transform.scale(
+                                                    scale: 1.08,
+                                                    child: JinhuanMediaImage(
+                                                      sources: [post.cover!.u],
+                                                      fit: BoxFit.cover,
+                                                      decodeWidth: 360,
+                                                    ),
+                                                  ),
+                                                ),
+                                              )
+                                            : JinhuanMediaImage(
+                                                sources: [post.cover!.u],
+                                                fit: BoxFit.cover,
+                                                decodeWidth: 360,
+                                              ),
+                                        if (strict)
+                                          ColoredBox(
+                                            color: Colors.black.withValues(
+                                              alpha: 0.14,
+                                            ),
+                                            child: const Center(
+                                              child: Text(
+                                                '点击查看',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                  shadows: [
+                                                    Shadow(
+                                                      blurRadius: 6,
+                                                      color: Colors.black54,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
                                         if (post.mediaCount > 1)
                                           Positioned(
                                             right: 8,
@@ -869,109 +1183,218 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
                                       ],
                                     ),
                                   ),
+                                Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          if (catLabel.isNotEmpty)
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Container(
+                                                  width: 3,
+                                                  height: 12,
+                                                  decoration: BoxDecoration(
+                                                    color: catColor,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          2,
+                                                        ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  catLabel,
+                                                  style: TextStyle(
+                                                    fontSize: 12.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: catColor,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          for (final t in post.autumnTags)
+                                            JinhuanTagChip(
+                                              label: t.name,
+                                              compact: true,
+                                              selected: board.subtag == t.id,
+                                              onTap: () => notifier.loadBoard(
+                                                boardKey,
+                                                subtag: board.subtag == t.id
+                                                    ? ''
+                                                    : t.id,
+                                                refresh: true,
+                                              ),
+                                            ),
+                                          if (post.linkCount > 0)
+                                            JinhuanTagChip(
+                                              label: '${post.linkCount} 个资源',
+                                              compact: true,
+                                              icon: LucideIcons.link2,
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        post.title,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.text,
+                                        ),
+                                      ),
+                                      if (post.excerpt != null &&
+                                          post.excerpt!.isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          post.excerpt!,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            height: 1.45,
+                                            color: p.text2,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        children: [
+                                          if (post.author != null) ...[
+                                            BottleAvatar(
+                                              avatarUrl: post.author!.avatar,
+                                              fallbackText: post.author!.name,
+                                              size: 20,
+                                            ),
+                                            const SizedBox(width: 6),
+                                          ] else ...[
+                                            Container(
+                                              width: 20,
+                                              height: 20,
+                                              decoration: BoxDecoration(
+                                                color: accent.withValues(
+                                                  alpha: 0.14,
+                                                ),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: Icon(
+                                                LucideIcons.leaf,
+                                                size: 11,
+                                                color: accent,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          Flexible(
+                                            child: Text(
+                                              post.author?.name ?? '匿名',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: p.text2,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            _formatAutumnTime(
+                                              post.at,
+                                              dateOnly: post.anon,
+                                            ),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: p.text3,
+                                            ),
+                                          ),
+                                          const Spacer(),
+                                          Icon(
+                                            LucideIcons.heart,
+                                            size: 13,
+                                            color: p.text3,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            '${post.likes}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: p.text3,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Icon(
+                                            LucideIcons.messageCircle,
+                                            size: 13,
+                                            color: p.text3,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            '${post.comments}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: p.text3,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                const SizedBox(height: 10),
                               ],
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  JinhuanTagChip(
-                                    label: catLabel,
-                                    compact: true,
-                                    selected: true,
-                                  ),
-                                  for (final t in post.autumnTags)
-                                    JinhuanTagChip(
-                                      label: t.name,
-                                      compact: true,
-                                      showHash: true,
-                                    ),
-                                  if (post.linkCount > 0)
-                                    JinhuanTagChip(
-                                      label: '${post.linkCount} 个资源',
-                                      compact: true,
-                                      icon: LucideIcons.link2,
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                post.title,
-                                style: TextStyle(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: p.text,
-                                ),
-                              ),
-                              if (post.excerpt != null &&
-                                  post.excerpt!.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  post.excerpt!,
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.45,
-                                    color: p.text2,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Text(
-                                    post.author?.name ?? '匿名',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: p.text3,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Icon(
-                                    LucideIcons.heart,
-                                    size: 13,
-                                    color: p.text3,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '${post.likes}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: p.text3,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Icon(
-                                    LucideIcons.messageCircle,
-                                    size: 13,
-                                    color: p.text3,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '${post.comments}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: p.text3,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                  ),
+                        );
+                      },
+                    ),
+            ),
           ),
         ),
       ],
     );
   }
 
+  Widget _buildAutumnChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required Color accent,
+    required VoidCallback onTap,
+  }) {
+    final p = context.jinhuan;
+    return Material(
+      color: selected ? accent : p.surface,
+      shape: StadiumBorder(
+        side: BorderSide(color: selected ? accent : p.line),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const StadiumBorder(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? Colors.white : p.text2,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTaggedTab(BuildContext context, AutumnState state) {
     final p = context.jinhuan;
+    final accent = _autumnAccent(context);
     final notifier = ref.read(autumnProvider.notifier);
     final tags = state.home?.imageTags ?? const ['死如秋叶', '生如夏花'];
     final viewerItems = state.taggedItems
@@ -982,21 +1405,23 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
       children: [
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: Row(
             children: [
-              JinhuanTagChip(
+              _buildAutumnChip(
+                context,
                 label: '全部',
-                compact: true,
                 selected: state.taggedFilter.isEmpty,
+                accent: accent,
                 onTap: () => notifier.loadTagged(tag: '', refresh: true),
               ),
               const SizedBox(width: 8),
               for (final t in tags) ...[
-                JinhuanTagChip(
+                _buildAutumnChip(
+                  context,
                   label: t,
-                  compact: true,
                   selected: state.taggedFilter == t,
+                  accent: accent,
                   onTap: () => notifier.loadTagged(tag: t, refresh: true),
                 ),
                 const SizedBox(width: 8),
@@ -1004,152 +1429,226 @@ class _AutumnScreenState extends ConsumerState<AutumnScreen>
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              _buildSubtagDropdown(
+                context,
+                subtags: state.subtags,
+                value: state.taggedSubtag,
+                onChanged: (nextSubtag) =>
+                    notifier.loadTagged(subtag: nextSubtag, refresh: true),
+              ),
+              const Spacer(),
+              if (state.isLoadingTagged && state.taggedItems.isNotEmpty)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+        ),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => notifier.loadTagged(refresh: true),
-            child: state.isLoadingTagged && state.taggedItems.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : state.taggedError != null && state.taggedItems.isEmpty
-                ? JinhuanEmptyState(
-                    title: '标签图片加载失败',
-                    subtitle: state.taggedError,
-                    icon: LucideIcons.images,
-                    actionLabel: '重试',
-                    onAction: () => notifier.loadTagged(refresh: true),
-                  )
-                : state.taggedItems.isEmpty
-                ? ListView(
-                    children: const [
-                      JinhuanEmptyState(
-                        title: '还没有带这个标签的图片帖',
-                        icon: LucideIcons.images,
-                      ),
-                    ],
-                  )
-                : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                    itemCount:
-                        state.taggedItems.length +
-                        (state.taggedNext != null ? 1 : 0),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 10,
-                          mainAxisSpacing: 10,
-                          childAspectRatio: 0.82,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.pixels >=
+                      notification.metrics.maxScrollExtent - 320 &&
+                  state.taggedNext != null &&
+                  !state.isLoadingTagged) {
+                notifier.loadTagged();
+              }
+              return false;
+            },
+            child: RefreshIndicator(
+              onRefresh: () => notifier.loadTagged(refresh: true),
+              child: state.isLoadingTagged && state.taggedItems.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : state.taggedError != null && state.taggedItems.isEmpty
+                  ? JinhuanEmptyState(
+                      title: '标签图片加载失败',
+                      subtitle: state.taggedError,
+                      icon: LucideIcons.images,
+                      actionLabel: '重试',
+                      onAction: () => notifier.loadTagged(refresh: true),
+                    )
+                  : state.taggedItems.isEmpty
+                  ? ListView(
+                      children: const [
+                        JinhuanEmptyState(
+                          title: '还没有带这个标签的图片帖',
+                          icon: LucideIcons.images,
                         ),
-                    itemBuilder: (context, index) {
-                      if (index == state.taggedItems.length) {
-                        return Center(
-                          child: OutlinedButton(
-                            onPressed: state.isLoadingTagged
-                                ? null
-                                : () => notifier.loadTagged(),
-                            child: Text(
-                              state.isLoadingTagged ? '加载中…' : '加载更多',
-                            ),
+                      ],
+                    )
+                  : GridView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                      itemCount:
+                          state.taggedItems.length +
+                          (state.taggedNext != null ? 1 : 0),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            crossAxisSpacing: 10,
+                            mainAxisSpacing: 10,
+                            childAspectRatio: 0.74,
                           ),
-                        );
-                      }
-                      final item = state.taggedItems[index];
-                      final revealed = _revealedTaggedIds.contains(item.id);
-                      return Container(
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          color: p.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: p.line),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: GestureDetector(
-                                onTap: () {
-                                  if (!revealed) {
-                                    setState(
-                                      () => _revealedTaggedIds.add(item.id),
+                      itemBuilder: (context, index) {
+                        if (index == state.taggedItems.length) {
+                          return Center(
+                            child: OutlinedButton(
+                              onPressed: state.isLoadingTagged
+                                  ? null
+                                  : () => notifier.loadTagged(),
+                              child: Text(
+                                state.isLoadingTagged ? '加载中…' : '加载更多',
+                              ),
+                            ),
+                          );
+                        }
+                        final item = state.taggedItems[index];
+                        final revealed = _revealedTaggedIds.contains(item.id);
+                        return Container(
+                          clipBehavior: Clip.antiAlias,
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: p.line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: GestureDetector(
+                                  onTap: () {
+                                    if (!revealed) {
+                                      setState(
+                                        () => _revealedTaggedIds.add(item.id),
+                                      );
+                                      return;
+                                    }
+                                    showJinhuanImageViewer(
+                                      context,
+                                      images: viewerItems,
+                                      initialIndex: index,
+                                      allowOriginal: false,
                                     );
-                                    return;
-                                  }
-                                  showJinhuanImageViewer(
-                                    context,
-                                    images: viewerItems,
-                                    initialIndex: index,
-                                    allowOriginal: false,
-                                  );
-                                },
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    JinhuanMediaImage(
-                                      sources: [item.image],
-                                      fit: BoxFit.cover,
-                                      decodeWidth: 240,
-                                    ),
-                                    if (!revealed)
-                                      Container(
-                                        color: Colors.black.withValues(
-                                          alpha: 0.72,
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: const Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              LucideIcons.eyeOff,
-                                              color: Colors.white70,
-                                              size: 22,
-                                            ),
-                                            SizedBox(height: 6),
-                                            Text(
-                                              '点击展开图片',
-                                              style: TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w600,
+                                  },
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      revealed
+                                          ? JinhuanMediaImage(
+                                              sources: [item.image],
+                                              fit: BoxFit.cover,
+                                              decodeWidth: 240,
+                                            )
+                                          : ClipRect(
+                                              child: ImageFiltered(
+                                                imageFilter:
+                                                    ui.ImageFilter.blur(
+                                                      sigmaX: 16,
+                                                      sigmaY: 16,
+                                                    ),
+                                                child: Transform.scale(
+                                                  scale: 1.08,
+                                                  child: JinhuanMediaImage(
+                                                    sources: [item.image],
+                                                    fit: BoxFit.cover,
+                                                    decodeWidth: 240,
+                                                  ),
+                                                ),
                                               ),
                                             ),
-                                          ],
+                                      if (!revealed)
+                                        Container(
+                                          color: Colors.black.withValues(
+                                            alpha: 0.25,
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: const Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                LucideIcons.eyeOff,
+                                                color: Colors.white,
+                                                size: 20,
+                                              ),
+                                              SizedBox(height: 4),
+                                              Text(
+                                                '点击查看图片',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.displayTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.text,
                                       ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${item.tags.map((t) => '#$t').join(' ')}'
+                                      '${item.createdAt > 0 ? ' · ${_formatAutumnTime(item.createdAt, dateOnly: true)}' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: p.text3,
+                                      ),
+                                    ),
+                                    if (item.autumnTags.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Wrap(
+                                        spacing: 4,
+                                        runSpacing: 3,
+                                        children: [
+                                          for (final t in item.autumnTags)
+                                            JinhuanTagChip(
+                                              label: t.name,
+                                              compact: true,
+                                              selected:
+                                                  state.taggedSubtag == t.id,
+                                              onTap: () => notifier.loadTagged(
+                                                subtag:
+                                                    state.taggedSubtag == t.id
+                                                    ? ''
+                                                    : t.id,
+                                                refresh: true,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.displayTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: p.text,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.tags.map((t) => '#$t').join(' '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: p.text3,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
           ),
         ),
       ],

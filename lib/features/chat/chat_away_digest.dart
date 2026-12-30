@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/models/user_model.dart';
 
@@ -398,7 +399,10 @@ class _AwayAiSummaryState extends ConsumerState<_AwayAiSummary> {
             future: _available,
             builder: (context, state) {
               if (state.connectionState != ConnectionState.done) {
-                return const LinearProgressIndicator();
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: JinhuanLoadingPill(text: '读取中'),
+                );
               }
               if (state.hasError) {
                 return TextButton(

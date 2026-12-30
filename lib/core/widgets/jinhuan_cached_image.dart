@@ -56,7 +56,20 @@ Map<String, String> jinhuanMediaHeadersFor(
   }
 
   final host = resolved.host.toLowerCase();
-  if (host == 'hdslb.com' || host.endsWith('.hdslb.com')) {
+  if (host == 'hdslb.com' ||
+      host.endsWith('.hdslb.com') ||
+      host == 'bilivideo.com' ||
+      host.endsWith('.bilivideo.com') ||
+      host == 'bilivideo.cn' ||
+      host.endsWith('.bilivideo.cn') ||
+      host == 'bilivideo.net' ||
+      host.endsWith('.bilivideo.net') ||
+      host == 'szbdyd.com' ||
+      host.endsWith('.szbdyd.com') ||
+      host == 'bilibili.com' ||
+      host.endsWith('.bilibili.com') ||
+      host == 'akamaized.net' ||
+      host.endsWith('.akamaized.net')) {
     headers['Referer'] = 'https://www.bilibili.com/';
   }
   return headers;

@@ -17,6 +17,8 @@ import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/widgets/jinhuan_emoji_picker.dart';
 import '../../core/widgets/jinhuan_image_viewer.dart';
+import '../../core/widgets/jinhuan_loading.dart';
+import '../../core/widgets/jinhuan_motion.dart';
 import '../../core/widgets/red_packet_card.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/models/gallery_model.dart';
@@ -145,6 +147,29 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
   final _loadingOlder = ValueNotifier<bool>(false);
   bool _loadingNewer = false;
   bool _isNearBottom = true;
+
+  String _replyTargetPreviewText(ChatMessage message) {
+    if (message.deleted) return '消息已撤回';
+    final summary = ChatFormatters.messagePreview(message.body).trim();
+    if (summary.isNotEmpty) return summary;
+    if (message.redPacket != null) return '[红包]';
+    final images = message.viewableImages;
+    if (images.isNotEmpty) {
+      return images.first.kind == 'v' || images.first.isVideo ? '[视频]' : '[图片]';
+    }
+    if (message.mediaExpired) return '[附件已过期]';
+    return '…';
+  }
+
+  List<String> _replyTargetThumbSources(ChatMessage message) {
+    final images = message.viewableImages;
+    if (images.isEmpty) return const [];
+    return [images.first.thumbnail, images.first.url]
+        .whereType<String>()
+        .map((url) => url.trim())
+        .where((url) => url.isNotEmpty)
+        .toList(growable: false);
+  }
 
   // Quote jump highlight & history overlay (`?around=<id>`, matching web `historyView`)
   int? _highlightedMsgId;
@@ -320,6 +345,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
         (initialGroup?.unread ?? 0) == 0 &&
         !initialChat.hasMoreNewer(widget.groupId)) {
       _recordUnreadEntry(initialGroup);
+      // 缓存消息直接上屏前也等待轻量皮肤元数据（带 2s 超时），避免首帧旧样再跳变。
+      final pendingSkins = _prepareMessages(cached);
+      if (pendingSkins != null) await pendingSkins;
+      if (!mounted) return;
       setState(() => _positioning = true);
       await _scrollToMessageId(cached.last.id, alignment: 1);
       await _scrollToBottom(jump: true);
@@ -1543,63 +1572,178 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
 
   Widget _composerActions(ChatGroup group, int packetCount) {
     final p = context.jinhuan;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final actions = [
-      ('image', '发送图片', LucideIcons.image),
+      ('image', '发送图片', '相册 · 原图直发', LucideIcons.image),
       if (group.abyss == null) ...[
-        ('packet', '发红包', LucideIcons.gift),
-        ('bag', '群红包袋', LucideIcons.wallet),
-        ('duel', '斗D主', LucideIcons.gamepad2),
+        ('packet', '发红包', '拼手气 · 口令红包', LucideIcons.gift),
+        (
+          'bag',
+          '群红包袋',
+          packetCount > 0 ? '$packetCount 个待领' : '查看群红包',
+          LucideIcons.wallet,
+        ),
+        ('duel', '斗D主', '群牌桌 · 青绿局', LucideIcons.gamepad2),
       ],
     ];
+    final accents = p.isDark
+        ? const {
+            'image': Color(0xFF4EC49F),
+            'packet': Color(0xFFE66850),
+            'bag': Color(0xFFDCB566),
+            'duel': Color(0xFFE8C474),
+          }
+        : const {
+            'image': Color(0xFF1B7A5C),
+            'packet': Color(0xFFD9483B),
+            'bag': Color(0xFFB7791F),
+            'duel': Color(0xFF9A6B16),
+          };
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 22),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          for (final (action, label, icon) in actions)
-            Expanded(
-              child: CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  setState(() => _panel = null);
-                  _composerAction(action, group);
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Badge.count(
-                      count: packetCount,
-                      isLabelVisible: action == 'bag' && packetCount > 0,
-                      child: Container(
-                        width: 56,
-                        height: 56,
-                        decoration: BoxDecoration(
-                          color: p.surface,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Icon(
-                          icon,
-                          size: 26,
-                          color: action == 'packet'
-                              ? CupertinoColors.systemRed.resolveFrom(context)
-                              : p.text,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: p.text),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          Container(
+            width: 34,
+            height: 3.5,
+            margin: const EdgeInsets.only(top: 8, bottom: 10),
+            decoration: BoxDecoration(
+              color: p.isDark
+                  ? const Color(0x45F3DFAE)
+                  : const Color(0x22000000),
+              borderRadius: BorderRadius.circular(999),
             ),
-          if (actions.length < 4) Spacer(flex: 4 - actions.length),
+          ),
+          GridView.builder(
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: actions.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              mainAxisExtent: 64,
+            ),
+            itemBuilder: (context, index) {
+              final (action, label, subtitle, icon) = actions[index];
+              final accent = accents[action] ?? p.primary;
+              final card = SizedBox.expand(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: p.isDark ? null : p.surface,
+                    gradient: p.isDark
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF183030), Color(0xFF112224)],
+                          )
+                        : null,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: p.isDark
+                          ? const Color(0x2EF3DFAE)
+                          : const Color(0x14000000),
+                      width: 0.8,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: p.isDark
+                            ? const Color(0x2E000000)
+                            : const Color(0x0B111815),
+                        blurRadius: p.isDark ? 10 : 8,
+                        offset: Offset(0, p.isDark ? 3 : 2),
+                      ),
+                    ],
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(16),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () {
+                        setState(() => _panel = null);
+                        _composerAction(action, group);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          children: [
+                            Badge.count(
+                              count: packetCount,
+                              isLabelVisible:
+                                  action == 'bag' && packetCount > 0,
+                              child: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(
+                                    alpha: p.isDark ? 0.16 : 0.11,
+                                  ),
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: Icon(icon, size: 20, color: accent),
+                              ),
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: p.text,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: p.text2,
+                                      fontSize: 11,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+
+              if (reduceMotion) return card;
+              return TweenAnimationBuilder<double>(
+                key: ValueKey('$_panel:$action'),
+                tween: Tween(begin: 0, end: 1),
+                duration: Duration(milliseconds: 220 + index * 24),
+                curve: Curves.easeOutCubic,
+                builder: (context, value, child) => Opacity(
+                  opacity: value,
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - value) * 8),
+                    child: child,
+                  ),
+                ),
+                child: card,
+              );
+            },
+          ),
         ],
       ),
     );
@@ -2004,19 +2148,18 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           ],
         ),
         actions: [
-          if (group.abyss == null)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: Center(
-                child: LiquidGlassIconButton(
-                  icon: LucideIcons.search,
-                  size: 36,
-                  iconSize: 17,
-                  tooltip: '搜索聊天记录',
-                  onPressed: _openSearch,
-                ),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Center(
+              child: LiquidGlassIconButton(
+                icon: LucideIcons.search,
+                size: 36,
+                iconSize: 17,
+                tooltip: '搜索聊天记录',
+                onPressed: _openSearch,
               ),
             ),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: Center(
@@ -2038,40 +2181,43 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
           if (!_noticeDismissed &&
               group.notice != null &&
               group.notice!.trim().isNotEmpty)
-            Container(
-              padding: const EdgeInsets.fromLTRB(14, 7, 8, 7),
-              decoration: BoxDecoration(
-                color: p.primarySoft.withValues(alpha: p.isDark ? 0.55 : 0.72),
-                border: Border(
-                  top: BorderSide(color: p.line, width: 0.7),
-                  bottom: BorderSide(color: p.line, width: 0.7),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: p.primarySoft.withValues(alpha: p.isDark ? 0.55 : 0.72),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: p.primary.withValues(alpha: .18)),
                 ),
-              ),
-              child: Row(
-                children: [
-                  Icon(LucideIcons.megaphone, size: 14, color: p.primary),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      group.notice!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: p.text2,
-                        fontWeight: FontWeight.w500,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                  child: Row(
+                    children: [
+                      Icon(LucideIcons.megaphone, size: 14, color: p.primary),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          group.notice!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.text2,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
-                    ),
+                      InkWell(
+                        onTap: () => setState(() => _noticeDismissed = true),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(LucideIcons.x, size: 14, color: p.text3),
+                        ),
+                      ),
+                    ],
                   ),
-                  InkWell(
-                    onTap: () => setState(() => _noticeDismissed = true),
-                    borderRadius: BorderRadius.circular(999),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(LucideIcons.x, size: 14, color: p.text3),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
 
@@ -2129,7 +2275,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                       ),
                     )
                   else
-                    const Center(child: CircularProgressIndicator.adaptive()),
+                    const Center(child: JinhuanLoading()),
 
                 if (_outgoingFrame case final frame?)
                   IgnorePointer(
@@ -2476,7 +2622,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
             ),
             Expanded(
               child: _historyLoading
-                  ? const Center(child: CircularProgressIndicator.adaptive())
+                  ? const Center(child: JinhuanLoading())
                   : _historyError != null
                   ? Center(child: Text(_historyError!))
                   : SuperListView.builder(
@@ -2778,12 +2924,35 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
                               color: p.primary,
                             ),
                           ),
-                          Text(
-                            ChatFormatters.stripQuotes(_replyTarget!.body),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(fontSize: 11.5),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: JinhuanReplyText(
+                                  text: _replyTargetPreviewText(_replyTarget!),
+                                  maxLines: 1,
+                                  stickerSize: 14,
+                                  stylePresets: false,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(fontSize: 11.5),
+                                ),
+                              ),
+                              if (!_replyTarget!.deleted &&
+                                  _replyTargetThumbSources(_replyTarget!).isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 32,
+                                  height: 32,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: JinhuanMediaImage(
+                                      sources: _replyTargetThumbSources(_replyTarget!),
+                                      fit: BoxFit.cover,
+                                      decodeWidth: 64,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ],
                       ),
@@ -2799,154 +2968,288 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
 
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: LiquidGlassSurface(
-                      borderRadius: BorderRadius.circular(22),
-                      enableBlur: false,
-                      elevation: 0.35,
-                      tintColor: p.isDark
-                          ? const Color(0xFF14261F)
-                          : Colors.white,
-                      tintOpacity: p.isDark ? 0.35 : 0.48,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _inputController,
-                              focusNode: _inputFocusNode,
-                              minLines: 1,
-                              maxLines: 4,
-                              textInputAction: TextInputAction.send,
-                              onTap: () {
-                                if (_panel != null) {
-                                  setState(() => _panel = null);
-                                }
-                              },
-                              onChanged: (_) => setState(() {}),
-                              onSubmitted: (_) => _sendText(),
-                              decoration: InputDecoration(
-                                filled: false,
-                                hintText: group.isAnonymous
-                                    ? '匿名聊点什么…'
-                                    : '聊点什么…',
-                                hintMaxLines: 1,
-                                contentPadding: const EdgeInsets.fromLTRB(
-                                  15,
-                                  10.5,
-                                  4,
-                                  10.5,
-                                ),
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '更多功能',
-                            padding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.standard,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 40,
-                              height: 40,
-                            ),
-                            onPressed: _uploadingImage
-                                ? null
-                                : () => _togglePanel(_ComposerPanel.actions),
-                            icon: _uploadingImage
-                                ? const SizedBox.square(
-                                    dimension: 17,
-                                    child: CircularProgressIndicator.adaptive(
-                                      strokeWidth: 2,
+              child: Builder(
+                builder: (context) {
+                  final actionsOpen = _panel == _ComposerPanel.actions;
+                  final reduceMotion = MediaQuery.disableAnimationsOf(context);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      // 第一层：磨砂输入胶囊 + 仅保留内联笑脸辅助钮（单行与右侧 44×44 圆钮严格同高）
+                      Expanded(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          child: LiquidGlassSurface(
+                            borderRadius: BorderRadius.circular(22),
+                            enableBlur: false,
+                            elevation: 0.3,
+                            tintColor: p.isDark
+                                ? const Color(0xFF132524)
+                                : Colors.white,
+                            tintOpacity: p.isDark ? 0.78 : 0.88,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Expanded(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 43,
                                     ),
-                                  )
-                                : Badge.count(
-                                    count: packetCount,
-                                    isLabelVisible: packetCount > 0,
-                                    child: AnimatedRotation(
-                                      turns: _panel == _ComposerPanel.actions
-                                          ? 0.125
-                                          : 0,
-                                      duration: const Duration(
-                                        milliseconds: 240,
+                                    child: Center(
+                                      heightFactor: 1,
+                                      child: TextField(
+                                        controller: _inputController,
+                                        focusNode: _inputFocusNode,
+                                        minLines: 1,
+                                        maxLines: 4,
+                                        textAlignVertical:
+                                            TextAlignVertical.center,
+                                        textInputAction: TextInputAction.send,
+                                        onTap: () {
+                                          if (_panel != null) {
+                                            setState(() => _panel = null);
+                                          }
+                                        },
+                                        onChanged: (_) => setState(() {}),
+                                        onSubmitted: (_) => _sendText(),
+                                        decoration: InputDecoration(
+                                          isDense: true,
+                                          isCollapsed: true,
+                                          filled: false,
+                                          hintText: group.isAnonymous
+                                              ? '匿名聊点什么…'
+                                              : '聊点什么…',
+                                          hintMaxLines: 1,
+                                          contentPadding:
+                                              const EdgeInsets.fromLTRB(
+                                                14,
+                                                10,
+                                                8,
+                                                10,
+                                              ),
+                                          border: InputBorder.none,
+                                          enabledBorder: InputBorder.none,
+                                          focusedBorder: InputBorder.none,
+                                        ),
                                       ),
-                                      curve: Curves.easeOutCubic,
-                                      child: SizedBox.square(
-                                        dimension: 22,
-                                        child: AnimatedSwitcher(
-                                          duration: const Duration(
-                                            milliseconds: 170,
+                                    ),
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    0,
+                                    3.5,
+                                    3.5,
+                                    3.5,
+                                  ),
+                                  child: SizedBox.square(
+                                    dimension: 36,
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: _showStickerDrawer
+                                            ? (p.isDark
+                                                  ? const Color(0x284EC49F)
+                                                  : p.primarySoft)
+                                            : Colors.transparent,
+                                      ),
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        shape: const CircleBorder(),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: InkWell(
+                                          customBorder: const CircleBorder(),
+                                          onTap: () => _togglePanel(
+                                            _ComposerPanel.stickers,
                                           ),
-                                          switchInCurve: Curves.easeOut,
-                                          switchOutCurve: Curves.easeIn,
-                                          child: Icon(
-                                            key: ValueKey(
-                                              _panel == _ComposerPanel.actions,
+                                          child: Tooltip(
+                                            message: _showStickerDrawer
+                                                ? '收起贴纸'
+                                                : '表情贴纸',
+                                            child: Center(
+                                              child: Icon(
+                                                _showStickerDrawer
+                                                    ? LucideIcons.keyboard
+                                                    : LucideIcons.smile,
+                                                size: 20,
+                                                color: _showStickerDrawer
+                                                    ? (p.isDark
+                                                          ? const Color(
+                                                              0xFF4EC49F,
+                                                            )
+                                                          : p.primary)
+                                                    : p.text2,
+                                              ),
                                             ),
-                                            _panel == _ComposerPanel.actions
-                                                ? LucideIcons.x
-                                                : LucideIcons.plus,
-                                            size: 22,
-                                            color: p.text2,
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
+                                ),
+                              ],
+                            ),
                           ),
-                          SizedBox(
-                            width: 40,
-                            height: 40,
-                            child: IconButton(
-                              tooltip: _showStickerDrawer ? '收起贴纸' : '表情贴纸',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 40,
-                                height: 40,
-                              ),
-                              onPressed: () =>
-                                  _togglePanel(_ComposerPanel.stickers),
-                              icon: Icon(
-                                _showStickerDrawer
-                                    ? LucideIcons.keyboard
-                                    : LucideIcons.smile,
-                                size: 20,
-                                color: _showStickerDrawer ? p.primary : p.text2,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // 第二层：独立 44×44 圆形加号功能按钮（单一 plus 图标旋转 45°）
+                      SizedBox.square(
+                        dimension: 44,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: actionsOpen
+                                ? (p.isDark
+                                      ? const Color(0x3CDCB566)
+                                      : p.primarySoft)
+                                : (p.isDark
+                                      ? const Color(0xCC172D2E)
+                                      : p.surface),
+                            border: Border.all(
+                              color: actionsOpen
+                                  ? (p.isDark
+                                        ? const Color(0x8CF3DFAE)
+                                        : p.primary.withValues(alpha: 0.35))
+                                  : (p.isDark
+                                        ? const Color(0x4AC9A35A)
+                                        : const Color(0x17000000)),
+                              width: 0.9,
+                            ),
+                            boxShadow: p.isDark
+                                ? null
+                                : const [
+                                    BoxShadow(
+                                      color: Color(0x0D000000),
+                                      blurRadius: 8,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            shape: const CircleBorder(),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: _uploadingImage
+                                  ? null
+                                  : () => _togglePanel(_ComposerPanel.actions),
+                              child: Tooltip(
+                                message: '更多功能',
+                                child: Center(
+                                  child: _uploadingImage
+                                      ? const JinhuanLoading(
+                                          dimension: 17,
+                                          strokeWidth: 2,
+                                        )
+                                      : Badge.count(
+                                          count: packetCount,
+                                          isLabelVisible: packetCount > 0,
+                                          offset: const Offset(6, -6),
+                                          child: AnimatedRotation(
+                                            turns: actionsOpen ? 0.125 : 0,
+                                            duration: reduceMotion
+                                                ? Duration.zero
+                                                : const Duration(
+                                                    milliseconds: 240,
+                                                  ),
+                                            curve: JinhuanMotion.curve,
+                                            child: Icon(
+                                              LucideIcons.plus,
+                                              size: 20,
+                                              color: actionsOpen
+                                                  ? (p.isDark
+                                                        ? const Color(
+                                                            0xFFFFF3D2,
+                                                          )
+                                                        : p.primary)
+                                                  : (p.isDark
+                                                        ? const Color(
+                                                            0xFFF3DFAE,
+                                                          )
+                                                        : p.text),
+                                            ),
+                                          ),
+                                        ),
+                                ),
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 44,
-                    height: 42,
-                    child: LiquidGlassSurface(
-                      borderRadius: BorderRadius.circular(22),
-                      enableBlur: false,
-                      elevation: hasText ? 0.9 : 0.25,
-                      tintColor: hasText ? p.primary : null,
-                      tintOpacity: hasText ? (p.isDark ? 0.85 : 0.9) : null,
-                      isInteractive: hasText,
-                      onTap: hasText ? () => _sendText() : null,
-                      child: Center(
-                        child: Icon(
-                          LucideIcons.sendHorizontal,
-                          size: 18,
-                          color: hasText
-                              ? p.primaryInk
-                              : p.text3.withValues(alpha: 0.55),
                         ),
                       ),
-                    ),
-                  ),
-                ],
+                      const SizedBox(width: 8),
+                      // 第三层：独立 44×44 圆形主行动发送按钮
+                      SizedBox.square(
+                        dimension: 44,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: hasText && !p.isDark
+                                ? p.primary
+                                : (hasText
+                                      ? null
+                                      : (p.isDark
+                                            ? const Color(0x0EEBF4F0)
+                                            : p.surface2)),
+                            gradient: hasText && p.isDark
+                                ? const LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      Color(0xFFF1D48F),
+                                      Color(0xFFC99A44),
+                                    ],
+                                  )
+                                : null,
+                            border: Border.all(
+                              color: hasText
+                                  ? Colors.transparent
+                                  : (p.isDark
+                                        ? const Color(0x1AF3DFAE)
+                                        : const Color(0x12000000)),
+                              width: 0.8,
+                            ),
+                            boxShadow: hasText
+                                ? [
+                                    BoxShadow(
+                                      color: p.isDark
+                                          ? const Color(0x4DC99A44)
+                                          : p.primary.withValues(alpha: 0.25),
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            shape: const CircleBorder(),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: hasText ? () => _sendText() : null,
+                              child: Tooltip(
+                                message: '发送',
+                                child: Center(
+                                  child: Icon(
+                                    LucideIcons.sendHorizontal,
+                                    size: 18,
+                                    color: hasText
+                                        ? (p.isDark
+                                              ? const Color(0xFF261806)
+                                              : p.primaryInk)
+                                        : p.text3.withValues(alpha: 0.55),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
 
@@ -2959,46 +3262,56 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen>
 
   Widget _buildComposerPanel(ChatGroup group, int packetCount) {
     final p = context.jinhuan;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final panel = switch (_panel) {
       _ComposerPanel.actions => _composerActions(group, packetCount),
       _ComposerPanel.stickers => JinhuanEmojiPickerBoard(
-        height: 270,
+        height: 308,
         onPick: _insertText,
       ),
       null => const SizedBox.shrink(),
     };
 
     return AnimatedSize(
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
+      duration: reduceMotion
+          ? Duration.zero
+          : JinhuanMotion.sheet,
+      curve: JinhuanMotion.curve,
       alignment: Alignment.topCenter,
       clipBehavior: Clip.hardEdge,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: p.surface2.withValues(alpha: _panel == null ? 0 : 0.18),
+          color: _panel == null
+              ? Colors.transparent
+              : (p.isDark
+                    ? const Color(0xCC0D1B1E)
+                    : p.bg.withValues(alpha: 0.68)),
           border: Border(
             top: BorderSide(
-              color: p.line.withValues(alpha: _panel == null ? 0 : 0.8),
+              color: _panel == null
+                  ? Colors.transparent
+                  : (p.isDark
+                        ? const Color(0x28C9A35A)
+                        : const Color(0x14000000)),
               width: 0.7,
             ),
           ),
         ),
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 200),
+          switchInCurve: JinhuanMotion.curve,
+          switchOutCurve: JinhuanMotion.reverseCurve,
           transitionBuilder: (child, animation) {
-            final curved = CurvedAnimation(
-              parent: animation,
-              curve: Curves.easeOutCubic,
-              reverseCurve: Curves.easeInCubic,
-            );
+            if (reduceMotion) return child;
             return FadeTransition(
-              opacity: curved,
-              child: SizeTransition(
-                sizeFactor: curved,
-                axis: Axis.vertical,
-                alignment: Alignment.topCenter,
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.04),
+                  end: Offset.zero,
+                ).animate(animation),
                 child: child,
               ),
             );
@@ -3219,7 +3532,12 @@ class _ChatJumpPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (loading)
-            CupertinoActivityIndicator(radius: 7, color: foreground)
+            JinhuanLoading(
+              dimension: 14,
+              strokeWidth: 1.8,
+              color: foreground,
+              secondaryColor: foreground,
+            )
           else
             Icon(icon, size: 14, color: foreground),
           const SizedBox(width: 5),
@@ -3385,12 +3703,13 @@ class _ParsedTileBody {
     final shareBody = ChatFormatters.stripQuotes(message.body);
     drawCard = hasRedPacket ? null : ChatDrawShare.parse(shareBody);
     final hasShare = drawCard != null;
+    final socialText = stripChatSocialLinks(message.body);
     textBody = hasShare
         ? ChatFormatters.quotePattern
               .allMatches(message.body)
               .map((match) => match[0]!)
               .join('\n')
-        : message.body;
+        : socialText;
     images = message.viewableImages;
     final body = message.body.trim();
     stickers = jinhuanStandaloneStickerKeys(body);
@@ -3398,7 +3717,8 @@ class _ParsedTileBody {
         textBody.trim().isNotEmpty &&
         stickers.isEmpty &&
         !(hasRedPacket && body.startsWith('[红包]')) &&
-        !(images.isNotEmpty && body == message.linkedImage);
+        !(images.isNotEmpty && body == message.linkedImage) &&
+        socialText.isNotEmpty;
     hasHttpLink = !hasShare && body.contains('http');
   }
 
@@ -3482,6 +3802,13 @@ class _GroupMessageTile extends ConsumerWidget {
         uri,
         confirmExternal: reading.confirmExternalLinks,
         siteHost: server.host,
+        onConfirmPreferenceChanged: (enabled) {
+          unawaited(
+            ref.read(chatReadingPreferencesProvider.notifier).save(
+              reading.copyWith(confirmExternalLinks: enabled),
+            ),
+          );
+        },
       );
     }
 
@@ -3522,17 +3849,22 @@ class _GroupMessageTile extends ConsumerWidget {
 
     final timestamp = Text(
       ChatFormatters.formatClock(message.createdAt),
-      style: JinhuanTheme.tabular(Theme.of(context).textTheme.labelSmall!),
+      maxLines: 1,
+      softWrap: false,
+      style: JinhuanTheme.tabular(
+        Theme.of(context).textTheme.labelSmall!.copyWith(fontSize: 10.5),
+      ),
     );
-    final header = Wrap(
-      spacing: 6,
-      runSpacing: 3,
-      alignment: alignRight ? WrapAlignment.end : WrapAlignment.start,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final header = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: alignRight
+          ? MainAxisAlignment.end
+          : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (alignRight) timestamp,
-        skin.identity(context, sender),
-        if (!alignRight) timestamp,
+        if (alignRight) ...[timestamp, const SizedBox(width: 4)],
+        Flexible(child: skin.identity(context, sender, compact: true)),
+        if (!alignRight) ...[const SizedBox(width: 4), timestamp],
       ],
     );
 
@@ -3848,6 +4180,7 @@ class _ChatBoostChip extends ConsumerWidget {
           ref,
           boost.deco,
           mine: boost.mine,
+          compact: true,
           fallback: (child) => DecoratedBox(
             decoration: BoxDecoration(
               color: Color.alphaBlend(
@@ -3859,10 +4192,16 @@ class _ChatBoostChip extends ConsumerWidget {
                   ? Border.all(color: p.primary.withValues(alpha: .35))
                   : null,
             ),
-            child: child,
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: boost.mine ? p.primary : p.text),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(3, 2, 8, 2),
+                child: child,
+              ),
+            ),
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(3, 3, 8, 3),
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 4,
@@ -3877,9 +4216,9 @@ class _ChatBoostChip extends ConsumerWidget {
                     text: boost.text,
                     maxLines: 1,
                     stickerSize: 14,
-                    stylePresets: false,
-                    style: TextStyle(
-                      color: boost.mine ? p.primary : p.text,
+                    stylePresets: true,
+                    compactPresets: true,
+                    style: const TextStyle(
                       fontSize: 12.5,
                       height: 1.25,
                     ),
@@ -4016,6 +4355,10 @@ class _QuoteReplyPreview extends StatelessWidget {
         ? '消息已撤回'
         : summary.isNotEmpty
         ? summary.replaceAll(RegExp(r'\s+'), ' ')
+        : reply.mediaExpired
+        ? '附件已过期'
+        : reply.file != null && reply.file!.isNotEmpty
+        ? '[文件] ${reply.file}'
         : reply.hasImage
         ? '[图片]'
         : '…';
@@ -4057,6 +4400,19 @@ class _QuoteReplyPreview extends StatelessWidget {
                 style: TextStyle(fontSize: 11.5, color: p.text3),
               ),
             ),
+            if (!reply.deleted && reply.thumb != null && reply.thumb!.isNotEmpty)
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: JinhuanMediaImage(
+                    sources: [reply.thumb],
+                    fit: BoxFit.cover,
+                    decodeWidth: 64,
+                  ),
+                ),
+              ),
           ],
         ),
       ),

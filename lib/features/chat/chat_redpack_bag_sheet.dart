@@ -8,6 +8,7 @@ import '../../core/theme/jinhuan_colors.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../core/widgets/red_packet_card.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
@@ -238,12 +239,9 @@ class _RedPacketBagSheetState extends ConsumerState<RedPacketBagSheet> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _isSingleGroup
-                            ? '结算记录、手气王与手气亡均在袋内查看'
-                            : '汇总当前已打开群聊中的红包',
-                        style: Theme.of(
-                          context,
-                        ).textTheme.bodySmall?.copyWith(color: p.text3),
+                        _isSingleGroup ? '结算记录、手气王与手气亡均在袋内查看' : '汇总当前已打开群聊中的红包',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: p.text3),
                       ),
                     ],
                   ),
@@ -300,9 +298,8 @@ class _RedPacketBagSheetState extends ConsumerState<RedPacketBagSheet> {
                 alignment: Alignment.centerLeft,
                 child: Text(
                   _view.description,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: p.text3, fontSize: 11.5),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: p.text3, fontSize: 11.5),
                 ),
               ),
             ),
@@ -328,7 +325,7 @@ class _RedPacketBagSheetState extends ConsumerState<RedPacketBagSheet> {
     if (_loading && _items.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 42),
-        child: Center(child: CircularProgressIndicator.adaptive()),
+        child: Center(child: JinhuanLoading()),
       );
     }
     if (_errorText != null && _items.isEmpty) {
@@ -342,9 +339,8 @@ class _RedPacketBagSheetState extends ConsumerState<RedPacketBagSheet> {
             Text(
               _errorText!,
               textAlign: TextAlign.center,
-              style: Theme.of(
-                context,
-              ).textTheme.bodyMedium?.copyWith(color: p.err),
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: p.err),
             ),
             const SizedBox(height: 12),
             FilledButton.tonal(
@@ -542,10 +538,8 @@ class _BagPacketRowState extends ConsumerState<_BagPacketRow> {
                   rp.senderName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: p.text,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: p.text, fontWeight: FontWeight.w700),
                 ),
               ),
               if (widget.showGroupTag && widget.groupName != null) ...[
@@ -666,9 +660,8 @@ class _RedPacketBagSummaryCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Text(
           _formatRemaining(bag.endsAt!),
-          style: Theme.of(
-            context,
-          ).textTheme.labelSmall?.copyWith(color: p.text3),
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: p.text3),
         ),
       );
     }
@@ -691,16 +684,14 @@ class _RedPacketBagSummaryCard extends StatelessWidget {
           if (people.isEmpty)
             Text(
               bag.claimed > 0 ? '已领取 ${bag.claimed} 份 · 点开查看完整记录' : '无人领取',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: p.text3, fontSize: 11.5),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: p.text3, fontSize: 11.5),
             )
           else
             Text(
               '${people.take(8).map((person) => '${person.name} ${_formatAmount(person.amount)}${person.pending ? '（待发放）' : ''}').join('、')}${bag.claimed > 8 ? ' 等' : ''} ${bag.unit}',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: p.text2, fontSize: 11.5),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: p.text2, fontSize: 11.5),
             ),
           if (kings.isNotEmpty || lasts.isNotEmpty) ...[
             const SizedBox(height: 5),

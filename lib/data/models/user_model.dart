@@ -326,6 +326,7 @@ class JinhuanUser {
     this.abyssIdentity,
     this.abyssVisits = 0,
     this.autumnAccess = false,
+    this.ascentCrown = false,
     this.missGifts = 0,
     this.newbie = false,
   });
@@ -353,6 +354,7 @@ class JinhuanUser {
 
   /// 是否拥有「死如秋叶」板块访问权限（对应 `/api/me` 的 `user.autumn_access`）。
   final bool autumnAccess;
+  final bool ascentCrown;
 
   /// 「死如秋叶 · 好久不见」未读礼物数（对应 `/api/me` 的 `user.miss_gifts`）。
   final int missGifts;
@@ -381,6 +383,7 @@ class JinhuanUser {
     List<String>? badges,
     bool? isBot,
     bool? autumnAccess,
+    bool? ascentCrown,
     int? missGifts,
     bool? newbie,
   }) {
@@ -406,6 +409,7 @@ class JinhuanUser {
       abyssIdentity: abyssIdentity,
       abyssVisits: abyssVisits,
       autumnAccess: autumnAccess ?? this.autumnAccess,
+      ascentCrown: ascentCrown ?? this.ascentCrown,
       missGifts: missGifts ?? this.missGifts,
       newbie: newbie ?? this.newbie,
     );
@@ -451,6 +455,8 @@ class JinhuanUser {
           : null,
       autumnAccess:
           json['autumn_access'] == true || json['autumnAccess'] == true,
+      ascentCrown:
+          json['ascent_crown'] == true || json['ascentCrown'] == true,
       missGifts: (json['miss_gifts'] as num?)?.toInt() ?? 0,
       newbie: newbieOverride ?? (json['newbie'] == true),
     );
@@ -482,6 +488,7 @@ class JinhuanUser {
       'abyss_identity': ?abyssIdentity,
       if (abyssVisits > 0) 'abyss_visits': abyssVisits,
       'autumn_access': autumnAccess,
+      'ascent_crown': ascentCrown,
       'miss_gifts': missGifts,
       'newbie': newbie,
     };

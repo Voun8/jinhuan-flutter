@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/chat_model.dart';
 import 'chat_formatters.dart';
 
@@ -179,7 +180,7 @@ class _ChatSearchScreenState extends ConsumerState<ChatSearchScreen> {
               child: _items.isEmpty
                   ? Center(
                       child: _loading
-                          ? const CircularProgressIndicator()
+                          ? const JinhuanLoading()
                           : Text(_searched ? '没有找到相关消息' : '输入关键词、#话题 或 @用户名搜索'),
                     )
                   : ListView.builder(
@@ -192,7 +193,7 @@ class _ChatSearchScreenState extends ConsumerState<ChatSearchScreen> {
                             child: _loading
                                 ? const Padding(
                                     padding: EdgeInsets.all(16),
-                                    child: CircularProgressIndicator(),
+                                    child: JinhuanLoading(),
                                   )
                                 : TextButton(
                                     onPressed: () => _search(loadMore: true),

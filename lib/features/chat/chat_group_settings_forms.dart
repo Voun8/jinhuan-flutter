@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/user_model.dart';
 import 'chat_group_image.dart';
 
@@ -103,7 +104,11 @@ class _InviteDialogState extends ConsumerState<_InviteDialog> {
                   ),
               ],
             ),
-          if (_loading) const LinearProgressIndicator(),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: JinhuanLoadingPill(),
+            ),
           if (_error case final error?) ...[
             Text(error),
             TextButton(
@@ -595,7 +600,7 @@ Future<void> showGroupBotDeliveries(
             future: data,
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
+                return const Center(child: JinhuanLoading());
               }
               if (snapshot.hasError) {
                 return Column(

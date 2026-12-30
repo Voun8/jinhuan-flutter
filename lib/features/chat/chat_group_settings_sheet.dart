@@ -5,6 +5,7 @@ import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
@@ -225,7 +226,7 @@ class _ChatGroupSettingsSheetState
       loading: () => const [
         Padding(
           padding: EdgeInsets.all(24),
-          child: Center(child: CircularProgressIndicator()),
+          child: Center(child: JinhuanLoading()),
         ),
       ],
     );
@@ -1159,7 +1160,7 @@ class _ChatGroupSettingsSheetState
             child: const Text('重试'),
           ),
         ] else
-          const Center(child: CircularProgressIndicator()),
+          const Center(child: JinhuanLoading()),
       ] else ...[
         SwitchListTile.adaptive(
           title: const Text('提醒我还有红包'),
@@ -1388,7 +1389,11 @@ class _ChatGroupSettingsSheetState
                 ),
               ),
               const Divider(height: 1),
-              if (_busy) const LinearProgressIndicator(minHeight: 2),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: JinhuanLoadingPill(text: '保存中'),
+                ),
               if (_error case final String error)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),

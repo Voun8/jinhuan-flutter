@@ -6,10 +6,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/chat_model.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/session_repository.dart';
-import '../draw/draw_screen.dart';
 import '../profile/auth_sheet.dart';
 import 'chat_formatters.dart';
 import 'abyss_join_sheet.dart';
@@ -125,15 +125,6 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
                   color: p.text,
                 ),
               ),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: TextButton(
-                    onPressed: () => DrawScreen.open(context),
-                    child: const Text('抽一下'),
-                  ),
-                ),
-              ],
             ),
 
             SliverToBoxAdapter(
@@ -171,7 +162,9 @@ class _ChatHubScreenState extends ConsumerState<ChatHubScreen> {
             else if (chat.isLoading && groups.isEmpty && dms.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
-                child: Center(child: CupertinoActivityIndicator(radius: 13)),
+                child: Center(
+                  child: JinhuanLoading(size: JinhuanLoadingSize.md),
+                ),
               )
             else if (_tabIndex == 0)
               groups.isEmpty

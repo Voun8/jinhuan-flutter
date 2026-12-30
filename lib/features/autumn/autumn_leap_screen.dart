@@ -20,10 +20,12 @@ import 'autumn_controller.dart';
 class AutumnLeapDetailScreen extends ConsumerStatefulWidget {
   const AutumnLeapDetailScreen({
     super.key,
+    this.boardKey = 'leap',
     required this.pid,
     this.initialPost,
   });
 
+  final String boardKey;
   final String pid;
   final AutumnLeapPost? initialPost;
 
@@ -35,6 +37,7 @@ class AutumnLeapDetailScreen extends ConsumerStatefulWidget {
 class _AutumnLeapDetailScreenState
     extends ConsumerState<AutumnLeapDetailScreen> {
   final _commentCtrl = TextEditingController();
+  final Set<int> _revealedMedia = {};
   AutumnLeapPost? _post;
   List<AutumnLeapComment> _comments = const [];
   String? _nextCommentAfter;
@@ -66,8 +69,8 @@ class _AutumnLeapDetailScreenState
     try {
       final api = ref.read(jinhuanApiClientProvider);
       final results = await Future.wait([
-        api.getAutumnLeapPostDetail(widget.pid),
-        api.getAutumnLeapComments(widget.pid),
+        api.getAutumnLeapPostDetail(widget.pid, boardKey: widget.boardKey),
+        api.getAutumnLeapComments(widget.pid, boardKey: widget.boardKey),
       ]);
       final post = results[0] as AutumnLeapPost;
       final commentPage = results[1] as AutumnLeapCommentsPage;
@@ -100,7 +103,11 @@ class _AutumnLeapDetailScreenState
     try {
       final page = await ref
           .read(jinhuanApiClientProvider)
-          .getAutumnLeapComments(widget.pid, after: after);
+          .getAutumnLeapComments(
+            widget.pid,
+            boardKey: widget.boardKey,
+            after: after,
+          );
       if (!mounted) return;
       setState(() {
         _comments = [..._comments, ...page.items];
@@ -120,11 +127,13 @@ class _AutumnLeapDetailScreenState
     try {
       final res = await ref
           .read(jinhuanApiClientProvider)
-          .setAutumnLeapPostLike(post.pid, !post.liked);
+          .setAutumnLeapPostLike(post.pid, !post.liked, boardKey: widget.boardKey);
       final updated = post.copyWith(liked: res.liked, likes: res.likes);
       if (!mounted) return;
       setState(() => _post = updated);
-      ref.read(autumnProvider.notifier).updateLeapPostInList(updated);
+      ref
+          .read(autumnProvider.notifier)
+          .updateBoardPostInList(widget.boardKey, updated);
     } on JinhuanApiException catch (e) {
       _showToast(e.message);
     }
@@ -152,8 +161,12 @@ class _AutumnLeapDetailScreenState
     );
     if (ok != true) return;
     try {
-      await ref.read(jinhuanApiClientProvider).deleteAutumnLeapPost(post.pid);
-      ref.read(autumnProvider.notifier).removeLeapPostFromList(post.pid);
+      await ref
+          .read(jinhuanApiClientProvider)
+          .deleteAutumnLeapPost(post.pid, boardKey: widget.boardKey);
+      ref
+          .read(autumnProvider.notifier)
+          .removeBoardPostFromList(widget.boardKey, post.pid);
       if (!mounted) return;
       _showToast('已删除');
       Navigator.of(context).pop();
@@ -170,6 +183,7 @@ class _AutumnLeapDetailScreenState
       await ref
           .read(jinhuanApiClientProvider)
           .postAutumnLeapComment(
+            boardKey: widget.boardKey,
             pid: widget.pid,
             requestId: _commentRid,
             body: text,
@@ -178,7 +192,9 @@ class _AutumnLeapDetailScreenState
       _commentCtrl.clear();
       await _loadAll();
       if (_post != null) {
-        ref.read(autumnProvider.notifier).updateLeapPostInList(_post!);
+        ref
+            .read(autumnProvider.notifier)
+            .updateBoardPostInList(widget.boardKey, _post!);
       }
     } on JinhuanApiException catch (e) {
       _showToast(e.message);
@@ -208,7 +224,11 @@ class _AutumnLeapDetailScreenState
     try {
       await ref
           .read(jinhuanApiClientProvider)
-          .deleteAutumnLeapComment(widget.pid, comment.cid);
+          .deleteAutumnLeapComment(
+            widget.pid,
+            comment.cid,
+            boardKey: widget.boardKey,
+          );
       await _loadAll();
     } on JinhuanApiException catch (e) {
       _showToast(e.message);
@@ -231,10 +251,113 @@ class _AutumnLeapDetailScreenState
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _openReportDialog(AutumnLeapConfig config, {String? cid}) async {
+    if (config.reasons.isEmpty) {
+      _showToast('当前栏目暂未配置举报原因');
+      return;
+    }
+    String? selectedReason;
+    final noteCtrl = TextEditingController();
+    bool submitting = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(cid == null ? '举报这篇' : '举报评论'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (key, label) in config.reasons)
+                  InkWell(
+                    onTap: submitting
+                        ? null
+                        : () => setDialogState(() => selectedReason = key),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            selectedReason == key
+                                ? LucideIcons.circleDot
+                                : LucideIcons.circle,
+                            size: 17,
+                            color: selectedReason == key
+                                ? ctx.jinhuan.primary
+                                : ctx.jinhuan.text3,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(label)),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 3,
+                  maxLength: 300,
+                  decoration: const InputDecoration(
+                    labelText: '补充说明（可选）',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: selectedReason == null || submitting
+                  ? null
+                  : () async {
+                      setDialogState(() => submitting = true);
+                      try {
+                        final hidden = await ref
+                            .read(jinhuanApiClientProvider)
+                            .reportAutumnBoardItem(
+                              boardKey: widget.boardKey,
+                              pid: widget.pid,
+                              reason: selectedReason!,
+                              note: noteCtrl.text.trim(),
+                              cid: cid,
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        _showToast(
+                          hidden ? '已举报，内容已先隐藏等待处理' : '已举报，管理员会处理',
+                        );
+                        if (hidden && cid == null && mounted) {
+                          ref
+                              .read(autumnProvider.notifier)
+                              .removeBoardPostFromList(
+                                widget.boardKey,
+                                widget.pid,
+                              );
+                          Navigator.of(context).pop();
+                        }
+                      } on JinhuanApiException catch (e) {
+                        if (ctx.mounted) {
+                          setDialogState(() => submitting = false);
+                        }
+                        _showToast(e.message);
+                      }
+                    },
+              child: Text(submitting ? '提交中…' : '提交举报'),
+            ),
+          ],
+        ),
+      ),
+    );
+    noteCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final config = ref.watch(autumnProvider).leapConfig;
+    final config = ref.watch(autumnProvider).boardState(widget.boardKey).config;
     final post = _post;
 
     return Scaffold(
@@ -337,6 +460,28 @@ class _AutumnLeapDetailScreenState
                                         ),
                                       ),
                                       const Spacer(),
+                                      if (!c.mine && config != null)
+                                        TextButton(
+                                          onPressed: () => _openReportDialog(
+                                            config,
+                                            cid: c.cid,
+                                          ),
+                                          style: TextButton.styleFrom(
+                                            minimumSize: Size.zero,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                            ),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
+                                          child: Text(
+                                            '举报',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: p.text3,
+                                            ),
+                                          ),
+                                        ),
                                       if (c.canDelete)
                                         TextButton(
                                           onPressed: () => _deleteComment(c),
@@ -484,8 +629,14 @@ class _AutumnLeapDetailScreenState
               ),
               itemBuilder: (context, index) {
                 final m = post.media[index];
+                final masked =
+                    config?.isStrict == true && !_revealedMedia.contains(index);
                 return GestureDetector(
                   onTap: () {
+                    if (masked) {
+                      setState(() => _revealedMedia.add(index));
+                      return;
+                    }
                     showJinhuanImageViewer(
                       context,
                       images: viewerItems,
@@ -495,10 +646,46 @@ class _AutumnLeapDetailScreenState
                   },
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: JinhuanMediaImage(
-                      sources: [m.u],
-                      fit: BoxFit.cover,
-                      decodeWidth: 320,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        masked
+                            ? ClipRect(
+                                child: ImageFiltered(
+                                  imageFilter: ui.ImageFilter.blur(
+                                    sigmaX: 16,
+                                    sigmaY: 16,
+                                  ),
+                                  child: Transform.scale(
+                                    scale: 1.08,
+                                    child: JinhuanMediaImage(
+                                      sources: [m.u],
+                                      fit: BoxFit.cover,
+                                      decodeWidth: 320,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : JinhuanMediaImage(
+                                sources: [m.u],
+                                fit: BoxFit.cover,
+                                decodeWidth: 320,
+                              ),
+                        if (masked)
+                          ColoredBox(
+                            color: Colors.black.withValues(alpha: 0.2),
+                            child: const Center(
+                              child: Text(
+                                '点击查看',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 );
@@ -582,6 +769,13 @@ class _AutumnLeapDetailScreenState
                   style: TextStyle(color: post.liked ? p.like : p.text2),
                 ),
               ),
+              const Spacer(),
+              if (!post.mine && config != null)
+                TextButton.icon(
+                  onPressed: () => _openReportDialog(config),
+                  icon: Icon(LucideIcons.flag, size: 15, color: p.text2),
+                  label: Text('举报', style: TextStyle(color: p.text2)),
+                ),
             ],
           ),
         ],
@@ -592,8 +786,13 @@ class _AutumnLeapDetailScreenState
 
 /// 跃进发帖页面（支持分类、匿名、资源链接与最多 9 张私密静图上传）。
 class AutumnLeapComposeScreen extends ConsumerStatefulWidget {
-  const AutumnLeapComposeScreen({super.key, required this.config});
+  const AutumnLeapComposeScreen({
+    super.key,
+    this.boardKey = 'leap',
+    required this.config,
+  });
 
+  final String boardKey;
   final AutumnLeapConfig config;
 
   @override
@@ -615,6 +814,10 @@ class _AutumnLeapComposeScreenState
   bool _anon = false;
   bool _submitting = false;
   bool _uploading = false;
+  late final List<bool> _confirms = List<bool>.filled(
+    widget.config.confirms.length,
+    false,
+  );
   final List<AutumnLeapLink> _links = [];
   final List<({Uint8List preview, Map<String, dynamic> payload})> _media = [];
   final Set<String> _selectedTagIds = {};
@@ -668,6 +871,7 @@ class _AutumnLeapComposeScreenState
           debugPrint('跃进图片尺寸探测失败：$e');
         }
         final res = await api.uploadAutumnLeapImage(
+          boardKey: widget.boardKey,
           bytes: bytes,
           filename: file.name,
           nonce: JinhuanApiClient.newRequestId(),
@@ -732,11 +936,16 @@ class _AutumnLeapComposeScreenState
       _showToast('请填写正文、资源或图片');
       return;
     }
+    if (widget.config.isStrict && _confirms.any((checked) => !checked)) {
+      _showToast('请先勾选全部发布确认项');
+      return;
+    }
     setState(() => _submitting = true);
     try {
       final pid = await ref
           .read(jinhuanApiClientProvider)
           .createAutumnLeapPost(
+            boardKey: widget.boardKey,
             requestId: _requestId,
             title: title,
             body: body,
@@ -745,8 +954,14 @@ class _AutumnLeapComposeScreenState
             links: _links,
             media: _media.map((e) => e.payload).toList(),
             autumnTagIds: _selectedTagIds.toList(),
+            confirms: widget.config.isStrict ? _confirms : const [],
+            rulesVersion: widget.config.isStrict
+                ? widget.config.rulesVersion
+                : null,
           );
-      await ref.read(autumnProvider.notifier).loadLeap(refresh: true);
+      await ref
+          .read(autumnProvider.notifier)
+          .loadBoard(widget.boardKey, refresh: true);
       if (!mounted) return;
       _showToast('发布成功');
       Navigator.of(context).pop(pid);
@@ -787,6 +1002,36 @@ class _AutumnLeapComposeScreenState
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          if (widget.config.isStrict && widget.config.rules.isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: p.err.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.err.withValues(alpha: 0.5)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '发布规则',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.err,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final rule in widget.config.rules)
+                    Text(
+                      '· $rule',
+                      style: TextStyle(fontSize: 12.5, height: 1.5, color: p.text),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -981,8 +1226,386 @@ class _AutumnLeapComposeScreenState
             title: const Text('匿名发布'),
             subtitle: const Text('时间只显示到天，你在本帖下的评论将显示为「匿名楼主」'),
           ),
+          if (widget.config.isStrict) ...[
+            const SizedBox(height: 6),
+            for (var i = 0; i < widget.config.confirms.length; i++)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _confirms[i],
+                onChanged: (v) => setState(() => _confirms[i] = v ?? false),
+                title: Text(
+                  widget.config.confirms[i],
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+/// 秋叶栏目待处理举报队列页（仅版主/管理员可见，对应 `/autumn/<key>/reports`）。
+class AutumnBoardReportsScreen extends ConsumerStatefulWidget {
+  const AutumnBoardReportsScreen({
+    super.key,
+    required this.boardKey,
+    required this.boardLabel,
+  });
+
+  final String boardKey;
+  final String boardLabel;
+
+  @override
+  ConsumerState<AutumnBoardReportsScreen> createState() =>
+      _AutumnBoardReportsScreenState();
+}
+
+class _AutumnBoardReportsScreenState
+    extends ConsumerState<AutumnBoardReportsScreen> {
+  AutumnReportsPage? _page;
+  bool _loading = true;
+  String? _error;
+  final Set<String> _revealedMediaKeys = {};
+  final Map<String, String> _revealedAuthors = {};
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.microtask(_load);
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await ref
+          .read(jinhuanApiClientProvider)
+          .getAutumnBoardReports(widget.boardKey);
+      if (!mounted) return;
+      setState(() {
+        _page = page;
+        _loading = false;
+      });
+    } on JinhuanApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '读取举报列表失败：$e';
+      });
+    }
+  }
+
+  Future<void> _resolve(AutumnReportItem item, String action) async {
+    if (action == 'remove') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('移除这条内容？'),
+          content: const Text('移除后无法恢复。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认移除'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    try {
+      await ref
+          .read(jinhuanApiClientProvider)
+          .resolveAutumnBoardReport(
+            boardKey: widget.boardKey,
+            reportId: item.id,
+            action: action,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已处理')));
+      await _load();
+    } on JinhuanApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _revealAuthor(AutumnReportItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('查看匿名作者？'),
+        content: const Text('本次查看会留下操作记录。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('查看'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final author = await ref
+          .read(jinhuanApiClientProvider)
+          .revealAutumnBoardReportAuthor(
+            boardKey: widget.boardKey,
+            reportId: item.id,
+          );
+      if (!mounted) return;
+      setState(() {
+        _revealedAuthors[item.id] = '${author.name}（@${author.username}）';
+      });
+    } on JinhuanApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    final page = _page;
+    return Scaffold(
+      appBar: AppBar(title: Text('${widget.boardLabel} · 处理举报')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null || page == null
+          ? JinhuanEmptyState(
+              title: '暂时打不开举报列表',
+              subtitle: _error,
+              actionLabel: '重试',
+              onAction: _load,
+            )
+          : page.items.isEmpty
+          ? const JinhuanEmptyState(
+              title: '没有待处理的举报',
+              icon: LucideIcons.checkCircle2,
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                itemCount: page.items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                itemBuilder: (context, index) {
+                  final r = page.items[index];
+                  final revealedAuthor = _revealedAuthors[r.id];
+                  return Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: p.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              r.reason,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: p.text,
+                              ),
+                            ),
+                            Text(
+                              '${r.kind == 'post' ? '帖子' : '评论'} · 举报人 ${r.reporter}',
+                              style: TextStyle(fontSize: 12, color: p.text3),
+                            ),
+                            if (r.hidden)
+                              JinhuanTagChip(label: '已先隐藏', compact: true),
+                          ],
+                        ),
+                        if (r.note.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            '说明：${r.note}',
+                            style: TextStyle(fontSize: 12.5, color: p.text2),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (r.title.isNotEmpty)
+                                Text(
+                                  r.title,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: p.text,
+                                  ),
+                                ),
+                              if (r.body.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  r.body,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.5,
+                                    color: p.text,
+                                  ),
+                                ),
+                              ],
+                              if (r.media.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (var i = 0; i < r.media.length; i++)
+                                      Builder(
+                                        builder: (_) {
+                                          final key = '${r.id}_$i';
+                                          final shown = _revealedMediaKeys
+                                              .contains(key);
+                                          return GestureDetector(
+                                            onTap: () => setState(
+                                              () => _revealedMediaKeys.add(key),
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              child: SizedBox(
+                                                width: 78,
+                                                height: 78,
+                                                child: Stack(
+                                                  fit: StackFit.expand,
+                                                  children: [
+                                                    shown
+                                                        ? JinhuanMediaImage(
+                                                            sources: [
+                                                              r.media[i].u,
+                                                            ],
+                                                            fit: BoxFit.cover,
+                                                            decodeWidth: 160,
+                                                          )
+                                                        : ClipRect(
+                                                            child:
+                                                                ImageFiltered(
+                                                                  imageFilter:
+                                                                      ui.ImageFilter.blur(
+                                                                        sigmaX:
+                                                                            14,
+                                                                        sigmaY:
+                                                                            14,
+                                                                      ),
+                                                                  child: JinhuanMediaImage(
+                                                                    sources: [
+                                                                      r
+                                                                          .media[i]
+                                                                          .u,
+                                                                    ],
+                                                                    fit: BoxFit
+                                                                        .cover,
+                                                                    decodeWidth:
+                                                                        160,
+                                                                  ),
+                                                                ),
+                                                          ),
+                                                    if (!shown)
+                                                      ColoredBox(
+                                                        color: Colors.black
+                                                            .withValues(
+                                                              alpha: 0.25,
+                                                            ),
+                                                        child: const Center(
+                                                          child: Text(
+                                                            '查看',
+                                                            style: TextStyle(
+                                                              color:
+                                                                  Colors.white,
+                                                              fontSize: 11,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            if (r.anon &&
+                                page.owner &&
+                                revealedAuthor == null)
+                              TextButton(
+                                onPressed: () => _revealAuthor(r),
+                                child: const Text('查看匿名作者'),
+                              )
+                            else if (revealedAuthor != null)
+                              Expanded(
+                                child: Text(
+                                  '作者：$revealedAuthor',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: p.primary,
+                                  ),
+                                ),
+                              ),
+                            const Spacer(),
+                            OutlinedButton(
+                              onPressed: () => _resolve(r, 'keep'),
+                              child: const Text('保留'),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton(
+                              onPressed: () => _resolve(r, 'remove'),
+                              child: const Text('移除'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
     );
   }
 }

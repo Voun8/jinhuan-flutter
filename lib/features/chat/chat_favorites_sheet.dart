@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_image_viewer.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 
 Future<void> showChatFavoritesSheet(BuildContext context) {
@@ -105,9 +106,7 @@ class _ChatFavoritesSheetState extends ConsumerState<_ChatFavoritesSheet> {
                 future: _request,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
-                    return const Center(
-                      child: CircularProgressIndicator.adaptive(),
-                    );
+                    return const Center(child: JinhuanLoading());
                   }
                   if (snapshot.hasError) {
                     return Center(

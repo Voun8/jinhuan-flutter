@@ -283,6 +283,10 @@ class ChatSkinSheet {
       for (final (ruleSelector, body) in _blocks(source)) {
         if (ruleSelector.startsWith('@media')) {
           read(body, [...media, ruleSelector]);
+        } else if (ruleSelector.startsWith('@layer') ||
+            ruleSelector.startsWith('@supports') ||
+            ruleSelector.startsWith('@container')) {
+          read(body, media);
         } else if (ruleSelector.startsWith('@property ')) {
           final initial = _declarations(body)['initial-value']?.value;
           if (initial != null) {
@@ -346,9 +350,9 @@ class ChatSkinSheet {
                     _nestedElement.hasMatch(tail))) {
               continue;
             }
-            final layer = tail.endsWith(':before')
+            final layer = RegExp(r'(?:\:|\:\:)before\s*$').hasMatch(tail)
                 ? ChatSkinLayer.before
-                : tail.endsWith(':after')
+                : RegExp(r'(?:\:|\:\:)after\s*$').hasMatch(tail)
                 ? ChatSkinLayer.after
                 : tail.contains('.cskin-title-name')
                 ? ChatSkinLayer.label

@@ -28,20 +28,31 @@ final communitySkinsByIdProvider = Provider<Map<String, CommunitySkinItem>>(
   },
 );
 
-final communityCatalogProvider = FutureProvider.autoDispose(
+final communityCatalogProvider = FutureProvider<Map<String, CommunitySkinItem>>(
   retry: (_, _) => null,
   (ref) async {
-    final timer = Timer(const Duration(minutes: 1), ref.invalidateSelf);
-    ref.onDispose(timer.cancel);
     final api = ref.watch(jinhuanApiClientProvider);
     final source = ref.watch(sessionProvider.select((s) => s.skinsSourceHash));
+    Map<String, CommunitySkinItem> catalog;
     if (source.isNotEmpty) {
       await ref.read(sessionProvider.notifier).syncCommunitySkins();
-      if (!ref.mounted) return <String, CommunitySkinItem>{};
-      return ref.read(communitySkinsByIdProvider);
+      catalog = ref.mounted ? ref.read(communitySkinsByIdProvider) : const {};
+      if (ref.mounted && catalog.isEmpty) {
+        final skins = await api.getCommunitySkins();
+        catalog = {for (final skin in skins) skin.id: skin};
+      }
+    } else {
+      final skins = await api.getCommunitySkins();
+      catalog = {for (final skin in skins) skin.id: skin};
     }
-    final skins = await api.getCommunitySkins();
-    return {for (final skin in skins) skin.id: skin};
+    if (catalog.isEmpty) {
+      throw const JinhuanApiException(message: '社区装扮目录为空');
+    }
+    final timer = Timer(const Duration(minutes: 1), () {
+      if (ref.mounted) ref.invalidateSelf();
+    });
+    ref.onDispose(timer.cancel);
+    return catalog;
   },
 );
 
@@ -70,7 +81,7 @@ final _chatPresets = FutureProvider((ref) async {
 
 typedef _CssKey = ({String id, ChatSkinPart part, String hash, String? inline});
 
-final _skinCss = FutureProvider.autoDispose.family<ChatSkinStyle, _CssKey>(
+final _skinCss = FutureProvider.family<ChatSkinStyle, _CssKey>(
   retry: (_, _) => null,
   (ref, key) async {
     final api = ref.watch(jinhuanApiClientProvider);
@@ -89,6 +100,12 @@ final _skinCss = FutureProvider.autoDispose.family<ChatSkinStyle, _CssKey>(
 
 final _hash = RegExp(r'^[a-f0-9]{64}$');
 final _skinId = RegExp(r'^[a-z0-9][a-z0-9-]{2,47}$');
+
+bool _hasUsableComponent(SkinComponentSpec? component) =>
+    component != null &&
+    ((component.sha256?.isNotEmpty ?? false) ||
+        (component.styleSha256?.isNotEmpty ?? false) ||
+        (component.styleCss?.isNotEmpty ?? false));
 
 class _SkinPart {
   const _SkinPart({this.ink, this.paper, this.edge});
@@ -113,35 +130,45 @@ class _CommunityPart {
   final ImageProvider? image;
   final List<int>? slice;
 
-  Widget paint(Widget child, {bool mine = false}) => ChatSkinSurface(
+  Widget paint(
+    Widget child, {
+    bool mine = false,
+    bool compactReply = false,
+  }) => ChatSkinSurface(
     part: part,
     style: style,
     image: image,
     slice: slice,
     mine: mine,
+    compactReply: compactReply,
     child: child,
   );
 }
 
 typedef _PartKey = ({String id, ChatSkinPart part});
+typedef _PartCacheKey = ({String origin, String id, ChatSkinPart part});
 
-final _communityPartProvider = FutureProvider.autoDispose
-    .family<_CommunityPart?, _PartKey>(retry: (_, _) => null, (ref, key) async {
+/// 进程内社区皮肤部件同步快取，保证切换回群聊首帧即出皮肤不闪烁。
+final Map<_PartCacheKey, _CommunityPart> _partMemoryCache = {};
+
+final _communityPartProvider = FutureProvider.family<_CommunityPart?, _PartKey>(
+    retry: (_, _) => null, (ref, key) async {
       final (:id, :part) = key;
-      if (id == _auroraPreset && part != ChatSkinPart.frame) {
-        final style = (await ref.watch(_chatPresets.future))[part];
-        return style == null
-            ? null
-            : _CommunityPart('极光流转', part, style, null, null);
-      }
       final api = ref.watch(jinhuanApiClientProvider);
       final origin = api.serverOrigin;
+      if (id == _auroraPreset && part != ChatSkinPart.frame) {
+        final style = (await ref.watch(_chatPresets.future))[part];
+        if (style == null) return null;
+        final built = _CommunityPart('极光流转', part, style, null, null);
+        _partMemoryCache[(origin: origin, id: id, part: part)] = built;
+        return built;
+      }
       final catalog = ref.watch(communitySkinsByIdProvider);
       final cached = catalog[id];
       final fresh = ref.watch(communityCatalogProvider);
       final skin = fresh.hasValue
-          ? (fresh.value?[id])
-          : cached?.components[part.name] != null
+          ? (fresh.value?[id] ?? cached)
+          : _hasUsableComponent(cached?.components[part.name])
           ? cached
           : (await ref.watch(communityCatalogProvider.future))[id];
       if (!ref.mounted) return null;
@@ -159,9 +186,10 @@ final _communityPartProvider = FutureProvider.autoDispose
             _skinCss((id: id, part: part, hash: cssHash ?? '', inline: inline))
                 .future,
           );
-        } on JinhuanApiException {
+        } catch (_) {
           if (!ref.mounted) return null;
           final retry = Timer(const Duration(seconds: 15), () {
+            if (!ref.mounted) return;
             ref.invalidate(
               _skinCss((
                 id: id,
@@ -170,9 +198,9 @@ final _communityPartProvider = FutureProvider.autoDispose
                 inline: inline,
               )),
             );
+            ref.invalidateSelf();
           });
           ref.onDispose(retry.cancel);
-          if (component.imageUrl == null) rethrow;
         }
       }
       final resolvedImageUrl =
@@ -199,19 +227,22 @@ final _communityPartProvider = FutureProvider.autoDispose
           slice != null &&
           slice.length == 4 &&
           slice.every((value) => value >= 0 && value <= 64);
-      return _CommunityPart(
+      final built = _CommunityPart(
         skin.name.trim(),
         part,
         css,
         image,
         valid ? slice : [fallback],
       );
+      _partMemoryCache[(origin: origin, id: id, part: part)] = built;
+      return built;
     });
 
 _CommunityPart? _communityPart(WidgetRef ref, String? id, ChatSkinPart part) {
-  return id != null && _skinId.hasMatch(id)
-      ? ref.watch(_communityPartProvider((id: id, part: part))).value
-      : null;
+  if (id == null || !_skinId.hasMatch(id)) return null;
+  final origin = ref.watch(jinhuanApiClientProvider).serverOrigin;
+  return ref.watch(_communityPartProvider((id: id, part: part))).value ??
+      _partMemoryCache[(origin: origin, id: id, part: part)];
 }
 
 class ChatMessageSkin {
@@ -226,6 +257,7 @@ class ChatMessageSkin {
     this._badge,
     this._frame,
     this._personal,
+    this.ascentCrown = false,
   });
 
   final UserDeco deco;
@@ -238,6 +270,7 @@ class ChatMessageSkin {
   final _CommunityPart? _badge;
   final _CommunityPart? _frame;
   final PersonalChatSkin? _personal;
+  final bool ascentCrown;
 
   static const avatarSize = 36.0;
 
@@ -250,7 +283,9 @@ class ChatMessageSkin {
       .whenData((value) => value != null);
 
   static void retryStyles(WidgetRef ref) {
+    _partMemoryCache.clear();
     ref.invalidate(_skinCss);
+    ref.invalidate(_communityPartProvider);
   }
 
   static Future<void>? prepare(
@@ -260,6 +295,7 @@ class ChatMessageSkin {
   }) {
     final parts = <(_PartKey, bool)>{};
     final personal = <String, Set<String>>{};
+    final outfitPrefetches = <Future<void>>[];
     var needsPersonalNames = false;
     void add(String? id, ChatSkinPart part, {bool mine = false}) {
       if (id != null && _skinId.hasMatch(id)) {
@@ -285,8 +321,10 @@ class ChatMessageSkin {
       for (final boost in message.boosts) {
         if (!boost.isAi && boost.deco.appliesInChat) {
           add(boost.deco.communityReply, ChatSkinPart.reply, mine: boost.mine);
+          outfitPrefetches.addAll(ChatOutfit.prefetch(ref, boost.deco));
         }
       }
+      outfitPrefetches.addAll(ChatOutfit.prefetch(ref, deco));
       if (deco.personalTitle case final id?) {
         needsPersonalNames = true;
         if (PersonalChatSkin.supports(id)) {
@@ -306,16 +344,20 @@ class ChatMessageSkin {
         }
       }
     }
-    if (parts.isEmpty && !needsPersonalNames) return null;
+    if (parts.isEmpty && !needsPersonalNames && outfitPrefetches.isEmpty) {
+      return null;
+    }
 
     // 仅等待轻量级装扮目录与 CSS 元数据（带短超时兜底），不阻塞离线大图下载，
     // 兼顾首帧气泡样式零闪烁与不占满图片并发 Socket。
     return Future.wait<void>([
+          ref.read(chatAppearanceCatalogProvider.future).then((_) {}),
           for (final (key, _) in parts)
             ref.read(_communityPartProvider(key).future).then((_) {}),
           if (needsPersonalNames) ref.read(_personalNames.future).then((_) {}),
           if (personal.isNotEmpty)
             ref.read(personalSkinArtProvider.future).then((_) {}),
+          ...outfitPrefetches,
         ])
         .timeout(const Duration(seconds: 2), onTimeout: () => const <void>[])
         .catchError((Object _) => const <void>[]);
@@ -382,10 +424,13 @@ class ChatMessageSkin {
             )
           : null,
       deco: deco,
+      ascentCrown: user.ascentCrown,
       titleText:
           equippedTitle?.name ??
           outfit?.name ??
           personalName ??
+          (user.ascentCrown ? '♛ 高塔征服者' : null) ??
+          (deco.raw['rt'] == 'guangjie' ? '✿ 广结善缘' : null) ??
           (official != null ? '正人君子' : null),
       communityBubble:
           equippedBubble ??
@@ -412,71 +457,132 @@ class ChatMessageSkin {
     return _frame?.paint(face) ?? face;
   }
 
-  Widget identity(BuildContext context, JinhuanUser user) {
+  Widget identity(
+    BuildContext context,
+    JinhuanUser user, {
+    bool compact = false,
+  }) {
     final label = titleText;
     final personal = _personal;
     final p = context.jinhuan;
+    final nameWidget = FancyNameText(
+      name: user.displayName,
+      deco: deco.toJson()..remove('t'),
+      fancyName: user.isAdmin || deco.fancyName,
+      title: label == null ? deco.title : null,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: compact ? 12.5 : 14,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final Widget? abyssWidget = switch (user.abyssIdentity) {
+      final String identity => AbyssBadge(
+        identity: identity,
+        visits: user.abyssVisits,
+      ),
+      _ => null,
+    };
+    final Widget? titleWidget = switch ((label, _communityTitle)) {
+      (final String label, final _CommunityPart titlePart) => titlePart.paint(
+        Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      _ when label != null && personal != null => personal.title(context, label),
+      _ when label != null && outfit != null => outfit!.decorate(
+        context,
+        Text(
+          outfit!.level == null ? label : '$label Lv.${outfit!.level}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        title: true,
+      ),
+      _ when label != null && ascentCrown => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(colors: [Color(0xff201630), Color(0xff492344), Color(0xff281834)]),
+          border: Border.all(color: const Color(0xffce9c56)),
+          borderRadius: BorderRadius.circular(7),
+          boxShadow: const [BoxShadow(color: Color(0xffce9c56), offset: Offset(2, 2))],
+        ),
+        child: Text(label, style: const TextStyle(color: Color(0xffffe9af), fontSize: 10.5, fontWeight: FontWeight.w700)),
+      ),
+      _ when label != null => _SkinSurface(
+        part: _official,
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        radius: 6,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: _official?.ink ?? p.text,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      _ => null,
+    };
+    final Widget? badgeWidget = switch (_badge) {
+      final _CommunityPart badge => badge.paint(const SizedBox.shrink()),
+      _ when rewardBadge != null => rewardBadge,
+      _ when outfit?.badgePath != null &&
+          deco.badgeMode != 'none' &&
+          deco.badgeMode != 'custom' =>
+        outfitArt('${outfit!.origin}${outfit!.badgePath}'),
+      _ when personal != null &&
+          deco.badgeMode != 'none' &&
+          deco.badgeMode != 'custom' =>
+        personal.badge(),
+      _ => null,
+    };
+
+    if (compact) {
+      Widget shrink(Widget child, {double? maxWidth}) {
+        final scaled = SizedBox(
+          height: 18,
+          child: FittedBox(fit: BoxFit.scaleDown, child: child),
+        );
+        return maxWidth == null
+            ? scaled
+            : ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: scaled,
+              );
+      }
+
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Flexible(child: nameWidget),
+          if (abyssWidget != null) ...[
+            const SizedBox(width: 4),
+            shrink(abyssWidget, maxWidth: 64),
+          ],
+          if (titleWidget != null) ...[
+            const SizedBox(width: 4),
+            shrink(titleWidget, maxWidth: 112),
+          ],
+          if (badgeWidget != null) ...[
+            const SizedBox(width: 4),
+            shrink(badgeWidget, maxWidth: 28),
+          ],
+        ],
+      );
+    }
+
     return Wrap(
       spacing: 5,
       runSpacing: 2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        FancyNameText(
-          name: user.displayName,
-          deco: deco.toJson()..remove('t'),
-          fancyName: user.isAdmin || deco.fancyName,
-          title: label == null ? deco.title : null,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-        ),
-        if (user.abyssIdentity case final String identity)
-          AbyssBadge(identity: identity, visits: user.abyssVisits),
-        if ((label, _communityTitle) case (
-          final String label,
-          final _CommunityPart titlePart,
-        ))
-          titlePart.paint(
-            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-          )
-        else if (label != null && personal != null)
-          personal.title(context, label)
-        else if (label != null && outfit != null)
-          outfit!.decorate(
-            context,
-            Text(
-              outfit!.level == null ? label : '$label Lv.${outfit!.level}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            title: true,
-          )
-        else if (label != null)
-          _SkinSurface(
-            part: _official,
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            radius: 6,
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: _official?.ink ?? p.text,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        if (_badge case final _CommunityPart badge)
-          badge.paint(const SizedBox.shrink())
-        else if (rewardBadge != null)
-          rewardBadge!
-        else if (outfit?.badgePath != null &&
-            deco.badgeMode != 'none' &&
-            deco.badgeMode != 'custom')
-          outfitArt('${outfit!.origin}${outfit!.badgePath}')
-        else if (personal != null &&
-            deco.badgeMode != 'none' &&
-            deco.badgeMode != 'custom')
-          personal.badge(),
+        nameWidget,
+        ?abyssWidget,
+        ?titleWidget,
+        ?badgeWidget,
       ],
     );
   }
@@ -487,6 +593,23 @@ class ChatMessageSkin {
     required Widget child,
     bool showSkin = true,
   }) {
+    if (ascentCrown) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(colors: [Color(0xff201630), Color(0xff492344), Color(0xff281834)]),
+            border: Border.all(color: const Color(0xffce9c56)),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: DefaultTextStyle.merge(
+            style: const TextStyle(color: Color(0xffffe9af), fontSize: 14.5, height: 1.48),
+            child: child,
+          ),
+        ),
+      );
+    }
     if (!showSkin) {
       return BubbleSkinBox(
         isMe: mine,
@@ -543,11 +666,51 @@ class ChatMessageSkin {
     required Widget child,
     required Widget Function(Widget child) fallback,
     bool mine = false,
+    bool compact = true,
   }) {
-    final skin = deco.appliesInChat
-        ? _communityPart(ref, deco.communityReply, ChatSkinPart.reply)
-        : null;
-    return skin?.paint(child, mine: mine) ?? fallback(child);
+    if (!deco.appliesInChat) return fallback(child);
+    final communitySkin = _communityPart(
+      ref,
+      deco.communityReply,
+      ChatSkinPart.reply,
+    );
+    if (communitySkin != null) {
+      return communitySkin.paint(
+        child,
+        mine: mine,
+        compactReply: compact,
+      );
+    }
+    final outfit = ChatOutfit.resolve(ref, deco);
+    if (outfit != null) {
+      return Builder(
+        builder: (context) => outfit.decorate(
+          context,
+          child,
+          replyFrame: true,
+        ),
+      );
+    }
+    if (PersonalChatSkin.supports(deco.personalTitle)) {
+      // 对齐网页端 personal-v2.css:25 (.pt-frame.pt-v2)。
+      return Container(
+        padding: const EdgeInsets.fromLTRB(3, 2, 8, 2),
+        decoration: BoxDecoration(
+          color: const Color(0xfff5f8fb),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: const Color(0xffa4b5c7), width: 1),
+        ),
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(
+            color: Color(0xff304052),
+            fontSize: 12.5,
+            height: 1.25,
+          ),
+          child: child,
+        ),
+      );
+    }
+    return fallback(child);
   }
 }
 

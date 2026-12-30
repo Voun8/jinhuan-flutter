@@ -255,7 +255,16 @@ class SessionNotifier extends Notifier<SessionState> {
     JinhuanApiClient api, {
     bool force = false,
   }) async {
+    final hasCorruptComponent = state.skinsCatalog.any(
+      (skin) => skin.components.values.any(
+        (component) =>
+            (component.sha256 == null || component.sha256!.isEmpty) &&
+            (component.styleSha256 == null || component.styleSha256!.isEmpty) &&
+            (component.styleCss == null || component.styleCss!.isEmpty),
+      ),
+    );
     if (!force &&
+        !hasCorruptComponent &&
         state.skinsCatalog.isNotEmpty &&
         state.skinsSourceHash.isNotEmpty) {
       try {

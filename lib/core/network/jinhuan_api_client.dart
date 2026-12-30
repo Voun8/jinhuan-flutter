@@ -10,6 +10,7 @@ import '../../data/models/gallery_model.dart';
 import '../../data/models/skin_model.dart';
 import '../../data/models/user_model.dart';
 import '../storage/app_preferences.dart';
+import '../storage/skin_css_cache.dart';
 import 'dio_transport.dart';
 import 'chat_realtime_client.dart';
 
@@ -457,6 +458,7 @@ class JinhuanApiClient {
     int? before,
     String? text,
     String? nsfw,
+    String? author,
     Set<int> guestSeen = const {},
   }) async {
     final filters = {
@@ -472,6 +474,7 @@ class JinhuanApiClient {
       'before': ?before,
       'text': ?text,
       'nsfw': ?nsfw,
+      if (author != null && author.isNotEmpty) 'author': author,
     };
     final data = guestSeen.isEmpty
         ? await _getJson('/api/memes', queryParameters: filters)
@@ -524,6 +527,20 @@ class JinhuanApiClient {
         .map((row) => row['tag'])
         .whereType<String>()
         .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getGalleryAuthors({
+    String? query,
+    String? nsfw,
+  }) async {
+    final data = await _getJson(
+      '/api/authors',
+      queryParameters: {'q': ?query, 'nsfw': ?nsfw},
+    );
+    final raw = data['authors'];
+    return raw is List
+        ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : const [];
   }
 
   Future<Map<String, dynamic>> getGroupActivity(
@@ -1519,15 +1536,23 @@ class JinhuanApiClient {
 
     final skins = {for (final skin in read('entries')) skin.id: skin};
     for (final old in read('archived')) {
-      final bubble = old.components['bubble'];
-      if (bubble == null) continue;
       final current = skins[old.id];
       if (current == null) {
         skins[old.id] = old;
-      } else if (!current.components.containsKey('bubble')) {
-        skins[old.id] = current.copyWith(
-          components: {...current.components, 'bubble': bubble},
-        );
+      } else {
+        final merged = {...current.components};
+        for (final key in const [
+          'bubble',
+          'title',
+          'badge',
+          'reply',
+          'frame',
+        ]) {
+          if (!merged.containsKey(key) && old.components[key] != null) {
+            merged[key] = old.components[key]!;
+          }
+        }
+        skins[old.id] = current.copyWith(components: merged);
       }
     }
     return (source: source, skins: skins.values.toList());
@@ -1540,7 +1565,10 @@ class JinhuanApiClient {
       getJson('/api/community-skins/status');
 
   Future<String> getCommunitySkinCss(String id, String kind, String hash) =>
-      _getSkinText('/api/community-skins/css/$id/$kind/$hash');
+      SkinCssCache.getImmutable(
+        'cskin_${id}_${kind}_$hash',
+        () => getText('/api/community-skins/css/$id/$kind/$hash'),
+      );
 
   Future<String> getPersonalSkinArt() => _getSkinText('/personal-v2-art.css');
 
@@ -1591,7 +1619,11 @@ class JinhuanApiClient {
     return -1;
   }
 
-  Future<String> _getSkinText(String path) => getText(path);
+  Future<String> _getSkinText(String path) =>
+      SkinCssCache.getStaleWhileRevalidate(
+        'static_${serverOrigin}_$path',
+        () => getText(path),
+      );
 
   // ==================== 通用公开 HTTP 请求方法 ====================
 

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/jinhuan_api_client.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/chat_model.dart';
 
 class ChatRankSheet extends ConsumerStatefulWidget {
@@ -251,7 +252,7 @@ class _ChatRankSheetState extends ConsumerState<ChatRankSheet> {
                 future: _request,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
-                    return const Center(child: CircularProgressIndicator());
+                    return const Center(child: JinhuanLoading());
                   }
                   if (snapshot.hasError) {
                     final error = snapshot.error;

@@ -391,6 +391,7 @@ class _AvatarCore extends ConsumerWidget {
       fit: BoxFit.cover,
       allowHtml: false,
       allowRetry: false,
+      useDiskCache: true,
       placeholderBuilder: (_) => fallback,
       errorBuilder: (_, _, _) => fallback,
     );

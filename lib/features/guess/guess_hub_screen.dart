@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
+import '../../core/widgets/liquid_glass.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/guess_repository.dart';
 import '../../data/repositories/session_repository.dart';
@@ -36,6 +37,36 @@ class _GuessHubScreenState extends ConsumerState<GuessHubScreen> {
               padding: const EdgeInsets.fromLTRB(20, 8, 16, 10),
               child: Row(
                 children: [
+                  if (Navigator.of(context).canPop()) ...[
+                    LiquidGlassCapsule(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      isInteractive: true,
+                      onTap: () => Navigator.of(context).pop(),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.chevron_left,
+                            size: 15,
+                            color: p.text,
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            '返回',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: p.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
                   Text(
                     '猜词',
                     style: TextStyle(

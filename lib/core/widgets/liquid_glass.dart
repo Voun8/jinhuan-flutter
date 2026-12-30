@@ -15,13 +15,21 @@ bool get isNativeIosGlassSupported =>
 /// never bleed through or clip Flutter overlays (`z-index` collision).
 class JinhuanRootRouteTracker extends NavigatorObserver {
   final ValueNotifier<int> _overlayDepth = ValueNotifier<int>(0);
-  int _totalRoutes = 0;
+  final Set<Route<dynamic>> _routes = <Route<dynamic>>{};
+  Route<dynamic>? _baseRoute;
 
   ValueListenable<int> get depthListenable => _overlayDepth;
   bool get hasOverlay => _overlayDepth.value > 0;
 
   void _sync() {
-    final overlay = (_totalRoutes - 1).clamp(0, 999);
+    final overlay = _routes.any(
+      (route) =>
+          route != _baseRoute &&
+          (route is PopupRoute ||
+              route.settings.name != _baseRoute?.settings.name),
+    )
+        ? 1
+        : 0;
     if (_overlayDepth.value != overlay) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _overlayDepth.value = overlay;
@@ -31,24 +39,35 @@ class JinhuanRootRouteTracker extends NavigatorObserver {
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    _totalRoutes++;
+    _routes.add(route);
+    _baseRoute ??= route;
     _sync();
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (_totalRoutes > 0) _totalRoutes--;
+    _routes.remove(route);
+    if (route == _baseRoute) {
+      _baseRoute = _routes.isEmpty ? null : _routes.first;
+    }
     _sync();
   }
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (_totalRoutes > 0) _totalRoutes--;
+    _routes.remove(route);
+    if (route == _baseRoute) {
+      _baseRoute = _routes.isEmpty ? null : _routes.first;
+    }
     _sync();
   }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (oldRoute != null) _routes.remove(oldRoute);
+    if (newRoute != null) _routes.add(newRoute);
+    if (oldRoute == _baseRoute) _baseRoute = newRoute;
+    _baseRoute ??= newRoute;
     _sync();
   }
 }
@@ -96,6 +115,8 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
   int? _lastSyncedIndex;
   bool? _lastSyncedDark;
   String? _lastSyncedBadges;
+  int? _lastSyncedTintArgb;
+  String? _lastSyncedItems;
   double? _nativeHeight;
 
   void _updateHeight(MethodChannel channel, Object? height) {
@@ -128,6 +149,13 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
     }
   }
 
+  String _itemsSignature(List<NativeLiquidTabItem> items) => items
+      .map(
+        (e) =>
+            '${e.label}:${e.sfSymbol}:${e.selectedSfSymbol}:${e.badgeCount}',
+      )
+      .join('|');
+
   String _badgesSignature(List<NativeLiquidTabItem> items) =>
       items.map((e) => '${e.label}:${e.badgeCount}').join('|');
 
@@ -156,14 +184,20 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
     if (!mounted || _channel == null) return;
     final isDark = context.jinhuan.isDark;
     final badges = _badgesSignature(widget.items);
+    final tintArgb = context.jinhuan.primary.toARGB32();
+    final items = _itemsSignature(widget.items);
     if (_lastSyncedIndex == widget.selectedIndex &&
         _lastSyncedDark == isDark &&
-        _lastSyncedBadges == badges) {
+        _lastSyncedBadges == badges &&
+        _lastSyncedTintArgb == tintArgb &&
+        _lastSyncedItems == items) {
       return;
     }
     _lastSyncedIndex = widget.selectedIndex;
     _lastSyncedDark = isDark;
     _lastSyncedBadges = badges;
+    _lastSyncedTintArgb = tintArgb;
+    _lastSyncedItems = items;
     _channel!.invokeMethod<void>('update', _buildParams(context));
   }
 
@@ -215,6 +249,8 @@ class _NativeIosLiquidTabBarState extends State<NativeIosLiquidTabBar> {
             _lastSyncedIndex = widget.selectedIndex;
             _lastSyncedDark = context.jinhuan.isDark;
             _lastSyncedBadges = _badgesSignature(widget.items);
+            _lastSyncedTintArgb = context.jinhuan.primary.toARGB32();
+            _lastSyncedItems = _itemsSignature(widget.items);
             channel.setMethodCallHandler((call) async {
               if (call.method == 'heightChanged') {
                 _updateHeight(channel, call.arguments);
@@ -269,38 +305,38 @@ class _FallbackLiquidTabBar extends StatelessWidget {
     final highContrast = MediaQuery.highContrastOf(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final radius = BorderRadius.circular(999);
-    final tint = dark ? const Color(0xff191a1d) : Colors.white;
-    final sheen = Colors.white.withValues(alpha: dark ? .24 : .86);
+    final glassFill = dark
+        ? const Color(0xFF141917).withValues(alpha: highContrast ? 0.94 : 0.56)
+        : Colors.white.withValues(alpha: highContrast ? 0.94 : 0.68);
+    final rimColor = Colors.white.withValues(alpha: dark ? 0.22 : 0.85);
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: dark ? .24 : .11),
-            blurRadius: 18,
-            offset: const Offset(0, 5),
+            color: Colors.black.withValues(alpha: dark ? .28 : .10),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
         borderRadius: radius,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: radius,
-              color: tint.withValues(
-                alpha: highContrast ? .95 : (dark ? .69 : .62),
-              ),
+              color: glassFill,
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Colors.white.withValues(alpha: dark ? .1 : .24),
+                  Colors.white.withValues(alpha: dark ? 0.14 : 0.34),
                   Colors.transparent,
                 ],
               ),
-              border: Border.all(color: sheen, width: .8),
+              border: Border.all(color: rimColor, width: .8),
             ),
             child: Padding(
               padding: const EdgeInsets.all(5),
@@ -325,9 +361,33 @@ class _FallbackLiquidTabBar extends StatelessWidget {
                         decoration: BoxDecoration(
                           borderRadius: radius,
                           color: dark
-                              ? const Color(0x27FFFFFF)
-                              : const Color(0x12000000),
-                          border: Border.all(color: sheen, width: .5),
+                              ? Colors.white.withValues(alpha: 0.16)
+                              : Colors.white.withValues(alpha: 0.78),
+                          gradient: dark
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.white.withValues(alpha: 0.22),
+                                    Colors.white.withValues(alpha: 0.08),
+                                  ],
+                                )
+                              : null,
+                          boxShadow: dark
+                              ? null
+                              : [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.06),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                          border: Border.all(
+                            color: Colors.white.withValues(
+                              alpha: dark ? 0.28 : 0.92,
+                            ),
+                            width: 0.6,
+                          ),
                         ),
                       ),
                     ),
@@ -369,7 +429,10 @@ class _FallbackTabItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.jinhuan;
-    final color = selected ? p.primary : p.text;
+    final dark = p.isDark;
+    final color = selected
+        ? (dark ? const Color(0xFF72E3A6) : p.primary)
+        : p.text.withValues(alpha: dark ? 0.72 : 0.62);
     return Semantics(
       selected: selected,
       button: true,

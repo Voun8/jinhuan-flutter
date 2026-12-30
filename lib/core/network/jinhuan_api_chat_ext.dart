@@ -1,10 +1,42 @@
 import '../../data/models/chat_model.dart';
 import 'jinhuan_api_client.dart';
+import 'package:dio/dio.dart';
 
 /// 群聊红包袋与口令匹配接口扩展。
 ///
 /// 复用 [JinhuanApiClient] 暴露的 `getJson`/`postJson` 统一处理 Cookie、`Origin` 与错误解包。
 extension JinhuanChatRedPacketApi on JinhuanApiClient {
+  /// 读取抖音、X、微博或 Instagram 的群聊分享预览。
+  Future<Map<String, dynamic>> getChatSocialPreview(
+    int messageId,
+    int index, {
+    CancelToken? cancelToken,
+  }) {
+    return getJson(
+      '/api/chat/messages/$messageId/preview',
+      queryParameters: {'index': index},
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// 读取 B 站短链或视频链接的群聊预览。
+  Future<Map<String, dynamic>> getChatBilibiliPreview(
+    int messageId,
+    int index, {
+    CancelToken? cancelToken,
+  }) {
+    return getJson(
+      '/api/chat/messages/$messageId/preview/bilibili',
+      queryParameters: {'index': index},
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// 将群聊中的社交分享转换为帖子。
+  Future<int> convertChatSocialToPost(int messageId, {String? tags}) {
+    return convertMessageToPost(messageId, tags: tags);
+  }
+
   /// 查询本群当前是否存在可领取的红包（`GET /api/chat/groups/:id/redpacks/available`）。
   Future<bool> hasAvailableGroupRedPackets(int groupId) async {
     final data = await getJson('/api/chat/groups/$groupId/redpacks/available');

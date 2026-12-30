@@ -11,6 +11,7 @@ import '../storage/app_preferences.dart';
 import '../theme/jinhuan_colors.dart';
 import '../theme/jinhuan_theme.dart';
 import 'jinhuan_cached_image.dart';
+import 'jinhuan_motion.dart';
 
 /// Procedural meme illustration style presets for offline Demo Mode.
 enum MemeArtStyle {
@@ -135,7 +136,14 @@ class MemeArtworkBox extends ConsumerWidget {
         },
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) return child;
-          return ColoredBox(color: context.jinhuan.surface2);
+          return ColoredBox(
+            color: context.jinhuan.surface2,
+            child: const Center(
+              child: JinhuanImageDotsLoading(
+                showBackdrop: false,
+              ),
+            ),
+          );
         },
       );
     } else {

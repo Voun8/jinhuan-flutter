@@ -9,6 +9,7 @@ import '../../data/models/skin_model.dart';
 import '../chat/chat_message_skin.dart';
 import '../chat/chat_skin_css.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/session_repository.dart';
 
@@ -239,7 +240,7 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
 
     if (items.isEmpty) {
       if (catalog.isLoading) {
-        return const Center(child: CircularProgressIndicator.adaptive());
+        return const Center(child: JinhuanLoading(size: JinhuanLoadingSize.md));
       }
       return Center(
         child: TextButton(
@@ -358,20 +359,95 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                 final parts = ChatSkinPart.values.where(
                   (p) => item.components.containsKey(p.name),
                 );
-                return Card(
-                  child: ListTile(
-                    selected: previewing,
-                    title: Text(
-                      item.name.trim(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: context.jinhuan.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: previewing
+                          ? context.jinhuan.primary
+                          : context.jinhuan.line,
+                      width: previewing ? 1.6 : 1,
                     ),
-                    subtitle: Column(
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _saving
+                        ? null
+                        : () => setState(() {
+                            _previewId = previewing ? null : item.id;
+                            _previewPart = null;
+                          }),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('${item.author} · ${_partLabels(parts)}'),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                item.name.trim(),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: context.jinhuan.text,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: previewing
+                                    ? context.jinhuan.primary
+                                    : current.containsValue(item.id)
+                                    ? context.jinhuan.primarySoft
+                                    : context.jinhuan.surface2,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                previewing
+                                    ? '预览中'
+                                    : current.containsValue(item.id)
+                                    ? '已佩戴'
+                                    : '预览',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: previewing
+                                      ? context.jinhuan.primaryInk
+                                      : current.containsValue(item.id)
+                                      ? context.jinhuan.primary
+                                      : context.jinhuan.text2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${item.author} · ${_partLabels(parts)}',
+                          style: TextStyle(
+                            color: context.jinhuan.text2,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: context.jinhuan.surface2.withValues(
+                              alpha: 0.65,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                           child: _SubmissionSample(
                             item: item,
                             user: session.currentUser,
@@ -379,19 +455,6 @@ class _SkinsStudioScreenState extends ConsumerState<SkinsStudioScreen> {
                         ),
                       ],
                     ),
-                    trailing: Text(
-                      previewing
-                          ? '预览中'
-                          : current.containsValue(item.id)
-                          ? '已佩戴'
-                          : '预览',
-                    ),
-                    onTap: _saving
-                        ? null
-                        : () => setState(() {
-                            _previewId = previewing ? null : item.id;
-                            _previewPart = null;
-                          }),
                   ),
                 );
               },
@@ -597,7 +660,7 @@ class _SubmissionSample extends ConsumerWidget {
     if (part == null) return const Text('暂无可预览的部件');
     final ready = ChatMessageSkin.partReady(ref, item.id, part);
     if (ready.isLoading && !ready.hasValue) {
-      return const LinearProgressIndicator();
+      return const JinhuanLoading(size: JinhuanLoadingSize.sm);
     }
     if (ready.value != true) return const Text('预览加载失败，点击查看');
     final sample = user.copyWith(
@@ -606,10 +669,12 @@ class _SubmissionSample extends ConsumerWidget {
     final skin = ChatMessageSkin.resolve(ref, sample);
     return IgnorePointer(
       child: switch (part) {
-        ChatSkinPart.bubble => skin.messageBubble(
-          mine: true,
-          width: 260,
-          child: const Text('你好呀'),
+        ChatSkinPart.bubble => LayoutBuilder(
+          builder: (context, constraints) => skin.messageBubble(
+            mine: false,
+            width: constraints.maxWidth.isFinite ? constraints.maxWidth : 260,
+            child: const Text('你好呀'),
+          ),
         ),
         ChatSkinPart.frame => skin.avatar(sample, showBotBadge: false),
         ChatSkinPart.reply => ChatMessageSkin.replyFrame(

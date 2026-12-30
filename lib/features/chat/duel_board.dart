@@ -4,8 +4,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_loading.dart';
 import '../../data/repositories/chat_repository.dart';
 import 'duel_landscape.dart';
+import 'duel_heroes.dart';
 import 'duel_turn.dart';
 
 const _gold = Color(0xfff2d397);
@@ -19,12 +21,20 @@ class DuelBoard extends StatefulWidget {
     required this.log,
     required this.onCommand,
     required this.onBack,
+    required this.disabled,
+    required this.syncing,
+    required this.serverOrigin,
+    required this.sessionCookie,
   });
   final int groupId;
   final Map<String, dynamic> frame;
   final List<String> log;
   final ValueChanged<Map<String, dynamic>> onCommand;
   final VoidCallback onBack;
+  final bool disabled;
+  final bool syncing;
+  final String serverOrigin;
+  final String? sessionCookie;
   @override
   State<DuelBoard> createState() => _DuelBoardState();
 }
@@ -39,6 +49,12 @@ class _DuelBoardState extends State<DuelBoard> {
   List get players => game['players'];
   int get seat => widget.frame['seat'];
   bool get ended => widget.frame['state'] == 'ended';
+
+  @override
+  void initState() {
+    super.initState();
+    loadDuelWornSkins();
+  }
 
   @override
   void didUpdateWidget(DuelBoard oldWidget) {
@@ -169,6 +185,17 @@ class _DuelBoardState extends State<DuelBoard> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                if (widget.syncing)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: JinhuanLoadingPill(
+                      text: '同步中',
+                      backgroundColor: Color(0x66304749),
+                      borderColor: Color(0x66C9A35A),
+                      textColor: _gold,
+                      iconColor: _gold,
+                    ),
+                  ),
                 TextButton(onPressed: toggle, child: const Text('聊天')),
                 if (mine != null && !ended)
                   TextButton(
@@ -189,64 +216,117 @@ class _DuelBoardState extends State<DuelBoard> {
               ],
             ),
             if (height >= 220)
-              SizedBox(
-                height: compact ? 82 : 124,
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final (index, player) in players.indexed)
-                        _seat(index, player, compact),
-                    ],
+              ValueListenableBuilder<Map<String, String>>(
+                valueListenable: duelWornSkins,
+                builder: (context, _, _) => SizedBox(
+                  height: compact ? 82 : 124,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final (index, player) in players.indexed)
+                          _seat(index, player, compact),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            Expanded(child: _table()),
+            if (!(picking && pending?['kind'] == 'hero'))
+              Expanded(
+                child: AbsorbPointer(
+                  absorbing: widget.disabled,
+                  child: _table(),
+                ),
+              ),
             if (height >= 150)
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: height * (compact ? 0.42 : 0.41),
-                ),
-                child: SingleChildScrollView(
-                  key: ValueKey((widget.frame['epoch'], pending?['id'])),
-                  primary: false,
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (pending == null || ended || mine == null)
-                        Text(
-                          status,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      if (mine != null && ended)
-                        FilledButton(
-                          onPressed: () => widget.onCommand({'do': 'again'}),
-                          child: const Text('再来一局'),
-                        ),
-                      if (mine != null && !ended)
-                        DuelTurn(
-                          player: mine,
-                          players: players,
-                          pending: pending,
-                          remaining: widget.frame['left'],
-                          target: _target,
-                          onTargeting: (choosing, index) => setState(() {
-                            _targeting = choosing;
-                            _target = index;
-                          }),
-                          onMove: (move) =>
-                              widget.onCommand({'do': 'act', 'move': move}),
-                        ),
-                    ],
+              if (picking && pending?['kind'] == 'hero')
+                Expanded(
+                  child: AbsorbPointer(
+                    absorbing: widget.disabled,
+                    child: Padding(
+                      key: ValueKey((widget.frame['epoch'], pending?['id'])),
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                      child: DuelTurn(
+                        player: mine!,
+                        players: players,
+                        pending: pending,
+                        remaining: widget.frame['left'],
+                        target: _target,
+                        serverOrigin: widget.serverOrigin,
+                        sessionCookie: widget.sessionCookie,
+                        onSkinSelected: (skinId) => widget.onCommand({
+                          'do': 'skin',
+                          'skin': skinId,
+                        }),
+                        onTargeting: (choosing, index) => setState(() {
+                          _targeting = choosing;
+                          _target = index;
+                        }),
+                        onMove: (move) => widget.onCommand({
+                          'do': 'act',
+                          'move': move,
+                        }),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: height * (compact ? 0.42 : 0.41),
+                  ),
+                  child: AbsorbPointer(
+                    absorbing: widget.disabled,
+                    child: SingleChildScrollView(
+                      key: ValueKey((widget.frame['epoch'], pending?['id'])),
+                      primary: false,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (pending == null || ended || mine == null)
+                            Text(
+                              status,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          if (mine != null && ended)
+                            FilledButton(
+                              onPressed: () =>
+                                  widget.onCommand({'do': 'again'}),
+                              child: const Text('再来一局'),
+                            ),
+                          if (mine != null && !ended)
+                            DuelTurn(
+                              player: mine,
+                              players: players,
+                              pending: pending,
+                              remaining: widget.frame['left'],
+                              target: _target,
+                              serverOrigin: widget.serverOrigin,
+                              sessionCookie: widget.sessionCookie,
+                              onSkinSelected: (skinId) => widget.onCommand({
+                                'do': 'skin',
+                                'skin': skinId,
+                              }),
+                              onTargeting: (choosing, index) => setState(() {
+                                _targeting = choosing;
+                                _target = index;
+                              }),
+                              onMove: (move) => widget.onCommand({
+                                'do': 'act',
+                                'move': move,
+                              }),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
           ],
         ),
       ],
@@ -261,6 +341,7 @@ class _DuelBoardState extends State<DuelBoard> {
     final count = hand is List ? hand.length : hand ?? 0;
     final identity = player['identity'] ?? '';
     final name = player['name'] ?? '群友';
+    final role = player['role']?.toString();
     final avatar = widget.frame['seats'][index]?['avatar'];
     final hp = player['hp'] ?? 0;
     final maxHp = player['maxHp'] ?? 0;
@@ -278,24 +359,40 @@ class _DuelBoardState extends State<DuelBoard> {
             game['pending']?['kind'] == 'players' &&
                 game['pending']['choices'].contains(index)) &&
         !dead;
+    final canInspect = role != null && role.isNotEmpty && !_targeting;
     final border = selected
         ? Colors.amberAccent
         : active
         ? const Color(0xffff946d)
         : _gold;
     return GestureDetector(
-      onTap: !canPick
-          ? null
-          : () {
+      onTap: canPick || canInspect
+          ? () {
               if (_targeting) {
                 setState(() => _target = index);
-              } else {
+              } else if (canPick) {
                 widget.onCommand({
                   'do': 'act',
                   'move': {'id': game['pending']['id'], 'pick': index},
                 });
+              } else if (role != null) {
+                showDuelHeroSkinSheet(
+                  context,
+                  heroName: role,
+                  serverOrigin: widget.serverOrigin,
+                  sessionCookie: widget.sessionCookie,
+                  player: player,
+                  selectedSkinId: duelWornSkins.value[role],
+                  onSkinSelected: index == seat
+                      ? (skinId) => widget.onCommand({
+                            'do': 'skin',
+                            'skin': skinId,
+                          })
+                      : null,
+                );
               }
-            },
+            }
+          : null,
       child: Opacity(
         opacity: dead ? 0.45 : 1,
         child: Padding(
@@ -339,14 +436,30 @@ class _DuelBoardState extends State<DuelBoard> {
                       child: Stack(
                         alignment: Alignment.topCenter,
                         children: [
-                          Positioned(
-                            top: 5,
-                            child: JinhuanAvatar(
-                              name: name,
-                              imageUrl: avatar,
-                              size: 34,
+                          if (role != null && role.isNotEmpty)
+                            Positioned(
+                              top: 2,
+                              left: 2,
+                              right: 2,
+                              height: 58,
+                              child: DuelHeroPortrait(
+                                heroName: role,
+                                serverOrigin: widget.serverOrigin,
+                                sessionCookie: widget.sessionCookie,
+                                face: false,
+                                width: 88,
+                                height: 58,
+                              ),
+                            )
+                          else
+                            Positioned(
+                              top: 5,
+                              child: JinhuanAvatar(
+                                name: name,
+                                imageUrl: avatar,
+                                size: 34,
+                              ),
                             ),
-                          ),
                           Positioned(
                             left: 0,
                             child: ColoredBox(
@@ -381,7 +494,7 @@ class _DuelBoardState extends State<DuelBoard> {
                             left: 2,
                             right: 2,
                             child: Text(
-                              player['role'] ?? '选将中',
+                              role ?? '选将中',
                               textAlign: TextAlign.center,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

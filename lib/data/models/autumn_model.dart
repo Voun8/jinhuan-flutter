@@ -329,6 +329,8 @@ class AutumnLeapConfig {
   final List<(String key, String label)> reasons;
   final bool mod;
 
+  bool get isStrict => confirms.isNotEmpty;
+
   String categoryLabel(String code) {
     for (final (k, l) in categories) {
       if (k == code) return l;
@@ -583,6 +585,7 @@ class AutumnLeapPostsPage {
 
   factory AutumnLeapPostsPage.fromJson(Map<String, dynamic> json) {
     final raw = json['items'];
+    final rawNext = json['next']?.toString();
     return AutumnLeapPostsPage(
       items: raw is List
           ? raw
@@ -592,7 +595,7 @@ class AutumnLeapPostsPage {
                 )
                 .toList()
           : const [],
-      next: json['next']?.toString(),
+      next: rawNext == null || rawNext.isEmpty ? null : rawNext,
     );
   }
 }
@@ -646,6 +649,7 @@ class AutumnLeapCommentsPage {
 
   factory AutumnLeapCommentsPage.fromJson(Map<String, dynamic> json) {
     final raw = json['items'];
+    final rawNext = json['next']?.toString();
     return AutumnLeapCommentsPage(
       items: raw is List
           ? raw
@@ -656,7 +660,7 @@ class AutumnLeapCommentsPage {
                 )
                 .toList()
           : const [],
-      next: json['next']?.toString(),
+      next: rawNext == null || rawNext.isEmpty ? null : rawNext,
     );
   }
 }
@@ -730,6 +734,78 @@ class AutumnTaggedPage {
                 .toList()
           : const [],
       next: (json['next'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// 秋叶栏目举报项。
+class AutumnReportItem {
+  const AutumnReportItem({
+    required this.id,
+    required this.kind,
+    required this.reason,
+    required this.reporter,
+    required this.at,
+    required this.hidden,
+    required this.note,
+    required this.title,
+    required this.body,
+    required this.media,
+    required this.anon,
+  });
+
+  final String id;
+  final String kind;
+  final String reason;
+  final String reporter;
+  final int at;
+  final bool hidden;
+  final String note;
+  final String title;
+  final String body;
+  final List<AutumnLeapMedia> media;
+  final bool anon;
+
+  factory AutumnReportItem.fromJson(Map<String, dynamic> json) {
+    final rawMedia = json['media'];
+    return AutumnReportItem(
+      id: (json['id'] ?? '').toString(),
+      kind: (json['kind'] ?? 'post').toString(),
+      reason: (json['reason'] ?? '').toString(),
+      reporter: (json['reporter'] ?? '').toString(),
+      at: (json['at'] as num?)?.toInt() ?? 0,
+      hidden: json['hidden'] == true,
+      note: (json['note'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      body: (json['body'] ?? '').toString(),
+      media: rawMedia is List
+          ? rawMedia
+                .whereType<Map>()
+                .map((e) => AutumnLeapMedia.fromJson(Map<String, dynamic>.from(e)))
+                .toList()
+          : const [],
+      anon: json['anon'] == true,
+    );
+  }
+}
+
+/// 秋叶栏目举报队列。
+class AutumnReportsPage {
+  const AutumnReportsPage({required this.owner, required this.items});
+
+  final bool owner;
+  final List<AutumnReportItem> items;
+
+  factory AutumnReportsPage.fromJson(Map<String, dynamic> json) {
+    final raw = json['items'];
+    return AutumnReportsPage(
+      owner: json['owner'] == true,
+      items: raw is List
+          ? raw
+                .whereType<Map>()
+                .map((e) => AutumnReportItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList()
+          : const [],
     );
   }
 }

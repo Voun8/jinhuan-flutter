@@ -121,6 +121,23 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Select Xcode 26 SDK if available
+        run: |
+          XCODE26=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort | while read app; do
+            ver=$("$app/Contents/Developer/usr/bin/xcodebuild" -version 2>/dev/null | head -n 1 || true)
+            if echo "$ver" | grep -qE '^Xcode 2[6-9]\.'; then
+              echo "$app"
+              break
+            fi
+          done)
+          if [ -n "$XCODE26" ]; then
+            echo "Switching to $XCODE26"
+            sudo xcode-select -s "$XCODE26/Contents/Developer"
+          else
+            echo "Xcode 26 not found, keeping default Xcode"
+          fi
+          xcodebuild -version
+
       - name: Build iOS release app (unsigned)
         run: flutter build ios --release --no-codesign
 

@@ -21,11 +21,8 @@ class ChatSkinStyle {
   ChatSkinArt? art(String source) => source.startsWith('url(')
       ? _art.putIfAbsent(
           source,
-          () => ChatSkinArt.fromCss(
-            source,
-            origin,
-            sessionCookie: sessionCookie,
-          ),
+          () =>
+              ChatSkinArt.fromCss(source, origin, sessionCookie: sessionCookie),
         )
       : null;
 
@@ -60,6 +57,7 @@ class ChatSkinSurface extends StatelessWidget {
     this.image,
     this.slice,
     this.mine = false,
+    this.compactReply = false,
   });
 
   final ChatSkinPart part;
@@ -68,6 +66,7 @@ class ChatSkinSurface extends StatelessWidget {
   final ImageProvider? image;
   final List<int>? slice;
   final bool mine;
+  final bool compactReply;
   static const _imageSource = 'url(component-image)';
 
   @override
@@ -184,7 +183,17 @@ class ChatSkinSurface extends StatelessWidget {
     final units = SkinUnits(viewport, type.fontSize!);
     final ink = type.color ?? text;
     final paint = SkinPaint(box, units, ink, art);
-    final padding = _padding(box, units, width) + paint.border;
+    final rawPadding = _padding(box, units, width);
+    final isCompactReply = part == ChatSkinPart.reply && compactReply;
+    final effectivePadding = isCompactReply
+        ? EdgeInsets.fromLTRB(
+            rawPadding.left > 36 ? rawPadding.left * 0.74 : rawPadding.left,
+            math.min(rawPadding.top, 4.0),
+            rawPadding.right > 36 ? rawPadding.right * 0.74 : rawPadding.right,
+            math.min(rawPadding.bottom, 4.0),
+          )
+        : rawPadding;
+    final padding = effectivePadding + paint.border;
     final fallback = sampled == null && !isFrame && !isBadge
         ? surface
         : Colors.transparent;
@@ -214,10 +223,10 @@ class ChatSkinSurface extends StatelessWidget {
     if (flow.isNotEmpty) {
       final widgets = [
         if (flow.contains(layers.first) && identical(layers.first.css, before))
-          layers.first.inline(),
+          layers.first.inline(basisWidth: width),
         isTitle ? Flexible(child: child) : child,
         for (final layer in flow)
-          if (!identical(layer.css, before)) layer.inline(),
+          if (!identical(layer.css, before)) layer.inline(basisWidth: width),
       ];
       child = isTitle
           ? Row(
@@ -235,14 +244,18 @@ class ChatSkinSurface extends StatelessWidget {
     final fixedWidth = isFrame
         ? null
         : _length(box, units, 'width', 'inline-size', width);
-    final fixedHeight = isFrame
+    var fixedHeight = isFrame
         ? null
         : _length(box, units, 'height', 'block-size', viewport.height);
     final minWidth =
         _length(box, units, 'min-width', 'min-inline-size', width) ?? 0;
-    final minHeight =
+    var minHeight =
         _length(box, units, 'min-height', 'min-block-size', viewport.height) ??
         0;
+    if (part == ChatSkinPart.reply && compactReply) {
+      minHeight = math.min(minHeight, 30.0);
+      if (fixedHeight != null) fixedHeight = math.min(fixedHeight, 32.0);
+    }
     final margin = units.edges(box['margin'], basis: width);
     double marginSide(String logical, String physical, double fallback) =>
         math.max(
@@ -494,14 +507,32 @@ EdgeInsets _padding(Map<String, String> css, SkinUnits units, double basis) {
           ) ??
           base.left,
     ),
-    math.max(0, read(css['padding-top'] ?? vertical.firstOrNull) ?? base.top),
     math.max(
       0,
-      read(css['padding-right'] ?? horizontal.lastOrNull) ?? base.right,
+      read(
+            css['padding-block-start'] ??
+                css['padding-top'] ??
+                vertical.firstOrNull,
+          ) ??
+          base.top,
     ),
     math.max(
       0,
-      read(css['padding-bottom'] ?? vertical.lastOrNull) ?? base.bottom,
+      read(
+            css['padding-inline-end'] ??
+                css['padding-right'] ??
+                horizontal.lastOrNull,
+          ) ??
+          base.right,
+    ),
+    math.max(
+      0,
+      read(
+            css['padding-block-end'] ??
+                css['padding-bottom'] ??
+                vertical.lastOrNull,
+          ) ??
+          base.bottom,
     ),
   );
 }
@@ -656,14 +687,9 @@ class _SkinPseudo {
     );
   }
 
-  Widget inline() {
-    final width = _length(
-      css,
-      parentUnits,
-      'width',
-      'inline-size',
-      parentUnits.viewport.width,
-    );
+  Widget inline({double? basisWidth}) {
+    final basis = basisWidth ?? parentUnits.viewport.width;
+    final width = _length(css, parentUnits, 'width', 'inline-size', basis);
     final height = _length(
       css,
       parentUnits,
@@ -671,11 +697,31 @@ class _SkinPseudo {
       'block-size',
       parentUnits.viewport.height,
     );
-    return SizedBox(
+    final margin = parentUnits.edges(css['margin'], basis: basis);
+    final logicalStart = parentUnits.read(
+      css['margin-inline-start'],
+      basis: basis,
+    );
+    final logicalEnd = parentUnits.read(css['margin-inline-end'], basis: basis);
+    final blockStart = parentUnits.read(
+      css['margin-block-start'],
+      basis: basis,
+    );
+    final blockEnd = parentUnits.read(css['margin-block-end'], basis: basis);
+    final outer = EdgeInsets.fromLTRB(
+      logicalStart ?? margin.left,
+      blockStart ?? margin.top,
+      logicalEnd ?? margin.right,
+      blockEnd ?? margin.bottom,
+    );
+    final result = SizedBox(
       width: width,
       height: height,
       child: _widget(Size(width ?? 0, height ?? 0)),
     );
+    return outer == EdgeInsets.zero
+        ? result
+        : Padding(padding: outer, child: result);
   }
 
   Widget _widget(Size size) {
@@ -695,6 +741,10 @@ class _SkinPseudo {
         : null;
     final content = skinContent(contentSource) ?? '';
     final padding = _padding(css, units, size.width) + paint.border;
+    final multiline =
+        css['white-space'] != 'nowrap' &&
+        (content.contains('\n') ||
+            (css['display'] == 'block' && content.trim().isNotEmpty));
     final label = artwork != null
         ? artwork.paint(BoxFit.contain)
         : content.isEmpty || type.fontSize == 0
@@ -709,7 +759,7 @@ class _SkinPseudo {
             heightFactor: 1,
             child: Text(
               content,
-              maxLines: 1,
+              maxLines: multiline ? null : 1,
               overflow: TextOverflow.clip,
               style: type,
             ),

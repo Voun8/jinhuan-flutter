@@ -87,9 +87,16 @@ class SkinComponentSpec {
   Map<String, dynamic> toJson() {
     return {
       'kind': kind,
+      if (sha256 != null) 'sha256': sha256,
+      if (mimeType != null) 'type': mimeType,
       if (file != null) 'file': file,
       if (slice != null) 'slice': slice,
-      if (styleCss != null) 'style': styleCss,
+      if (styleCss != null)
+        'style': styleCss
+      else if (styleSha256 != null)
+        'style': {'sha256': styleSha256},
+      if (width != null) 'width': width,
+      if (height != null) 'height': height,
     };
   }
 }

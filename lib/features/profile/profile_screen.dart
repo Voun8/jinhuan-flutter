@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/router/app_router.dart';
 import '../../core/theme/jinhuan_theme.dart';
 import '../../core/theme/theme_provider.dart';
 import '../../core/update/app_update_dialog.dart';
 import '../../core/update/app_update_service.dart';
 import '../../core/widgets/bubble_skin_box.dart';
 import '../../core/widgets/jinhuan_avatar.dart';
+import '../../core/widgets/jinhuan_motion.dart';
 import '../../core/widgets/jinhuan_ui_kit.dart';
 import '../../data/repositories/session_repository.dart';
 import '../bili/bili_downloader_screen.dart';
@@ -153,8 +155,13 @@ class ProfileScreen extends ConsumerWidget {
                                   vertical: 12,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: p.surface2.withValues(alpha: 0.65),
-                                  borderRadius: BorderRadius.circular(12),
+                                  gradient: LinearGradient(
+                                    colors: [p.primarySoft, p.goldSoft],
+                                    begin: Alignment.centerLeft,
+                                    end: Alignment.centerRight,
+                                  ),
+                                  borderRadius: BorderRadius.circular(13),
+                                  border: Border.all(color: p.line),
                                 ),
                                 child: Row(
                                   children: [
@@ -258,18 +265,70 @@ class ProfileScreen extends ConsumerWidget {
                           ),
                   ),
 
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 14),
 
-                  // 2. 社区新板块与工具入口
+                  // 2. 高频 2×2 宫格入口（猜词 / 社区装扮工坊 / 抽一下 / 消息收藏）
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ProfileQuickTile(
+                          title: '猜词',
+                          subtitle: '实时猜词 / 卧底画板',
+                          icon: CupertinoIcons.sparkles,
+                          featured: true,
+                          onTap: () => context.push(JinhuanRoutes.guess),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _ProfileQuickTile(
+                          title: '社区装扮工坊',
+                          subtitle: communityBubbleName,
+                          icon: CupertinoIcons.paintbrush_fill,
+                          onTap: () =>
+                              Navigator.of(context, rootNavigator: true).push(
+                                CupertinoPageRoute<void>(
+                                  builder: (_) => const SkinsStudioScreen(),
+                                ),
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ProfileQuickTile(
+                          title: '抽一下 · 典藏抽卡',
+                          subtitle: '开包 / 图鉴',
+                          icon: CupertinoIcons.collections_solid,
+                          onTap: () => DrawScreen.open(context),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _ProfileQuickTile(
+                          title: '消息收藏',
+                          subtitle: session.isLoggedIn ? '群聊书签' : '登录后同步',
+                          icon: CupertinoIcons.bookmark_fill,
+                          onTap: () {
+                            if (session.isLoggedIn) {
+                              showChatFavoritesSheet(context);
+                            } else {
+                              showJinhuanAuthSheet(context);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // 3. 社区新板块与工具入口
                   _SettingsGroup(
                     children: [
-                      if (session.isLoggedIn)
-                        _SettingsRow(
-                          icon: CupertinoIcons.bookmark_fill,
-                          iconBg: p.primary,
-                          title: '消息收藏',
-                          onTap: () => showChatFavoritesSheet(context),
-                        ),
                       if (!user.newbie) ...[
                         _SettingsRow(
                           icon: CupertinoIcons.paperplane_fill,
@@ -302,25 +361,6 @@ class ProfileScreen extends ConsumerWidget {
                         title: 'B站视频下载',
                         trailingText: 'BV / 课程解析',
                         onTap: () => BiliDownloaderScreen.open(context),
-                      ),
-                      _SettingsRow(
-                        icon: CupertinoIcons.collections_solid,
-                        iconBg: const Color(0xFFA7772F),
-                        title: '抽一下 · 典藏抽卡',
-                        trailingText: '开包 / 图鉴',
-                        onTap: () => DrawScreen.open(context),
-                      ),
-                      _SettingsRow(
-                        icon: CupertinoIcons.sparkles,
-                        iconBg: p.primary,
-                        title: '社区装扮工坊',
-                        trailingText: communityBubbleName,
-                        onTap: () =>
-                            Navigator.of(context, rootNavigator: true).push(
-                              CupertinoPageRoute<void>(
-                                builder: (_) => const SkinsStudioScreen(),
-                              ),
-                            ),
                       ),
                       if (session.isLoggedIn)
                         _SettingsRow(
@@ -440,8 +480,8 @@ class ProfileScreen extends ConsumerWidget {
     final user = ref.read(sessionProvider).currentUser;
     final nickCtrl = TextEditingController(text: user.name);
     final bioCtrl = TextEditingController(text: user.bio);
-    showModalBottomSheet<void>(
-      context: context,
+    showJinhuanSheet<void>(
+      context,
       useRootNavigator: true,
       isScrollControlled: true,
       builder: (ctx) {
@@ -613,6 +653,100 @@ class _SettingsRow extends StatelessWidget {
             if (showChevron)
               Icon(CupertinoIcons.chevron_forward, size: 16, color: p.text3),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 个人中心高频 2×2 宫格入口卡片（猜词 / 装扮工坊 / 抽一下 / 收藏）。
+class _ProfileQuickTile extends StatelessWidget {
+  const _ProfileQuickTile({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    this.featured = false,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool featured;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.jinhuan;
+    final radius = BorderRadius.circular(16);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: radius,
+        child: Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            gradient: featured
+                ? LinearGradient(
+                    colors: [p.primarySoft, p.surface],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  )
+                : null,
+            color: featured ? null : p.surface,
+            borderRadius: radius,
+            border: Border.all(
+              color: featured ? p.primary.withValues(alpha: 0.28) : p.line,
+            ),
+            boxShadow: [p.cardShadow],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: featured ? p.primary : p.primarySoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  icon,
+                  size: 17,
+                  color: featured ? p.primaryInk : p.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.text,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: p.text3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

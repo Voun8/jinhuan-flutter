@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'duel_heroes.dart';
 import 'package:flutter/services.dart';
 
 const _names = {
@@ -397,6 +399,9 @@ class DuelTurn extends StatefulWidget {
     required this.onTargeting,
     required this.target,
     required this.remaining,
+    required this.serverOrigin,
+    required this.sessionCookie,
+    this.onSkinSelected,
   });
   final Map<String, dynamic> player;
   final List players;
@@ -405,6 +410,9 @@ class DuelTurn extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>> onMove;
   final void Function(bool, int?) onTargeting;
   final int? target;
+  final String serverOrigin;
+  final String? sessionCookie;
+  final ValueChanged<String>? onSkinSelected;
 
   @override
   State<DuelTurn> createState() => _DuelTurnState();
@@ -417,6 +425,7 @@ class _DuelTurnState extends State<DuelTurn> {
   Map? _card;
   Map? _choiceInfo;
   String? _use;
+  int? _pickedHeroIndex;
 
   void _move(Map<String, dynamic> move) {
     widget.onMove({'id': widget.pending!['id'], ...move});
@@ -428,6 +437,12 @@ class _DuelTurnState extends State<DuelTurn> {
     final kind = prompt?['kind'];
     final choices = prompt?['choices'] as List? ?? const [];
     final remaining = widget.remaining;
+    if (kind == 'hero' && prompt != null) {
+      return _heroPick(prompt, choices);
+    }
+    if (kind == 'hero' && prompt != null) {
+      return _heroPick(prompt, choices);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -459,6 +474,8 @@ class _DuelTurnState extends State<DuelTurn> {
             ..._chooseCards(prompt, choices)
           else if (kind == 'pick')
             _pick(prompt['groups'])
+          else if (kind == 'hero')
+            _heroPick(prompt, choices)
           else if (kind != 'play')
             Wrap(
               spacing: 8,
@@ -488,6 +505,220 @@ class _DuelTurnState extends State<DuelTurn> {
             onPressed: () => _move({'skip': true}),
             child: Text(prompt!['skip']),
           ),
+      ],
+    );
+  }
+
+  Widget _heroPick(Map<String, dynamic> prompt, List choices) {
+    final identity = widget.player['identity']?.toString();
+    final tip = identity == null || identity.isEmpty
+        ? '选一名武将'
+        : '你是$identity · 选一名武将';
+    final lordExtra = identity == '地主'
+        ? '，地主再加 1'
+        : identity == '主公'
+            ? '，主公再加 1'
+            : '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                tip,
+                style: const TextStyle(
+                  color: Color(0xfffff0c8),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            if (widget.remaining != null)
+              _countdownPill(widget.remaining!),
+          ],
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            '点立绘可看原画与换皮肤',
+            style: TextStyle(color: Color(0xff9dd8bc), fontSize: 11),
+          ),
+        ),
+        Expanded(
+          child: ValueListenableBuilder<Map<String, String>>(
+            valueListenable: duelWornSkins,
+            builder: (context, _, _) => ListView.separated(
+              primary: false,
+              itemCount: choices.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 7),
+              itemBuilder: (context, index) {
+                final heroName = choices[index].toString();
+                final info = duelHeroInfo(heroName);
+                final selected = _pickedHeroIndex == index;
+                final skins = duelSkinsFor(heroName);
+                return GestureDetector(
+                  onTap: () => setState(() => _pickedHeroIndex = index),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? const Color(0xff6b2d22)
+                          : const Color(0xff132326),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: selected
+                            ? const Color(0xffffd56b)
+                            : const Color(0x66c9a35a),
+                        width: selected ? 2 : 1,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: 88,
+                          height: 122,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              DuelHeroPortrait(
+                                heroName: heroName,
+                                serverOrigin: widget.serverOrigin,
+                                sessionCookie: widget.sessionCookie,
+                                onTap: () => showDuelHeroSkinSheet(
+                                  context,
+                                  heroName: heroName,
+                                  serverOrigin: widget.serverOrigin,
+                                  sessionCookie: widget.sessionCookie,
+                                  selectedSkinId: duelWornSkins.value[heroName],
+                                  onSkinSelected: widget.onSkinSelected,
+                                ),
+                              ),
+                              Positioned(
+                                left: 3,
+                                right: 3,
+                                bottom: 3,
+                                child: DecoratedBox(
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [Colors.transparent, Color(0xdd081315)],
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: 12),
+                                    child: Text(
+                                      heroName,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Color(0xfffff0c8),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: 2,
+                                top: 2,
+                                child: DecoratedBox(
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xcc173c3a),
+                                    borderRadius: BorderRadius.all(Radius.circular(5)),
+                                  ),
+                                  child: Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    child: Text(
+                                      '原画 · ${skins.length}款',
+                                      style: TextStyle(color: Color(0xffd2f2dc), fontSize: 10),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${info?.group ?? '群'} · ${info?.hp ?? 0} 体力$lordExtra',
+                                style: const TextStyle(
+                                  color: Color(0xff9dd8bc),
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (duelEasyHeroes.contains(heroName))
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    '好上手',
+                                    style: TextStyle(
+                                      color: Color(0xff73e0b2),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              for (final skill in info?.skills ?? const <DuelHeroSkill>[])
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        TextSpan(
+                                          text: '${skill.name}  ',
+                                          style: const TextStyle(
+                                            color: Color(0xffffd56b),
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        TextSpan(
+                                          text: duelLordSkills.contains(skill.name) && identity != '主公'
+                                              ? '主公才有的技能'
+                                              : skill.info,
+                                          style: const TextStyle(
+                                            color: Color(0xffd8e7dd),
+                                            fontSize: 11,
+                                            height: 1.3,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        FilledButton(
+          onPressed: _pickedHeroIndex == null
+              ? null
+              : () => _move({'pick': _pickedHeroIndex}),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xffb43b29),
+            foregroundColor: const Color(0xfffff0c8),
+            disabledBackgroundColor: const Color(0xff3b3530),
+          ),
+          child: Text(
+            _pickedHeroIndex == null
+                ? '点选一名武将'
+                : '就用 ${choices[_pickedHeroIndex!]}',
+          ),
+        ),
       ],
     );
   }
@@ -692,6 +923,32 @@ class _DuelTurnState extends State<DuelTurn> {
           ],
         ),
     ];
+  }
+
+  Widget _countdownPill(int remaining) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0x99233538),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0x88c9a35a)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(remaining),
+          tween: Tween(begin: remaining / 1000, end: 0),
+          duration: Duration(milliseconds: remaining),
+          builder: (_, seconds, _) => Text(
+            '${seconds.ceil()} 秒',
+            style: const TextStyle(
+              color: Color(0xfff2d397),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Set<String> _forms(Set<String> skills, Map card) {

@@ -594,7 +594,18 @@ class _SkinBorder {
             setSide(side, value, key.substring(prefix.length + 1));
           }
         }
-        if (key == 'border-inline-start') setSide(3, value);
+        const logicalSides = {
+          'border-block-start': 0,
+          'border-inline-end': 1,
+          'border-block-end': 2,
+          'border-inline-start': 3,
+        };
+        for (final MapEntry(key: prefix, value: side) in logicalSides.entries) {
+          if (key == prefix) setSide(side, value);
+          if (key.startsWith('$prefix-')) {
+            setSide(side, value, key.substring(prefix.length + 1));
+          }
+        }
       }
     }
     for (var side = 0; side < 4; side++) {

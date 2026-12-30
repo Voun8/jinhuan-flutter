@@ -356,20 +356,21 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
   }
 
   /// 获取跃进栏目配置（`GET /api/autumn/leap/config`）。
-  Future<AutumnLeapConfig> getAutumnLeapConfig() async {
-    final data = await getJson('/api/autumn/leap/config');
+  Future<AutumnLeapConfig> getAutumnLeapConfig({String boardKey = 'leap'}) async {
+    final data = await getJson('/api/autumn/$boardKey/config');
     return AutumnLeapConfig.fromJson(data);
   }
 
   /// 分页获取跃进帖子列表（`GET /api/autumn/leap/posts`）。
   Future<AutumnLeapPostsPage> getAutumnLeapPosts({
+    String boardKey = 'leap',
     String category = '',
     String subtag = '',
     bool mine = false,
     String? before,
   }) async {
     final data = await getJson(
-      '/api/autumn/leap/posts',
+      '/api/autumn/$boardKey/posts',
       queryParameters: {
         if (category.isNotEmpty) 'category': category,
         if (subtag.isNotEmpty) 'subtag': subtag,
@@ -381,8 +382,11 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
   }
 
   /// 获取跃进单帖详情（`GET /api/autumn/leap/posts/:pid`）。
-  Future<AutumnLeapPost> getAutumnLeapPostDetail(String pid) async {
-    final data = await getJson('/api/autumn/leap/posts/$pid');
+  Future<AutumnLeapPost> getAutumnLeapPostDetail(
+    String pid, {
+    String boardKey = 'leap',
+  }) async {
+    final data = await getJson('/api/autumn/$boardKey/posts/$pid');
     return AutumnLeapPost.fromJson(
       Map<String, dynamic>.from(data['post'] as Map? ?? const {}),
     );
@@ -390,6 +394,7 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
 
   /// 上传跃进静态图片（`POST /api/autumn/leap/uploads`）。
   Future<Map<String, dynamic>> uploadAutumnLeapImage({
+    String boardKey = 'leap',
     required List<int> bytes,
     required String filename,
     required String nonce,
@@ -398,11 +403,12 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
       'file': MultipartFile.fromBytes(bytes, filename: filename),
       'nonce': nonce,
     });
-    return postMultipart('/api/autumn/leap/uploads', form);
+    return postMultipart('/api/autumn/$boardKey/uploads', form);
   }
 
   /// 发布跃进帖子（`POST /api/autumn/leap/posts`）。
   Future<String> createAutumnLeapPost({
+    String boardKey = 'leap',
     required String requestId,
     required String title,
     required String body,
@@ -411,8 +417,10 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
     List<AutumnLeapLink> links = const [],
     List<Map<String, dynamic>> media = const [],
     List<String> autumnTagIds = const [],
+    List<bool> confirms = const [],
+    String? rulesVersion,
   }) async {
-    final data = await postJson('/api/autumn/leap/posts', {
+    final data = await postJson('/api/autumn/$boardKey/posts', {
       'request_id': requestId,
       'title': title,
       'body': body,
@@ -421,21 +429,24 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
       if (links.isNotEmpty) 'links': links.map((l) => l.toJson()).toList(),
       if (media.isNotEmpty) 'media': media,
       if (autumnTagIds.isNotEmpty) 'autumn_tag_ids': autumnTagIds,
+      if (confirms.isNotEmpty) 'confirms': confirms,
+      if (confirms.isNotEmpty) 'rules_version': rulesVersion,
     });
     return (data['pid'] ?? '').toString();
   }
 
   /// 删除跃进帖子（`DELETE /api/autumn/leap/posts/:pid`）。
-  Future<void> deleteAutumnLeapPost(String pid) async {
-    await deleteJson('/api/autumn/leap/posts/$pid');
+  Future<void> deleteAutumnLeapPost(String pid, {String boardKey = 'leap'}) async {
+    await deleteJson('/api/autumn/$boardKey/posts/$pid');
   }
 
   /// 点赞或取消点赞跃进帖子（`PUT /api/autumn/leap/posts/:pid/like`）。
   Future<({bool liked, int likes})> setAutumnLeapPostLike(
     String pid,
-    bool on,
-  ) async {
-    final data = await putJson('/api/autumn/leap/posts/$pid/like', {'on': on});
+    bool on, {
+    String boardKey = 'leap',
+  }) async {
+    final data = await putJson('/api/autumn/$boardKey/posts/$pid/like', {'on': on});
     return (
       liked: data['liked'] == true,
       likes: (data['likes'] as num?)?.toInt() ?? 0,
@@ -445,10 +456,11 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
   /// 获取跃进帖子评论（`GET /api/autumn/leap/posts/:pid/comments`）。
   Future<AutumnLeapCommentsPage> getAutumnLeapComments(
     String pid, {
+    String boardKey = 'leap',
     String? after,
   }) async {
     final data = await getJson(
-      '/api/autumn/leap/posts/$pid/comments',
+      '/api/autumn/$boardKey/posts/$pid/comments',
       queryParameters: {if (after != null && after.isNotEmpty) 'after': after},
     );
     return AutumnLeapCommentsPage.fromJson(data);
@@ -456,19 +468,69 @@ extension JinhuanWebModulesApi on JinhuanApiClient {
 
   /// 发表跃进帖子评论（`POST /api/autumn/leap/posts/:pid/comments`）。
   Future<void> postAutumnLeapComment({
+    String boardKey = 'leap',
     required String pid,
     required String requestId,
     required String body,
   }) async {
-    await postJson('/api/autumn/leap/posts/$pid/comments', {
+    await postJson('/api/autumn/$boardKey/posts/$pid/comments', {
       'request_id': requestId,
       'body': body,
     });
   }
 
   /// 删除跃进帖子评论（`DELETE /api/autumn/leap/posts/:pid/comments/:cid`）。
-  Future<void> deleteAutumnLeapComment(String pid, String cid) async {
-    await deleteJson('/api/autumn/leap/posts/$pid/comments/$cid');
+  Future<void> deleteAutumnLeapComment(
+    String pid,
+    String cid, {
+    String boardKey = 'leap',
+  }) async {
+    await deleteJson('/api/autumn/$boardKey/posts/$pid/comments/$cid');
+  }
+
+  /// 举报秋叶栏目中的帖子或评论。
+  Future<bool> reportAutumnBoardItem({
+    required String boardKey,
+    required String pid,
+    required String reason,
+    String note = '',
+    String? cid,
+  }) async {
+    final data = await postJson('/api/autumn/$boardKey/posts/$pid/report', {
+      'reason': reason,
+      'note': note,
+      if (cid != null && cid.isNotEmpty) 'cid': cid,
+    });
+    return data['hidden'] == true;
+  }
+
+  /// 获取秋叶栏目举报队列。
+  Future<AutumnReportsPage> getAutumnBoardReports(String boardKey) async {
+    final data = await getJson('/api/autumn/$boardKey/reports');
+    return AutumnReportsPage.fromJson(data);
+  }
+
+  /// 处理秋叶栏目举报。
+  Future<void> resolveAutumnBoardReport({
+    required String boardKey,
+    required String reportId,
+    required String action,
+  }) async {
+    await postJson('/api/autumn/$boardKey/reports/$reportId', {'action': action});
+  }
+
+  /// 查看举报中的匿名作者。
+  Future<({String name, String username})> revealAutumnBoardReportAuthor({
+    required String boardKey,
+    required String reportId,
+  }) async {
+    final data = await postJson(
+      '/api/autumn/$boardKey/reports/$reportId/reveal',
+    );
+    return (
+      name: (data['name'] ?? '').toString(),
+      username: (data['username'] ?? '').toString(),
+    );
   }
 
   /// 获取标签图片分页（`GET /api/autumn/tagged`）。

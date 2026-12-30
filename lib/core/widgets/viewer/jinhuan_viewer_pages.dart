@@ -13,7 +13,34 @@ import '../../../data/models/gallery_model.dart';
 import '../../network/jinhuan_api_client.dart';
 import '../../storage/app_preferences.dart';
 import '../jinhuan_cached_image.dart';
+import '../jinhuan_motion.dart';
 import 'jinhuan_media_helpers.dart';
+
+Widget _buildJinhuanMediaLoading(BuildContext context, {double? progress}) {
+  final validProgress = progress != null && progress >= 0 && progress <= 1;
+  return Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        JinhuanImageDotsLoading(
+          showBackdrop: true,
+          backdropColor: Colors.black.withValues(alpha: 0.16),
+        ),
+        if (validProgress) ...[
+          const SizedBox(height: 7),
+          Text(
+            '${(progress * 100).round()}%',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
 
 /// 注册聊天/图廊媒体气泡的 Hero，并追踪其当前是否仍在屏幕视口内
 /// （用于微信式“在屏归位 / 离屏原地缩小淡出”决策）。
@@ -85,6 +112,7 @@ class JinhuanMediaImage extends ConsumerStatefulWidget {
     this.isVideo = false,
     this.isLivePhoto = false,
     this.isAnimated = false,
+    this.useDiskCache = false,
   });
 
   final List<String?> sources;
@@ -98,6 +126,9 @@ class JinhuanMediaImage extends ConsumerStatefulWidget {
   final bool isVideo;
   final bool isLivePhoto;
   final bool isAnimated;
+
+  /// 仅头像等轻量小图开启 `jinhuanAssetCacheV2` 磁盘缓存；主图保持直连内存缓存，避免冲掉小图缓存库。
+  final bool useDiskCache;
 
   @override
   ConsumerState<JinhuanMediaImage> createState() => _JinhuanMediaImageState();
@@ -269,7 +300,9 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
       );
 
       if (!kIsWeb) {
-        final ImageProvider baseProvider = NetworkImage(url, headers: headers);
+        final ImageProvider baseProvider = widget.useDiskCache
+            ? jinhuanCachedProvider(url, headers: headers)
+            : NetworkImage(url, headers: headers);
         final ImageProvider provider = (cacheWidth != null && !isAnimated)
             ? ResizeImage(baseProvider, width: cacheWidth)
             : baseProvider;
@@ -293,13 +326,7 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
             }
             return ColoredBox(
               color: placeholderColor,
-              child: const Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
+              child: _buildJinhuanMediaLoading(context),
             );
           },
           errorBuilder: (_, _, _) => load(index + 1),
@@ -331,12 +358,14 @@ class _JinhuanMediaImageState extends ConsumerState<JinhuanMediaImage> {
             ? child
             : ColoredBox(
                 color: placeholderColor,
-                child: const Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+                child: _buildJinhuanMediaLoading(
+                  context,
+                  progress:
+                      progress.expectedTotalBytes == null ||
+                          progress.expectedTotalBytes == 0
+                      ? null
+                      : progress.cumulativeBytesLoaded /
+                            progress.expectedTotalBytes!,
                 ),
               ),
         errorBuilder: (_, _, _) => load(index + 1),
@@ -610,15 +639,14 @@ class _JinhuanViewerPhotoPageState extends ConsumerState<JinhuanViewerPhotoPage>
               children: [
                 if (thumbUrl != null && thumbUrl != url)
                   _buildThumbnailPlaceholder(context, thumbUrl, api),
-                const Center(
-                  child: SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.4,
-                      color: Colors.white70,
-                    ),
-                  ),
+                _buildJinhuanMediaLoading(
+                  context,
+                  progress:
+                      state.loadingProgress?.expectedTotalBytes == null ||
+                          state.loadingProgress?.expectedTotalBytes == 0
+                      ? null
+                      : state.loadingProgress!.cumulativeBytesLoaded /
+                            state.loadingProgress!.expectedTotalBytes!,
                 ),
               ],
             );
@@ -638,16 +666,7 @@ class _JinhuanViewerPhotoPageState extends ConsumerState<JinhuanViewerPhotoPage>
                   setState(() => _candidateIndex = currentCandidateIndex + 1);
                 }
               });
-              return const Center(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white60,
-                  ),
-                ),
-              );
+              return _buildJinhuanMediaLoading(context);
             }
             return Stack(
               fit: StackFit.expand,
@@ -1037,15 +1056,7 @@ class _JinhuanViewerVideoPageState
         child: Stack(
           fit: StackFit.expand,
           alignment: Alignment.center,
-          children: [
-            _buildPoster(context),
-            const Center(
-              child: CircularProgressIndicator(
-                strokeWidth: 2.4,
-                color: Colors.white70,
-              ),
-            ),
-          ],
+          children: [_buildPoster(context), _buildJinhuanMediaLoading(context)],
         ),
       );
     } else {

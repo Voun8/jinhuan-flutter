@@ -29,6 +29,9 @@ class GalleryState {
     this.hasMore = true,
     this.revealedSpoilerIds = const {},
     this.errorMessage,
+    this.remoteTags = const [],
+    this.selectedAuthor,
+    this.authorNames = const {},
   });
 
   final List<MemePost> posts;
@@ -48,8 +51,22 @@ class GalleryState {
   final bool hasMore;
   final Set<int> revealedSpoilerIds;
   final String? errorMessage;
+  final List<String> remoteTags;
+  final String? selectedAuthor;
+  final Map<String, String> authorNames;
+
+  List<String> get selectedAuthors {
+    final raw = selectedAuthor;
+    if (raw == null || raw.trim().isEmpty) return const [];
+    return raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
 
   List<String> get availableTags {
+    if (remoteTags.isNotEmpty) return remoteTags;
     final counts = <String, int>{};
     for (final p in posts) {
       for (final tag in p.tags) {
@@ -96,6 +113,10 @@ class GalleryState {
     Set<int>? revealedSpoilerIds,
     String? errorMessage,
     bool clearError = false,
+    List<String>? remoteTags,
+    String? selectedAuthor,
+    bool clearAuthor = false,
+    Map<String, String>? authorNames,
   }) {
     return GalleryState(
       posts: posts ?? this.posts,
@@ -119,6 +140,11 @@ class GalleryState {
       hasMore: hasMore ?? this.hasMore,
       revealedSpoilerIds: revealedSpoilerIds ?? this.revealedSpoilerIds,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      remoteTags: remoteTags ?? this.remoteTags,
+      selectedAuthor: clearAuthor
+          ? null
+          : (selectedAuthor ?? this.selectedAuthor),
+      authorNames: authorNames ?? this.authorNames,
     );
   }
 }
@@ -163,6 +189,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
       before: before,
       text: filters.textFilter,
       nsfw: nsfw,
+      author: filters.selectedAuthor,
       guestSeen: guestSeen,
     );
   }
@@ -252,6 +279,11 @@ class GalleryNotifier extends Notifier<GalleryState> {
       final results = await Future.wait<dynamic>([
         _loadPosts(api, 0, guestSeen: guestSeen),
         api
+            .getGalleryTags(
+              nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
+            )
+            .catchError((_) => const <String>[]),
+        api
             .getDays(
               nsfw: ref.read(appPreferencesProvider).galleryContentMode.nsfw,
             )
@@ -263,8 +295,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
       if (!ref.mounted || requestId != _requestId) return;
       final page = results[0] as MemePostsPage;
       final items = _pagePosts(page);
-      final days = results[1] as List<DaySummary>;
-      final folders = results[2] as List<MemeFolder>;
+      final remoteTags = results[1] as List<String>;
+      final days = results[2] as List<DaySummary>;
+      final folders = results[3] as List<MemeFolder>;
       _nextOffset = page.offset + page.items.length;
       _unseenAnchor = state.onlyUnseen ? page.anchor : null;
       _guestSeenSnapshot = guestSeen;
@@ -272,6 +305,7 @@ class GalleryNotifier extends Notifier<GalleryState> {
         posts: items,
         days: days,
         folders: folders,
+        remoteTags: remoteTags,
         isLoading: false,
         hasMore: page.more && page.items.isNotEmpty,
         clearError: true,
@@ -369,6 +403,8 @@ class GalleryNotifier extends Notifier<GalleryState> {
     required bool onlyUnseen,
     required String? text,
     GalleryContentMode? contentMode,
+    String? author,
+    Map<String, String> authorNames = const {},
   }) async {
     state = state.copyWith(
       selectedTag: tags.join(','),
@@ -376,6 +412,9 @@ class GalleryNotifier extends Notifier<GalleryState> {
       onlyUnseen: onlyUnseen,
       textFilter: text,
       clearTextFilter: text == null,
+      selectedAuthor: author,
+      clearAuthor: author == null,
+      authorNames: authorNames,
     );
     final prefs = ref.read(appPreferencesProvider);
     final saveContentMode =
@@ -402,8 +441,38 @@ class GalleryNotifier extends Notifier<GalleryState> {
       onlyUnseen: false,
       clearTextFilter: true,
       sortMode: GallerySortMode.newest,
+      clearAuthor: true,
+      authorNames: const {},
     );
     refresh();
+  }
+
+  void setAuthors(List<String> usernames, {Map<String, String>? names}) {
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final raw in usernames) {
+      final u = raw.trim();
+      if (u.isEmpty || !seen.add(u)) continue;
+      cleaned.add(u);
+      if (cleaned.length >= 20) break;
+    }
+    final author = cleaned.isEmpty ? null : cleaned.join(',');
+    state = state.copyWith(
+      selectedAuthor: author,
+      clearAuthor: author == null,
+      authorNames: names == null
+          ? state.authorNames
+          : {...state.authorNames, ...names},
+    );
+    refresh();
+  }
+
+  void removeAuthor(String username) {
+    final next = state.selectedAuthors
+        .where((item) => item != username)
+        .toList();
+    if (next.length == state.selectedAuthors.length) return;
+    setAuthors(next);
   }
 
   void revealSpoiler(int postId) {

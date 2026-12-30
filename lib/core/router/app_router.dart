@@ -35,7 +35,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
   final galleryBranchKey = GlobalKey<NavigatorState>(debugLabel: 'gallery');
   final chatBranchKey = GlobalKey<NavigatorState>(debugLabel: 'chat');
-  final guessBranchKey = GlobalKey<NavigatorState>(debugLabel: 'guess');
   final profileBranchKey = GlobalKey<NavigatorState>(debugLabel: 'profile');
 
   final authRefresh = ValueNotifier<int>(0);
@@ -105,15 +104,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ],
           ),
           StatefulShellBranch(
-            navigatorKey: guessBranchKey,
-            routes: [
-              GoRoute(
-                path: JinhuanRoutes.guess,
-                builder: (context, state) => const GuessHubScreen(),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
             navigatorKey: profileBranchKey,
             routes: [
               GoRoute(
@@ -123,6 +113,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ],
           ),
         ],
+      ),
+      GoRoute(
+        path: JinhuanRoutes.guess,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const GuessHubScreen(),
       ),
       GoRoute(
         path: JinhuanRoutes.skins,
@@ -183,12 +178,6 @@ class JinhuanAppShell extends ConsumerWidget {
         badgeCount: unreadChatCount,
       ),
       const NativeLiquidTabItem(
-        label: '猜词',
-        sfSymbol: 'sparkles',
-        selectedSfSymbol: 'sparkles',
-        fallbackIcon: LucideIcons.sparkles,
-      ),
-      const NativeLiquidTabItem(
         label: '我的',
         sfSymbol: 'person.crop.circle',
         selectedSfSymbol: 'person.crop.circle.fill',
@@ -198,7 +187,26 @@ class JinhuanAppShell extends ConsumerWidget {
 
     return Scaffold(
       extendBody: true,
-      body: navigationShell,
+      body: AnimatedSwitcher(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
+        transitionBuilder: (child, animation) {
+          final offset = Tween<Offset>(
+            begin: const Offset(0.012, 0),
+            end: Offset.zero,
+          ).animate(animation);
+          return FadeTransition(
+            opacity: animation,
+            child: SlideTransition(position: offset, child: child),
+          );
+        },
+        child: KeyedSubtree(
+          key: ValueKey<int>(navigationShell.currentIndex),
+          child: navigationShell,
+        ),
+      ),
       bottomNavigationBar: NativeIosLiquidTabBar(
         items: items,
         selectedIndex: navigationShell.currentIndex,
