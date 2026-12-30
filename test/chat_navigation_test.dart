@@ -31,6 +31,7 @@ import 'package:jinhuan_app/features/chat/chat_special_message.dart';
 import 'package:jinhuan_app/features/chat/chat_formatters.dart';
 import 'package:jinhuan_app/features/chat/dm_room_screen.dart';
 import 'package:jinhuan_app/features/draw/draw_widgets.dart';
+import 'package:jinhuan_app/features/profile/profile_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _me = JinhuanUser(id: 3, username: 'me', name: '我');
@@ -1144,7 +1145,9 @@ void main() {
         find.text(ChatFormatters.formatClock(_message(101).createdAt)),
       );
       expect(titlePosition.dy, closeTo(namePosition.dy, 1));
-      expect(timePosition.dy, greaterThan(titlePosition.dy));
+      expect(timePosition.dy, closeTo(titlePosition.dy, 1));
+      expect(timePosition.dx, greaterThan(titlePosition.dx));
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
     },
@@ -2181,7 +2184,7 @@ void main() {
     },
   );
 
-  testWidgets('opens the draw page and sign-in from the group list', (
+  testWidgets('opens the draw page and sign-in from the profile screen', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -2192,11 +2195,13 @@ void main() {
         ],
         child: MaterialApp(
           theme: JinhuanTheme.light,
-          home: const ChatHubScreen(),
+          home: const ProfileScreen(),
         ),
       ),
     );
-    await tester.tap(find.text('抽一下'));
+    final drawEntry = find.text('抽一下 · 典藏抽卡');
+    await tester.ensureVisible(drawEntry);
+    await tester.tap(drawEntry);
     await tester.pumpAndSettle();
     expect(find.text('登录后可抽卡、购买卡包和查看图鉴'), findsOneWidget);
 

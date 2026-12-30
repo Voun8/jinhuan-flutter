@@ -119,7 +119,7 @@ void main() {
   });
 
   testWidgets(
-    'JinhuanApp opens LoginScreen for guests and enters 4-tab shell after 先逛逛',
+    'JinhuanApp opens LoginScreen for guests and enters 3-tab shell after 先逛逛',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -135,11 +135,9 @@ void main() {
 
       // Tab 0: Gallery
       expect(find.text('最新'), findsOneWidget);
-      expect(find.text('最热'), findsOneWidget);
-      expect(find.text('精选'), findsOneWidget);
+      expect(find.text('热门'), findsOneWidget);
       expect(find.text('图廊'), findsWidgets);
       expect(find.text('群聊'), findsWidgets);
-      expect(find.text('猜词'), findsWidgets);
       expect(find.text('我的'), findsWidgets);
 
       // Ensure removed features are completely gone
@@ -148,18 +146,15 @@ void main() {
       expect(find.textContaining('飞书'), findsNothing);
       expect(find.textContaining('演示模式'), findsNothing);
 
-      // Switch across all 4 tabs cleanly
+      // Switch across all 3 tabs cleanly
       await tester.tap(find.text('群聊').last);
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('登录尽欢加入群聊'), findsOneWidget);
 
-      await tester.tap(find.text('猜词').last);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('实时猜词'), findsOneWidget);
-      expect(find.text('卧底画板'), findsOneWidget);
-
       await tester.tap(find.text('我的').last);
       await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('猜词'), findsOneWidget);
+      expect(find.text('抽一下 · 典藏抽卡'), findsOneWidget);
       expect(find.text('社区装扮工坊'), findsOneWidget);
       expect(find.text('账号密码登录'), findsOneWidget);
       expect(find.text('连接模式与站点配置'), findsNothing);

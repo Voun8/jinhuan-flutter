@@ -187,26 +187,8 @@ class JinhuanAppShell extends ConsumerWidget {
 
     return Scaffold(
       extendBody: true,
-      body: AnimatedSwitcher(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 180),
-        switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
-        transitionBuilder: (child, animation) {
-          final offset = Tween<Offset>(
-            begin: const Offset(0.012, 0),
-            end: Offset.zero,
-          ).animate(animation);
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(position: offset, child: child),
-          );
-        },
-        child: KeyedSubtree(
-          key: ValueKey<int>(navigationShell.currentIndex),
-          child: navigationShell,
-        ),
-      ),
+      // 直接挂载 navigationShell，避免 AnimatedSwitcher 同时保留新旧子节点触发 GlobalKey 冲突
+      body: navigationShell,
       bottomNavigationBar: NativeIosLiquidTabBar(
         items: items,
         selectedIndex: navigationShell.currentIndex,
