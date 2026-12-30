@@ -123,20 +123,58 @@ jobs:
 
       - name: Select Xcode 26 SDK if available
         run: |
-          XCODE26=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort | while read app; do
-            ver=$("$app/Contents/Developer/usr/bin/xcodebuild" -version 2>/dev/null | head -n 1 || true)
-            if echo "$ver" | grep -qE '^Xcode 2[6-9]\.'; then
-              echo "$app"
-              break
+          echo "=== Default Xcode ==="
+          xcodebuild -version || true
+          echo "=== Installed Xcode apps ==="
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          echo "=== Available iOS runtimes ==="
+          RUNTIMES=$(xcrun simctl list runtimes 2>/dev/null || true)
+          echo "$RUNTIMES"
+
+          # 检查指定 Xcode 的 iphoneos SDK 是否有对应的可用 iOS 运行时（排除 unavailable）
+          has_ios_runtime() {
+            local dev_dir="$1"
+            local sdk_ver
+            sdk_ver=$(DEVELOPER_DIR="$dev_dir" xcodebuild -showsdks 2>/dev/null \
+              | grep -oE 'iphoneos[0-9]+\.[0-9]+' | head -n 1 | sed 's/iphoneos//' || true)
+            if [ -z "$sdk_ver" ]; then
+              return 1
             fi
-          done)
-          if [ -n "$XCODE26" ]; then
-            echo "Switching to $XCODE26"
-            sudo xcode-select -s "$XCODE26/Contents/Developer"
+            echo "$RUNTIMES" | grep -E "^iOS ${sdk_ver}(\.[0-9]+)?[[:space:]]" | grep -vq "unavailable"
+          }
+
+          DEFAULT_DEV=$(xcode-select -p 2>/dev/null || true)
+          DEFAULT_VER=$(xcodebuild -version 2>/dev/null | head -n 1 || true)
+          CHOSEN_DEV=""
+
+          # 优先保留已具备可用运行时的默认 Xcode 26+
+          if echo "$DEFAULT_VER" | grep -qE '^Xcode 2[6-9]\.' && [ -n "$DEFAULT_DEV" ] && has_ios_runtime "$DEFAULT_DEV"; then
+            CHOSEN_DEV="$DEFAULT_DEV"
+            echo "Keeping default $DEFAULT_VER ($DEFAULT_DEV) with matching iOS runtime"
           else
-            echo "Xcode 26 not found, keeping default Xcode"
+            # 按版本降序遍历，避免误选最旧且缺运行时的 Xcode 26.0
+            while IFS= read -r app; do
+              [ -z "$app" ] && continue
+              dev_dir="$app/Contents/Developer"
+              ver=$(DEVELOPER_DIR="$dev_dir" xcodebuild -version 2>/dev/null | head -n 1 || true)
+              if echo "$ver" | grep -qE '^Xcode 2[6-9]\.' && has_ios_runtime "$dev_dir"; then
+                CHOSEN_DEV="$dev_dir"
+                echo "Switching to $ver ($dev_dir) with matching iOS runtime"
+                break
+              fi
+            done < <(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort -r)
           fi
+
+          if [ -n "$CHOSEN_DEV" ]; then
+            sudo xcode-select -s "$CHOSEN_DEV"
+            sudo xcodebuild -runFirstLaunch || true
+          else
+            echo "No Xcode 26+ with matching iOS runtime found, keeping default Xcode"
+          fi
+
+          echo "=== Active Xcode ==="
           xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
 
       - name: Build iOS release app (unsigned)
         run: flutter build ios --release --no-codesign
